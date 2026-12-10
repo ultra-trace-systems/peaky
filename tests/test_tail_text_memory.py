@@ -441,7 +441,18 @@ def test_the_pool_writes_what_the_old_readers_wrote(tmp_path, monkeypatch, _orbi
     _round_three_on(monkeypatch)
     old = _run_pool(path, tmp_path / "old", monkeypatch, slim=True)      # _run_pool undoes the patches
     _round_three_on(monkeypatch)
-    new = _run_pool(path, tmp_path / "new", monkeypatch, during=during)
+    # The liveness sample must not depend on when the cyclic collector last ran (that differs between Python builds
+    # and machines): the garbage of the run above is collected now, and the collector stays off during the run below.
+    # A str-zone table `during` then sees is one that reference counting did not free -- still referenced, or kept
+    # only by a reference cycle -- on every build alike.
+    gc.collect()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        new = _run_pool(path, tmp_path / "new", monkeypatch, during=during)
+    finally:
+        if was_enabled:
+            gc.enable()
     assert seen["zone_dtypes"] == {"category"}, seen          # the pooled series (the loader's table is freed)
     a, b = _outputs(tmp_path / "old"), _outputs(tmp_path / "new")
     assert sorted(a) == sorted(b)
