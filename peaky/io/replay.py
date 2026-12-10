@@ -101,7 +101,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.6.7"  # 0.6.7: the cache guard checks the parquet entry points themselves (pandas / pyarrow open a parquet path without an `open` audit event); 0.6.6:_state_inputs reads the batch's HC0 worker state when a target existed before the associated-line test (halclusters.replay_state); 0.6.5: recorded_steering (the CLI keeps a record's own --list-roles on the env route); 0.6.4: serialize checks a frame's parquet read-back one column at a time (no second full frame); 0.6.3: $PEAKY_NET_WAIT_S (io.netwait: how long a file waits for the server) is OPS_ENV, not steering.
+__version__ = "0.6.8"  # 0.6.8: the wrapped pyarrow.parquet functions are set on their defining module too (they pickle by name), and the guard's reach is stated (single paths); 0.6.7: the cache guard checks the parquet entry points themselves (pandas / pyarrow open a parquet path without an `open` audit event); 0.6.6:_state_inputs reads the batch's HC0 worker state when a target existed before the associated-line test (halclusters.replay_state); 0.6.5: recorded_steering (the CLI keeps a record's own --list-roles on the env route); 0.6.4: serialize checks a frame's parquet read-back one column at a time (no second full frame); 0.6.3: $PEAKY_NET_WAIT_S (io.netwait: how long a file waits for the server) is OPS_ENV, not steering.
 #                          0.6.2: $PEAKY_LEVEL_JOBS is a worker count (OPS_ENV), not steering; 0.6.1: merge fix: the merge-only key holds the batch S/N verdict (registered / inherited).
 #                          0.6.0: a process records at most one run and replays at most one (RecordExists /
 #                          ReplayRefused for a later one, whatever became of the first); every recording client is
@@ -1300,7 +1300,9 @@ def _guard_parquet() -> None:
     alone does not see a read or a write of the disk cache through them. Wrapped once per process, with
     the audit hook: `pandas.read_parquet`, `DataFrame.to_parquet`, and pyarrow.parquet's `read_table`,
     `write_table`, `read_schema`, `read_metadata` and `ParquetFile`. Without guarded roots every wrapper
-    is a pass-through; a file object or a buffer is never a path and passes."""
+    is a pass-through; a file object or a buffer is never a path and passes. Only a single path handed to
+    one of these entry points is checked: a list of paths, a dataset, or a writer object opened another way
+    is not (peaky's cache code uses none of them)."""
     if _GUARD.get("parquet"):
         return
     import functools
@@ -1320,10 +1322,14 @@ def _guard_parquet() -> None:
     except Exception:                                # no pyarrow: pandas has no parquet engine to guard
         pq = None
     if pq is not None:
+        core = getattr(pq, "core", None)
         for nm, pos, kw in (("read_table", 0, "source"), ("write_table", 1, "where"),
                             ("read_schema", 0, "where"), ("read_metadata", 0, "where")):
             if callable(getattr(pq, nm, None)):
-                setattr(pq, nm, checked(getattr(pq, nm), f"pyarrow.parquet.{nm}", pos, kw))
+                w = checked(getattr(pq, nm), f"pyarrow.parquet.{nm}", pos, kw)
+                setattr(pq, nm, w)
+                if core is not None and callable(getattr(core, nm, None)):
+                    setattr(core, nm, w)             # the defining module too: the wrapper still pickles by name
         pf = getattr(pq, "ParquetFile", None)
         if pf is not None:
             pf.__init__ = checked(pf.__init__, "pyarrow.parquet.ParquetFile", 1, "source")

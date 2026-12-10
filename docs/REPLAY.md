@@ -275,6 +275,8 @@ removal, directory creation or sqlite connection there, through a symlink to it 
 themselves (`pandas.read_parquet`, `DataFrame.to_parquet`, and pyarrow.parquet's
 `read_table`, `write_table`, `read_schema`, `read_metadata`, `ParquetFile`): pyarrow
 may open a parquet path in its own file layer, which the audit hook does not see.
+Only a single path handed to one of these entry points is checked; a list of
+paths, a dataset or a writer object opened another way is not.
 A process started with `$PEAKY_REPLAY_DIR` --
 the CLI, a spawned worker -- is guarded from its first import of the replay module;
 `peaky replay` and the run's bind put it up as soon as the replay is known. Every

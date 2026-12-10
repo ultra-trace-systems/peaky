@@ -216,13 +216,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A replay's cache guard sees parquet reads and writes with any pandas / pyarrow (`io.replay` 0.6.7).** The guard
+- **A replay's cache guard sees parquet reads and writes with any pandas / pyarrow (`io.replay` 0.6.8).** The guard
   that keeps a replay off the global disk cache is an audit hook on Python-level file events. pyarrow may open a
   parquet path in its own file layer, which raises no such event, and newer pandas hands the path over as it is:
   a read or a write of the cache through `pandas.read_parquet` / `DataFrame.to_parquet` then passed unseen. The
   parquet entry points are now checked themselves (`pandas.read_parquet`, `DataFrame.to_parquet`, and
   pyarrow.parquet's `read_table`, `write_table`, `read_schema`, `read_metadata`, `ParquetFile`), with the same
-  refusal (`ReplayCacheAccess`). Outside a replay nothing changes.
+  refusal (`ReplayCacheAccess`); a single path is checked, a list of paths or a dataset is not. Outside a replay
+  nothing changes.
 - **`peaky relevel` re-attaches the run's partner, and says when it does not.** A batch hands its levels the
   `--corroborate` run dir it was given: a TOF's same-air partner (the same-air cross fact, and the axis span
   registered on the partner's anchors) or an Orbitrap-class run's other-source partners. A relevel did not, said
