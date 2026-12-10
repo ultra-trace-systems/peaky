@@ -1,0 +1,987 @@
+{
+ "acid_clusters": null,
+ "admission": {
+  "n_peaks": 572,
+  "n_persistent_peaks": 48,
+  "n_persistent_traces": 2,
+  "n_spectra": 24,
+  "occurrence_min": "auto",
+  "occurrence_threshold": 0.66,
+  "tol_ppm": 6.0
+ },
+ "amine_r_min": 0.6,
+ "axis_bound": {
+  "applied": false,
+  "edge_carry": null,
+  "files_without_recorded_window": 0,
+  "frame": "batch-corrected m/z (the merged ledger's and the levels' frame)",
+  "grid_step_da": 1.0,
+  "holes": [],
+  "instrument": "orbitrap",
+  "k_sigma": 3.0,
+  "level_effect": "none (read-only)",
+  "mz_range": [
+   60.0,
+   471.0953
+  ],
+  "n_rows": 414,
+  "run_window": {
+   "mu": 0.0,
+   "n_files": 3,
+   "sigma": 0.2
+  },
+  "span": null,
+  "states": {
+   "beyond": 414
+  },
+  "table": "tables/axis_bound.csv",
+  "trusted_rule": "in_span true; carried null until the level rule on the edge carry is built; beyond / no_window false",
+  "verdict": null,
+  "version": "0.1.6"
+ },
+ "batch_name": "topup test pool",
+ "claims": {
+  "by_tier": {
+   "Assigned": {
+    "identified": 0,
+    "ion": 0,
+    "neutral": 2,
+    "not assessed": 0,
+    "reagent": 0,
+    "tentative": 1
+   }
+  },
+  "merged": {
+   "identified": 0,
+   "ion": 0,
+   "neutral": 2,
+   "not assessed": 0,
+   "reagent": 0,
+   "tentative": 1
+  },
+  "n_unlevelled": 0,
+  "per_stage": {
+   "cover": {
+    "identified": 0,
+    "ion": 0,
+    "neutral": 1,
+    "not assessed": 0,
+    "reagent": 0,
+    "tentative": 1
+   },
+   "residual": {
+    "identified": 0,
+    "ion": 0,
+    "neutral": 1,
+    "not assessed": 0,
+    "reagent": 0,
+    "tentative": 0
+   }
+  },
+  "pooled": {
+   "identified": 0,
+   "ion": 0,
+   "neutral": 2,
+   "not assessed": 0,
+   "reagent": 0,
+   "tentative": 1
+  }
+ },
+ "context": "uronium",
+ "context_flags": {},
+ "episode_evidence_mode": "promote-only",
+ "evidence_levels": {
+  "amine_r_min": 0.6,
+  "cross_source": [],
+  "instrument": {
+   "class": "orbitrap",
+   "r200": 200000.0
+  },
+  "iso_checks": {
+   "C": {
+    "agree": 1,
+    "ambiguous": 0,
+    "contradict": 0,
+    "exempt_14N": 0,
+    "scan_edge": 0,
+    "tested": 3,
+    "untestable": 2,
+    "vetoed": 0
+   },
+   "H": {
+    "heavy": 0,
+    "lock": 0,
+    "locked": 0,
+    "no_lock": 0,
+    "reagent": 0,
+    "si_rich": 0,
+    "tested": 0,
+    "untestable": 0
+   },
+   "HIGH": {
+    "consistent": 1,
+    "guarded": 0,
+    "tested": 1,
+    "too_high": 0,
+    "vetoed": 0
+   },
+   "REQ": {
+    "absent": 0,
+    "present": 1,
+    "tested": 1,
+    "untestable": 0,
+    "vetoed": 0
+   },
+   "instrument": "orbitrap",
+   "locked_pairs": 0,
+   "tested": 5,
+   "vetoed_pairs": 0
+  },
+  "label_twins": {
+   "in_scope": false,
+   "lines": 0,
+   "readings": 0,
+   "refuted": 0,
+   "untie": 0
+  },
+  "merged": {
+   "4a": 1,
+   "4b": 1,
+   "5a": 1
+  },
+  "n_corroborate": 0,
+  "n_pairs": 3,
+  "n_unstamped": 0,
+  "neutral_pairs": {
+   "cho": 0,
+   "clean": 0,
+   "committed_both": 0,
+   "covary": 0,
+   "neutrals": 3,
+   "pair": [
+    "[M+H]+",
+    "[M+(CH4N2O)H]+"
+   ],
+   "present": 0,
+   "upair": 0
+  },
+  "partners": {},
+  "per_stage": {
+   "cover": {
+    "4a": 1,
+    "5a": 1
+   },
+   "residual": {
+    "4b": 1
+   }
+  },
+  "pooled": {
+   "4a": 1,
+   "4b": 1,
+   "5a": 1
+  },
+  "same_air": null,
+  "scale": "peaky 0.13.0",
+  "side_channels_locked": true,
+  "unlocked": []
+ },
+ "formula_disagreements": 0,
+ "gate": {
+  "bound": false,
+  "max_transient_share": 0.2,
+  "n_peaks": 572,
+  "picker_fraction_min": 0.0005,
+  "picker_into_noise": false,
+  "picker_tail_fraction": 0.0,
+  "picker_tail_x": 0.75,
+  "share_at_1": 0.9124,
+  "share_at_x": 0.9124,
+  "source": "derived from the batch's own peaks: the picker stops at the noise edge (0.0 in 10 000 peaks sit below 0.75x their sample's edge, threshold 5), so the floor stays 1x (91% of the peaks above it are transient) -- requested by the package default (auto)",
+  "transient_share": {
+   "1.0": 0.9124,
+   "1.5": 0.8879,
+   "12.0": 0.4783,
+   "2.0": 0.8554,
+   "20.0": 0.4783,
+   "3.0": 0.4783,
+   "5.0": 0.4783,
+   "8.0": 0.4783
+  },
+  "x_edge": 1.0
+ },
+ "halclusters": {
+  "associated": [],
+  "dispatched": [],
+  "held": [],
+  "interface": {
+   "g6": "not run",
+   "row_null_basis": {
+    "own": "no reference: the run's own trials only",
+    "set": "own",
+    "sets": [
+     "own"
+    ]
+   },
+   "written": true
+  },
+  "lines": 6,
+  "ran": true,
+  "required": {
+   "Br": 0,
+   "Cl": 0,
+   "S": 1,
+   "Si": 0
+  },
+  "sp2_lines": 0,
+  "switches": {
+   "assoc": "0",
+   "gate_area": "1",
+   "tier": "0",
+   "vk": "0"
+  },
+  "targets_before_R4": [],
+  "v4_pairs": 0,
+  "version": "1.2.2"
+ },
+ "hard_element_budget": false,
+ "height_cutoff_x_edge": 1.0,
+ "height_cutoff_x_edge_source": "derived from the batch's own peaks: the picker stops at the noise edge (0.0 in 10 000 peaks sit below 0.75x their sample's edge, threshold 5), so the floor stays 1x (91% of the peaks above it are transient) -- requested by the package default (auto)",
+ "ion_disagreements": 0,
+ "ion_only": {
+  "channels": [],
+  "merged": 0,
+  "merged_levels": {},
+  "n_files_with": 0,
+  "per_file_rows": 0
+ },
+ "isotope_guard_mode": "note",
+ "label": "Ur+ CIMS",
+ "level_options": {
+  "br_own_line_open": "on",
+  "cluster_partner": "off",
+  "cluster_partner_min_points": "30",
+  "cluster_partner_min_r": "0.9",
+  "cluster_partner_r": "cm",
+  "hc0_g6": "require",
+  "hc0_routes": "off",
+  "hc0_rownull": "a_class",
+  "hc0_step1": "off",
+  "hc0_vk": "off",
+  "inpass_listed": "active",
+  "label_alone_4b": "off",
+  "own_line_open": "on",
+  "row_open": "on",
+  "rule": "universe",
+  "series_name_hold": "on",
+  "tof_3c_base": "4a"
+ },
+ "levels_calibration": {
+  "file": null,
+  "files": {
+   "campaign": 0,
+   "lent": 0,
+   "none": 0,
+   "per_file": 0,
+   "pooled": 0
+  },
+  "source": null
+ },
+ "levels_not_assessed_reason": null,
+ "list_roles": {
+  "acting": [
+   {
+    "acts": true,
+    "id": "contaminants_keller2008",
+    "source": "keller2008"
+   }
+  ],
+  "honour_never": true,
+  "parts": {
+   "exempt": true,
+   "prior": true,
+   "rearbitrate": true,
+   "registry_commit": true,
+   "registry_exempt": true,
+   "rescue": true
+  },
+  "preset": "on",
+  "reproduce": null,
+  "universe_roles": {
+   "override": null,
+   "roles_how": "default",
+   "roles_sha256": "<the committed sources.toml>",
+   "roles_toml": "<the committed sources.toml>"
+  }
+ },
+ "lists": [
+  {
+   "content_sha256": "cad761e9f4efddc93bf9d74426c65b1292b59a178e355760be89c31cf5c3396d",
+   "file": "contaminants_keller2008.json",
+   "how_activated": "always active",
+   "id": "contaminants_keller2008",
+   "pinned": true,
+   "roles": [
+    "name"
+   ],
+   "schema_version": 1,
+   "sha256": "e24f927cded93e772af2935107ed40ddc7970cd8611af61aa07f6e328e8b959d",
+   "version": "2008.2"
+  }
+ ],
+ "mass_axis": {
+  "applied": false,
+  "locks": {
+   "intensity": "height",
+   "n_bins": 493,
+   "n_iso_children": 4,
+   "n_links": 0,
+   "n_narrow": 0,
+   "n_off_curve": 0,
+   "n_outside_body": 0,
+   "n_pass1": 0,
+   "n_spectra": 24,
+   "single_spectrum": false,
+   "why": "0 locks, fewer than 30"
+  },
+  "mode": "auto",
+  "skipped": "no reference-ion table for reagent 'Ur'",
+  "verdict": null
+ },
+ "mass_scale": {
+  "k_merge": 3.5355,
+  "k_stamp": 2.5,
+  "max_x": 2.0,
+  "merge_ppm": 6.0,
+  "n_seeds": 4,
+  "n_traces": 0,
+  "sigma_ppm": null,
+  "source": "unmeasured",
+  "stamp_ppm": 6.0,
+  "tol_ppm": 6.0
+ },
+ "merge_gates": {
+  "amine": {
+   "forced_nh4": 0,
+   "kept_covary": 0,
+   "kept_covary_weak": 0,
+   "kept_default": 0,
+   "kept_protected": 0,
+   "kept_si": 0,
+   "relabeled": 0
+  },
+  "dup_identity": {
+   "n_identities": 0,
+   "n_rows": 0,
+   "resolved": 0,
+   "rows": [],
+   "same_line": 0,
+   "unknown_width": 0
+  },
+  "element_signature": {
+   "pairs": [],
+   "removed": 0
+  },
+  "isotope_guard": {
+   "agreement": 1.0,
+   "by_fact": {
+    "13C": 0,
+    "absent": 0,
+    "unexplained": 0
+   },
+   "demoted": 0,
+   "facts_unreliable": true,
+   "held": {
+    "blend": 0,
+    "gate": 0,
+    "untested": 0
+   },
+   "held_rows": [],
+   "mode": "note",
+   "n_agree": 1,
+   "n_ref": 1,
+   "per_file_noted": 0,
+   "rows": [],
+   "tested": 3,
+   "would_demote": 0
+  },
+  "isotopologue": {
+   "n_exempt": 0,
+   "n_mixed": 0,
+   "n_parent_removed": 0,
+   "n_stripped": 0,
+   "per_file": {
+    "files": {},
+    "iso_child": 0,
+    "reagent": 0,
+    "released": 0,
+    "released_parent_removed": 0
+   },
+   "ran": false,
+   "skipped": "the time series carries no peak areas (heights are not read in their place)"
+  },
+  "known": {
+   "confirmed_kept": 0,
+   "conflict": 0,
+   "lead_only": 0,
+   "locked": 0,
+   "mass_only_outvoted": 0,
+   "no_cluster": 0,
+   "pooled": 0
+  },
+  "label_shadow": {
+   "demoted": 0,
+   "demoted_rows": [],
+   "lines": 0,
+   "ran": false,
+   "skipped": "no label-twin table (out of scope, or no time series)"
+  },
+  "label_veto": {
+   "capped": 0,
+   "noted": 0
+  },
+  "reagent_n": {
+   "reagent_n_relabeled": 0
+  },
+  "reagent_water": {
+   "n_cores": 0,
+   "n_rungs": 0,
+   "n_stripped": 0,
+   "rungs_by_core": {},
+   "segments": {},
+   "stripped": [],
+   "tol_ppm": 6.0
+  },
+  "ringing_lines": {
+   "by_label": {},
+   "checked": 0,
+   "files": {},
+   "ran": true,
+   "released": 0
+  },
+  "sideband": {
+   "held": 0,
+   "own_13c_kept": 3,
+   "satellite_held": 0,
+   "satellite_noted": 0,
+   "tested": 3
+  },
+  "source_ions": {
+   "carried": false,
+   "declared": [],
+   "n_iso_lines": 0,
+   "source_ions": [],
+   "version": "0.1.0"
+  },
+  "tier_refresh": {
+   "n_identities_same_stamp_position": 0,
+   "n_pairs_tier_changed": 0,
+   "n_stamped_peaks_retiered": 0
+  },
+  "tof_m2": {
+   "doublet_demoted": 0,
+   "doublet_exempt": 0,
+   "known_demoted": 0,
+   "ran": false,
+   "req_demoted": 0,
+   "skipped": "not a TOF-class batch"
+  },
+  "urea": {
+   "noted": 0
+  }
+ },
+ "merged_M0": 3,
+ "merged_by_stage": {
+  "cover": 2,
+  "residual": 1
+ },
+ "merged_tiers": {
+  "Assigned": 3
+ },
+ "n_files": 3,
+ "n_files_by_stage": {
+  "cover": 2,
+  "residual": 1
+ },
+ "n_in_all_files": 2,
+ "n_jobs": 1,
+ "n_single_file": 1,
+ "noise_edge_batch_cps": 82.38,
+ "nox_skeleton_gate": null,
+ "offsets_ppm": {
+  "a03": 0.0,
+  "a06": 0.0,
+  "b05": 0.0
+ },
+ "pattern_scoring": {
+  "a03": {
+   "abundance_floor": 0.01,
+   "fitted_anchors": 0,
+   "has_signal_to_noise": false,
+   "instrument_type": null,
+   "mu_ppm": 0.0,
+   "mu_source": "assumed_zero",
+   "mz_tolerance_ppm": 15.0,
+   "score_version": 2,
+   "sigma_ppm": 3.0414,
+   "sigma_source": "instrument_class",
+   "snr_decided_by": "none",
+   "snr_edge": null,
+   "snr_n": 0,
+   "snr_source": "none",
+   "snr_spearman": null,
+   "snr_spearman_band": null,
+   "snr_spearman_file": null
+  },
+  "a06": {
+   "abundance_floor": 0.01,
+   "fitted_anchors": 0,
+   "has_signal_to_noise": false,
+   "instrument_type": null,
+   "mu_ppm": 0.0,
+   "mu_source": "assumed_zero",
+   "mz_tolerance_ppm": 15.0,
+   "score_version": 2,
+   "sigma_ppm": 3.0414,
+   "sigma_source": "instrument_class",
+   "snr_decided_by": "none",
+   "snr_edge": null,
+   "snr_n": 0,
+   "snr_source": "none",
+   "snr_spearman": null,
+   "snr_spearman_band": null,
+   "snr_spearman_file": null
+  },
+  "b05": {
+   "abundance_floor": 0.01,
+   "fitted_anchors": 0,
+   "has_signal_to_noise": false,
+   "instrument_type": null,
+   "mu_ppm": 0.0,
+   "mu_source": "assumed_zero",
+   "mz_tolerance_ppm": 15.0,
+   "score_version": 2,
+   "sigma_ppm": 3.0414,
+   "sigma_source": "instrument_class",
+   "snr_decided_by": "none",
+   "snr_edge": null,
+   "snr_n": 0,
+   "snr_source": "none",
+   "snr_spearman": null,
+   "snr_spearman_band": null,
+   "snr_spearman_file": null
+  }
+ },
+ "per_file": [
+  {
+   "degeneracy_cal": {
+    "mu": 0.0,
+    "sigma": 0.2
+   },
+   "height_gate_cps": 240.0,
+   "n_M0": 2,
+   "noise_edge_cps": 80.0,
+   "offset_ppm": 0.0,
+   "sample_id": "a03",
+   "side_channels": [],
+   "stage": "cover"
+  },
+  {
+   "degeneracy_cal": {
+    "mu": 0.0,
+    "sigma": 0.2
+   },
+   "height_gate_cps": 240.0,
+   "n_M0": 2,
+   "noise_edge_cps": 80.0,
+   "offset_ppm": 0.0,
+   "sample_id": "b05",
+   "side_channels": [],
+   "stage": "cover"
+  },
+  {
+   "degeneracy_cal": {
+    "mu": 0.0,
+    "sigma": 0.2
+   },
+   "height_gate_cps": 240.0,
+   "n_M0": 3,
+   "noise_edge_cps": 80.0,
+   "offset_ppm": 0.0,
+   "sample_id": "a06",
+   "side_channels": [],
+   "stage": "residual"
+  }
+ ],
+ "plausibility": {},
+ "plausibility_audit_rows": 0,
+ "reagent": "Ur",
+ "reagent_halogen": null,
+ "reflists_active": [
+  [
+   "contaminants_keller2008",
+   "2008.2"
+  ]
+ ],
+ "reflists_context": {
+  "active": [
+   [
+    "contaminants_keller2008",
+    "2008.2",
+    "always active"
+   ]
+  ],
+  "explicit": [],
+  "matched": {},
+  "tags": []
+ },
+ "resolution": {
+  "coef": 5e-06,
+  "exponent": 1.0,
+  "n_peaks": 0,
+  "offset": 0.0,
+  "r_at_200": 200000.0,
+  "r_at_600": 200000.0,
+  "r_spread": [],
+  "source": "declared"
+ },
+ "resolvability": {},
+ "sample_ids": [
+  "a03",
+  "b05",
+  "a06"
+ ],
+ "scorer": "local",
+ "scoring_centres": {
+  "by_mu_source": {
+   "assumed_zero": 3
+  },
+  "self": {}
+ },
+ "selection": {
+  "achieved_coverage": 1.0,
+  "brightness": {
+   "band_min_spearman": 0.65,
+   "batch_verdict": {
+    "n_samples": 0,
+    "source": null,
+    "spearman": null
+   },
+   "bright_by_source": {
+    "server": 92
+   },
+   "bright_sn": 5.0,
+   "decided_by": {
+    "too_few_peaks": 24
+   },
+   "n_bright": 92,
+   "n_rows": 572,
+   "n_samples": 24,
+   "n_server_rows_without_sn": 0,
+   "n_virtual_samples": 0,
+   "note": null,
+   "poisson": null,
+   "poisson_units_suspect": false,
+   "rows_by_source": {
+    "server": 572
+   },
+   "samples_by_source": {
+    "server": 24
+   },
+   "snr_min_spearman": 0.5,
+   "source": "server",
+   "spearman_band_q10_50_90": null,
+   "spearman_file_q10_50_90": null,
+   "spearman_q10_50_90": null,
+   "unit": "S/N",
+   "virtual_by_source": {}
+  },
+  "coverage_by_group": {
+   "topup test grp-a": 1.0,
+   "topup test grp-b": 1.0
+  },
+  "k": 2,
+  "k_max": 30,
+  "k_min": 2,
+  "method": "presence-cover",
+  "min_gain": 0.005,
+  "min_prevalence": 2,
+  "n_bins": 11,
+  "n_bins_gated": 482,
+  "n_bins_total": 493,
+  "n_samples": 24,
+  "next_gain": 0.0,
+  "picks_by_group": {
+   "topup test grp-a": 1,
+   "topup test grp-b": 1
+  },
+  "residual": {
+   "by_class": {
+    "episode": 0,
+    "persistent": 0,
+    "single": 2
+   },
+   "coverage_of_residual": 1.0,
+   "floor": {
+    "edge_median_cps": 81.828,
+    "min_cps": null,
+    "min_sn": 5.0,
+    "source": "S/N >= 5 somewhere (the coverage rule)"
+   },
+   "frac_of_max": 0.5,
+   "k": 1,
+   "k_max": null,
+   "n_below_floor": 0,
+   "n_bins_residual": 2,
+   "n_blocked": 0,
+   "n_explained": 0,
+   "n_held": 11,
+   "n_left_by_cap": 0,
+   "n_present_only": 0,
+   "n_sidelobe": 0,
+   "n_single_spectrum_only_picks": 1,
+   "n_suspect": 0,
+   "n_unassignable": 0,
+   "n_uncovered": 2,
+   "n_universe": 13,
+   "next_gain": 0.0,
+   "sample_ids": [
+    "a06"
+   ],
+   "skipped_slices": {},
+   "stop_reason": "exhausted",
+   "unit": "observable",
+   "virtual_sample_ids": []
+  },
+  "rule": {
+   "admissible_given": true,
+   "bright_sn": 5.0,
+   "by_class": {
+    "episode": 5,
+    "persistent": 6,
+    "single": 2
+   },
+   "cap_bound": [],
+   "caps": {
+    "residual": {
+     "k_max": null,
+     "stop_reason": "exhausted"
+    }
+   },
+   "estimate": {
+    "by_reason": {},
+    "extra_spectra": 0,
+    "n_jobs": 1
+   },
+   "held": {
+    "cover": {
+     "by_class": {
+      "episode": 5,
+      "persistent": 6,
+      "single": 0
+     },
+     "n": 11,
+     "share": 0.8462
+    },
+    "residual": {
+     "by_class": {
+      "episode": 5,
+      "persistent": 6,
+      "single": 2
+     },
+     "n": 13,
+     "share": 1.0
+    }
+   },
+   "n_spectra": 24,
+   "n_universe": 13,
+   "n_virtual_samples": 0,
+   "not_held": {
+    "by_class": {
+     "episode": 0,
+     "persistent": 0,
+     "single": 0
+    },
+    "by_reason": {},
+    "n": 0
+   },
+   "rule_holds": true,
+   "single_spectrum_only_picks": {
+    "cover": 0,
+    "residual": 1
+   },
+   "slices_incomplete": null,
+   "spectra_added": {
+    "cover": 2,
+    "residual": 1
+   },
+   "unit": "observable"
+  },
+  "slices": {
+   "candidates": null,
+   "enabled": true,
+   "estimate": null,
+   "incomplete": false,
+   "limit": "only peaks of a file's averaged spectrum can be sliced (the server's per-peak time series); a compound below the picker in the average is in no slice",
+   "n_files": 0,
+   "n_files_long": 0,
+   "n_files_sliced": 0,
+   "n_slice_rows": 0,
+   "n_slices": 0,
+   "note": "the slices join the coverage rule beside the file averages (assign_batch.run); the cover and the episode stage read the averages only",
+   "refresh_cache": false,
+   "skipped": "the roster carries no file lengths (t0 / t1)",
+   "slice_above_min": 60.0,
+   "slice_min": 30.0,
+   "version": "0.3.1",
+   "wired_into_selection": true
+  },
+  "stop_reason": "exhausted",
+  "targeted": {
+   "applied": true,
+   "enabled": true,
+   "n_picks": 1,
+   "picks": [
+    {
+     "certificates": null,
+     "n_episode_units": 0,
+     "n_in_target": null,
+     "n_peaks": null,
+     "n_searched": null,
+     "n_targets": 2,
+     "n_unsearched": null,
+     "n_windows": null,
+     "sample_id": "a06",
+     "stage": "residual"
+    }
+   ]
+  },
+  "tol_ppm": 6.0,
+  "unit": "bin",
+  "units": {
+   "cover": "bin",
+   "residual": "observable"
+  },
+  "width_model": {
+   "class": "orbitrap",
+   "hole_max": 0.125,
+   "hole_note": "the model's 0.4 HWHM gap is under the tolerance at every peak read: the observables are the bins, the hole is not read",
+   "hole_ratio": null,
+   "n_active": 0,
+   "n_hole_ref": 0,
+   "n_peaks_read": 572,
+   "n_spectra": 24,
+   "nn_min_hwhm": 0.3,
+   "nn_q_hwhm": 1191.9812,
+   "r200_range": [
+    5000.0,
+    2000000.0
+   ],
+   "r_at_200": 200000.0,
+   "reason": null,
+   "same_spectrum_merge_share": null,
+   "tol_ppm": 6.0,
+   "trusted": true
+  }
+ },
+ "side_channels": [],
+ "side_channels_files": {},
+ "side_channels_requested": [
+  "[M+NH4]+"
+ ],
+ "side_channels_source": "profile Ur",
+ "tier_calibration": {
+  "files": {
+   "none": 0,
+   "per_file": 0,
+   "pooled": 0
+  },
+  "pool": null,
+  "source": null
+ },
+ "tof_flag": {
+  "applied": false,
+  "at_or_above": {
+   "assigned": 0,
+   "flagged": 0
+  },
+  "below": {
+   "assigned": 0,
+   "flagged": 0
+  },
+  "definition": "no attached isotope line of the neutral's own elements (13C of an organic neutral; 37Cl / 81Br / 34S / 29Si / 30Si of a neutral that carries the element; never the reagent's own twin, nor a line of the reagent halogen on an ion that holds no more of it than a reagent channel supplies) sits at its exact spacing and 0.5-2x its expected height in any file that holds the reading at tier Assigned; pass-0 known species are exempt; tier and level unchanged; at or above the threshold an unflagged reading is not supported either",
+  "instrument": "orbitrap",
+  "n_assigned": 0,
+  "n_flagged": 0,
+  "n_known": 0,
+  "n_positive": 0,
+  "threshold_mz": 350.0
+ },
+ "tof_m1": null,
+ "tol_ppm": 6.0,
+ "trace_first": null,
+ "trace_label_order": "files",
+ "traces": {
+  "max_drift_ppm": 10.0,
+  "mean_cov_anchor": 0.1944,
+  "mean_cov_trace": 0.1944,
+  "median_abs_move_ppm": 0.0,
+  "n_collapsed": 0,
+  "n_guarded": 0,
+  "n_multi_label_traces": 0,
+  "n_recentred": 0,
+  "n_rows": 3,
+  "n_traces": 3,
+  "sigma_ppm": null,
+  "stamp": {
+   "n_M0": 14,
+   "n_artifact": 0,
+   "n_dup_candidate": 0,
+   "n_iso_observed": 0,
+   "n_iso_predicted": 22,
+   "n_peaks": 572,
+   "n_reagent": 0,
+   "n_samples_rejected": 0,
+   "n_tracks_judged": 0,
+   "n_tracks_predicted_stamped": 4,
+   "n_tracks_rejected": 0,
+   "predicted_rows": {
+    "n_lines": 7,
+    "n_parents": 3,
+    "n_predicted": 7,
+    "n_superseded_observed": 0,
+    "n_superseded_track": 0
+   },
+   "track_min_n": 10,
+   "track_min_share": 0.5
+  },
+  "stamp_tol_ppm": 6.0,
+  "tol_ppm": 6.0,
+  "trace_label_order": "files"
+ },
+ "unassigned_record": {
+  "instrument_class": "orbitrap",
+  "n_below_sn5": 480,
+  "n_isotope_line": 0,
+  "n_nonanalyte": 0,
+  "n_rows": 6,
+  "n_unassigned": 6,
+  "ran": true
+ },
+ "unidentified": {
+  "bright_x": 5.0,
+  "by_why": {
+   "absorbed_by_merge": 0,
+   "all_blocked": 0,
+   "no_formula": 10,
+   "orphan_artifact": 0,
+   "orphan_iso_child": 0,
+   "vote_dropped": 0
+  },
+  "rows": 10,
+  "vote_drops": 0,
+  "vote_drops_by_reason": {}
+ },
+ "unidentified_bright": 10,
+ "universe": null,
+ "warnings": []
+}

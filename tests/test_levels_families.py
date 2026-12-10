@@ -505,7 +505,7 @@ def test_an_uncounted_reading_still_vouches_for_its_lines_in_test_b(monkeypatch)
     com = q1[CHO_UREA]["cands"][0]
     assert len(q1[CHO_UREA]["cands"]) == 1
     assert com["uncounted"] == [dict(name=FPSI, neutral="C15H32FPSi", adduct="[M+H]+",
-                                     ppm=pytest.approx(com["uncounted"][0]["ppm"]))]
+                                     ppm=pytest.approx(com["uncounted"][0]["ppm"]), src="mass", ppm_file="")]
     assert "lines" not in com["uncounted"][0]
 
 

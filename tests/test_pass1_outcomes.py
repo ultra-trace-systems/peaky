@@ -54,3 +54,42 @@ def test_no_targets_writes_an_empty_column():
                                   ["[M-H]-"], log=lambda *a: None)
     assert D.PASS1_COL in led.columns and led[D.PASS1_COL].isna().all()
     assert sum(out.values()) == 0
+
+
+def _committed_target(klass):
+    """A pass-1 commit and a below-tau peak, both pass-1 targets, under `klass`."""
+    m_low = C.ion_mz("C7H12O5", "[M-H]-")
+    led = _ledger([("low", m_low, 5e4), ("done", 300.0, 5e4), ("p0", 320.0, 5e4)])
+    L.commit_assignment(led, "done", neutral_formula="C10H16O8", adduct="[M+NO3]-", ion_formula="C10H16NO11-",
+                        ion_score=0.9, compound_score=0.86, ppm_error=0.1, pass_no=1, method="cheminfo+grid",
+                        confidence="Good", commentary="t")
+    L.commit_assignment(led, "p0", neutral_formula="HNO3", adduct="[M-H]-", ion_formula="NO3-",
+                        ion_score=0.9, ppm_error=0.1, pass_no=0, method="known:atmospheric",
+                        confidence="High", commentary="t")
+    cfg = P.PassConfig(height_cutoff_cps=100.0)
+    cfg.instrument_class = klass
+    D.record_pass1_outcomes(led, led, {"C7H12O5"}, {"C7H12O5"}, _scored([("low", "C7H12O5", "[M-H]-", 0.55)]),
+                            cfg, ["[M+NO3]-", "[M-H]-"], profile=X.CONTEXTS["clean-chamber"],
+                            log=lambda *a: None)
+    return led
+
+
+def test_on_a_tof_a_pass1_commit_keeps_its_record_through_a_later_clear():
+    """On a TOF-class run pass 1 records what it committed, so a peak a later stage clears (the
+    carbon clamp, the mass gate) still says what pass 1 read there; its blocked_by names the
+    clear. Rows another pass committed get no pass-1 note."""
+    led = _committed_target("tof")
+    o = dict(zip(led["peak_id"], led[D.PASS1_COL]))
+    assert o["done"] == "pass1 committed: C10H16O8 [M+NO3]- raw 0.86"
+    assert o["low"].startswith("pass1 below-tau:")
+    assert pd.isna(o["p0"])
+    L.clear_assignment(led, "done", reason="isotope audit: 13C ratio measures ~C20, formula claims C10")
+    row = led.set_index("peak_id").loc["done"]
+    assert row["role"] == L.ROLE_UNEXPLAINED and row[D.PASS1_COL].startswith("pass1 committed: C10H16O8")
+
+
+def test_off_a_tof_a_pass1_commit_carries_no_note():
+    for klass in ("orbitrap", None):
+        led = _committed_target(klass)
+        o = dict(zip(led["peak_id"], led[D.PASS1_COL]))
+        assert pd.isna(o["done"]) and pd.isna(o["p0"]) and o["low"].startswith("pass1 below-tau:"), klass

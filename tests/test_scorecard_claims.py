@@ -1,4 +1,4 @@
-"""scripts/scorecard.py -- the claim on the evidence scale of peaky 0.10.0 beside the tier.
+"""scripts/scorecard.py -- the claim on the evidence scale of peaky 0.13.0 beside the tier.
 
 The fixture is test_scorecard's four-spectrum run with the scale's columns written
 onto its merged ledger and three readings added to its per-file ledgers: the
@@ -11,9 +11,9 @@ the claim block reports can be counted on paper:
     C9H14O4  [M-H]-        Assigned   4a     neutral       2 x 500
     C9H14O4  [M+NO3]-      Candidate  3c     identified    2 x 200
     C8H12O4  [M-H]-        Assigned   5b     tentative     2 x 250
-    C22H42O4 [M-H]-        Assigned   4b     ion           2 x 120
+    C22H42O4 [M-H]-        Assigned   4c     ion           2 x 120
     C5H10O6  [M-H]-        Assigned   NA     not assessed  2 x 90
-    C10H16O3 [M]-.         Candidate  4b     ion           2 x 60   (the ion-only bucket)
+    C10H16O3 [M]-.         Candidate  4c     ion           2 x 60   (the ion-only bucket)
     (no merged row)        C7H10O5 [M-H]-, s1 only                  1 x 80
 
 Run: pytest tests/test_scorecard_claims.py -q
@@ -39,7 +39,7 @@ from test_scorecard import ORBI, SAMPLES, A, B, Cc, D, E, H, write_run  # noqa: 
 COMMITTED = 2 * (1000 + 500 + 200 + 250 + 120 + 90 + 60) + 80
 UNMATCHED = "C7H10O5"
 LEVELS = {(A[0], "[M-H]-"): "3c", (B[0], "[M-H]-"): "4a", (B[0], "[M+NO3]-"): "3c", (Cc[0], "[M-H]-"): "5b",
-          (E[0], "[M-H]-"): "4b", (D[0], "[M-H]-"): "NA", (A[0], "[M]-."): "4b"}
+          (E[0], "[M-H]-"): "4c", (D[0], "[M-H]-"): "NA", (A[0], "[M]-."): "4c"}
 
 # the board-row keys a card carried before the claim; each keeps its name (axes_hist is gone: the scale has no axes)
 OLD_ROW_KEYS = [
@@ -122,17 +122,19 @@ def _claims(run):
 
 
 def test_claim_of_reads_blank_cells_as_no_level_and_good_levels_are_the_identified_ones():
-    assert SC.claim_of("3c") == "identified" and SC.claim_of("4a") == "neutral" and SC.claim_of("4b") == "ion"
+    assert SC.claim_of("3c") == "identified" and SC.claim_of("4a") == "neutral" and SC.claim_of("4b") == "neutral"
+    assert SC.claim_of("4c") == "ion"                                  # the level gradient
     assert SC.claim_of("NA") == "not assessed" and SC.claim_of("reagent") == "reagent"
     assert {SC.claim_of(v) for v in ("5a", "5b", "", "nan", "NaN", None, float("nan"), pd.NA)} == {"tentative"}
-    assert SC.GOOD_LEVELS == {"3c"} and SC.ESTABLISHED_LEVELS == {"3c", "4a"} and SC.M3_LEVELS == {"3c", "4a", "4b"}
-    assert SC.LEVELS == ["3c", "4a", "4b", "5a", "5b", "reagent", "NA"] and SC.CLAIMS_SCHEMA == 2
+    assert SC.GOOD_LEVELS == {"2c", "3c"} and SC.ESTABLISHED_LEVELS == {"2c", "3b", "3c", "4a", "4b"} and \
+        SC.M3_LEVELS == {"2c", "3b", "3c", "4a", "4b", "4c"}
+    assert SC.LEVELS == ["2c", "3b", "3c", "4a", "4b", "4c", "5a", "5b", "reagent", "NA"] and SC.CLAIMS_SCHEMA == 4
     assert SC.CLAIM_KEYS == ["identified", "neutral", "ion", "tentative", "reagent", "not assessed"]
 
 
 def test_the_claim_block_counts_rows_crosstab_and_the_committed_signal(crun):
     cl = _claims(crun)
-    assert cl["n_rows"] == 7 and cl["level_source"] == "in-core" and cl["scale"] == "peaky 0.10.0"
+    assert cl["n_rows"] == 7 and cl["level_source"] == "in-core" and cl["scale"] == "peaky 0.13.0"
     assert cl["rows"] == {"identified": 2, "neutral": 1, "ion": 2, "tentative": 1, "reagent": 0, "not assessed": 1}
     # the ion-only row is its own bucket, out of the Candidate row
     zero = dict.fromkeys(SC.CLAIM_KEYS, 0)
@@ -210,7 +212,7 @@ def test_m2_joins_the_claim_of_the_reading_on_each_roster_line(crun, tmp_path):
     assert m2["roster"] == before["roster"] and before["roster_claim"] == {}      # _recall untouched
     assert m2["roster_claim"]["ap"] == {"identified": 1, "neutral": 1, "ion": 0, "tentative": 1, "reagent": 0,
                                         "not assessed": 0, "neutral_or_better": 2, "misread_identified": 0}
-    assert m2["scale"] == "peaky 0.10.0" and m2["test"] == SC.ROSTER_TEST == 2
+    assert m2["scale"] == "peaky 0.13.0" and m2["test"] == SC.ROSTER_TEST == 2
     claim = {r["neutral"]: r["claim"] for r in m2["rows"] if r["source"] == "roster:ap"}
     assert claim == {A[0]: "identified", B[0]: "neutral", Cc[0]: "tentative", "C10H16O10": "", D[0]: ""}
     # the HOM's line read as another neutral the run identifies: an identified misread
@@ -253,11 +255,11 @@ LEDGER = [
     dict(peak_id="a2", neutral_formula="C10H16O4", mz=399.0, height=90.0, evidence_level="3c"),
     dict(peak_id="b", neutral_formula="C9H14O4", mz=185.0, height=50.0, evidence_level="3c"),
     dict(peak_id="c", neutral_formula="C8H12O4", mz=171.0, height=40.0, evidence_level="4a", tier="Candidate"),
-    dict(peak_id="d", neutral_formula="C7H10O4", mz=157.0, height=30.0, evidence_level="4b"),
+    dict(peak_id="d", neutral_formula="C7H10O4", mz=157.0, height=30.0, evidence_level="4c"),
     dict(peak_id="e", neutral_formula="C6H8O4", mz=143.0, height=20.0, evidence_level="5b", tier="Candidate"),
     dict(peak_id="f", neutral_formula="C5H6O4", mz=500.0, height=20.0, evidence_level=None),
     # the ion-only bucket is no tier count: its pair is ion, not Assigned
-    dict(peak_id="g", neutral_formula="C10H16O4", adduct="[M]-.", mz=200.0, height=15.0, evidence_level="4b",
+    dict(peak_id="g", neutral_formula="C10H16O4", adduct="[M]-.", mz=200.0, height=15.0, evidence_level="4c",
          method="ion_only:electron_attachment", ion_only_of="a2"),
     dict(peak_id="r", role="reagent", neutral_formula=None, adduct=None, mz=62.0, height=1e5, tier=None, evidence_level=None),
 ]
@@ -267,7 +269,7 @@ def _given_levels(led: pd.DataFrame, strict: bool = False) -> pd.DataFrame:
     m0 = led[led["role"] == "M0"].drop_duplicates(["neutral_formula", "adduct"])
     lv = m0["evidence_level"].astype(object).where(m0["evidence_level"].notna(), None)
     if strict:                    # the run's minima: no 3c on one file here
-        lv = lv.map(lambda v: "4b" if v == "3c" else v)
+        lv = lv.map(lambda v: "4c" if v == "3c" else v)
     return pd.DataFrame({"neutral_formula": m0["neutral_formula"].values, "adduct": m0["adduct"].values,
                          "evidence_level": lv.values})
 
@@ -289,7 +291,7 @@ def test_ledger_counts_split_the_decoy_pairs_by_claim():
     # the level vector's unit: identified pairs are its 3c
     assert c["identified"] == sum(c["levels"][lv] for lv in SC.GOOD_LEVELS)
     assert c["m0"] == 8 and c["assigned"] == 4                       # the old row counts are untouched
-    assert c["strict"]["identified"] == 0 and c["strict"]["levels"]["4b"] == 4
+    assert c["strict"]["identified"] == 0 and c["strict"]["levels"]["4c"] == 4
     assert set(c["by_claim"]) == set(SC.CLAIM_KEYS) and set(c["by_claim"]["ion"]) == set(SC.CLAIM_COUNTS)
 
 
@@ -321,7 +323,7 @@ def test_decoy_sums_the_claims_and_rates_them_against_the_control(crun, monkeypa
 
 
 def test_a_claim_rate_against_a_control_with_none_of_that_claim_is_undefined(crun, monkeypatch):
-    # the control holds one ion pair (4b); the shift arm one identified pair (3c)
+    # the control holds one ion pair (4c); the shift arm one identified pair (3c)
     arms = {"control": [LEDGER[4]], "shift": [LEDGER[2]], "adducts": [LEDGER[4]]}
     monkeypatch.setattr(SC, "run_engine_offline", lambda run_, peaks, sample_id, adducts, log=None, scoring=None:
                         _decoy_ledger(arms[sample_id.rsplit("-", 1)[1]]))
@@ -460,6 +462,8 @@ def test_the_card_prints_what_the_arms_were_judged_at_and_a_recount_keeps_it(run
     md = (out / name / "SCORECARD.md").read_text()
     assert "arms judged at: `s1` inherited (sigma 0.71 ppm, mu -1.25 ppm, window 5 ppm, floor 0.02, 23 anchors)" in md
     page = html.unescape(SC.render_html([card], [card["row"]]))          # the page writes non-ASCII as entities
+    # the tile and the best-evidence heading name the levels they count (GOOD_LEVELS)
+    assert "rows at levels 2c, 3c" in page and "rows at levels 2c, 3c (identified)</h3>" in page and "rows at level 3c" not in page
     for text in (md, page):
         for item in ("side channels the run recorded opening", "height cutoff", "prior offset", "occurrence table", "time series",
                      "active reference lists", "or corroboration (card C39)", "abundance floor"):
@@ -512,8 +516,9 @@ def test_the_card_carries_claims_after_the_headline_and_the_acceptance_block(cru
             row["claim_reagent"], row["claim_not_assessed"]) == (2, 1, 2, 1, 0, 1)
     assert row["claim_unmatched_signal"] == pytest.approx(100.0 * 80 / COMMITTED)
     assert row["claim_assigned_tentative"] == 1 and row["claim_candidate_identified"] == 1
-    assert row["claims_schema"] == 2 and row["claim_stamp_mismatch"] == 0 and row["claim_level_source"] == "in-core"
-    assert row["levels"] == {"3c": 2, "4a": 1, "4b": 2, "5a": 0, "5b": 1, "reagent": 0, "NA": 1} and row["good_levels"] == 2
+    assert row["claims_schema"] == 4 and row["claim_stamp_mismatch"] == 0 and row["claim_level_source"] == "in-core"
+    assert row["levels"] == {"2c": 0, "3b": 0, "3c": 2, "4a": 1, "4b": 0, "4c": 2, "5a": 0, "5b": 1, "reagent": 0,
+                             "NA": 1} and row["good_levels"] == 2
     assert row["bright_m0_not_identified"] == 3 and row["bright_m0_not_assigned"] == 0
     assert row["decoy_shift_identified_rate"] is None                  # no decoy ran
     acc = {a["key"]: a for a in card["acceptance"]}
@@ -547,7 +552,7 @@ def test_key_metrics_lead_with_the_claim_and_no_delta_crosses_a_scale():
     # a row on the pre-0.10.0 scale: its claim and level metrics are not diffed against the scale's; the tier is
     d = {x["metric"]: x for x in SC.delta({"claim_identified": 2, "good_levels": 2, "assigned": 5, "claims_schema": 2},
                                           {"claim_identified": 9, "good_levels": 9, "assigned": 4, "claims_schema": 1})}
-    assert d["identified rows"]["prev"] is None and d["rows at level 3c (identified)"]["delta"] is None
+    assert d["identified rows"]["prev"] is None and d["rows at levels 2c, 3c (identified)"]["delta"] is None
     assert d["Assigned rows"]["delta"] == 1
     d = {x["metric"]: x for x in SC.delta({"claim_identified": 2, "claims_schema": 2},
                                           {"claim_identified": 3, "claims_schema": 2})}
@@ -558,16 +563,19 @@ def test_scorecard_md_opens_with_section_0(crun):
     card = SC.build_card(crun, rosters=SC.load_rosters(), board=[], log=lambda *a: None)
     md = SC.render_md(card)
     assert md.index("## 0. The claim — identified / neutral / ion / tentative") < md.index("## 1. What was assigned")
-    assert "acceptance reads the identified class (evidence level 3c); tier unchanged and kept" in md
+    assert "acceptance reads the identified class (evidence levels 2c, 3c); tier unchanged and kept" in md
     s0 = md[: md.index("## 1. What was assigned")]
-    assert "the evidence scale of peaky 0.10.0" in s0 and "Levels: in-core." in s0
-    assert "| identified | 3c | 2 | 1 / 1 / 0 |" in s0 and "| not assessed | NA | 1 | 1 / 0 / 0 |" in s0
+    assert "the evidence scale of peaky 0.13.0" in s0 and "Levels: in-core." in s0
+    assert "| identified | 2c, 3c | 2 | 1 / 1 / 0 |" in s0 and "| not assessed | NA | 1 | 1 / 0 / 0 |" in s0
     assert "| unmatched |" in s0 and "| ion-only | 0 | 0 | 1 | 0 | 0 | 0 | 1 |" in s0
     assert "Assigned but tentative **1**, Candidate but identified **1**" in s0 and "5b: synthetic" in s0
     assert "Corroboration" not in s0
     assert "`roster_identified`" in s0 and "(`bright_m0_not_assigned` 0)" in s0
     assert "| level | claim | ion-only |" in md and "| level | claim | what would lift it |" in md
     assert "claims (identified / neutral / ion / tentative / reagent / not assessed): 2 / 1 / 2 / 1 / 0 / 1" in md
+    # the best-evidence line names the sets it counts (GOOD_LEVELS, ESTABLISHED_LEVELS)
+    assert "; identified (2c, 3c): " in md and "; neutral established (2c, 3b, 3c, 4a, 4b): " in md
+    assert "(3c + 4a)" not in md
     assert "axes" not in md
 
 
@@ -593,8 +601,8 @@ def test_the_board_leads_with_claims_and_old_rows_show_dashes(crun, tmp_path):
     SC.write_outputs([card], str(out), log=lambda *a: None)
     board_md = (out / "SCOREBOARD.md").read_text()
     claims_table = board_md[board_md.index("## Claims"): board_md.index("## All metrics")]
-    assert "| 0.10.0 | 2 | 1 | 2 | 1 | 1 |" in claims_table and "2 rows in" in board_md
-    assert "| 2/1/2/0/1/0/1 |" in board_md
+    assert "| 0.13.0 | 2 | 1 | 2 | 1 | 1 |" in claims_table and "2 rows in" in board_md
+    assert "| 0/0/2/1/0/2/0/1/0/1 |" in board_md
     md = (out / crun.name / "SCORECARD.md").read_text()
     assert "| identified rows | — | 2 | — |" in md
     s6 = md[md.index("## 6. Delta"):].splitlines()
@@ -644,7 +652,7 @@ def test_a_schema_1_card_on_disk_renders_beside_a_new_one_and_is_never_diffed(cr
     assert "pre-0.10.0 0/1/2/1/1/1/1/0/1" in page                                      # its own vector, marked
     board_md = (out / "SCOREBOARD.md").read_text()
     claims_table = board_md[board_md.index("## Claims"): board_md.index("## All metrics")]
-    assert "| pre-0.10.0 | 4 | — | 2 | 1 | — |" in claims_table and "| 0.10.0 | 2 | 1 | 2 | 1 | 1 |" in claims_table
+    assert "| pre-0.10.0 | 4 | — | 2 | 1 | — |" in claims_table and "| 0.13.0 | 2 | 1 | 2 | 1 | 1 |" in claims_table
     assert "(+" not in claims_table and "(-" not in claims_table                       # no delta across the scales
 
 
@@ -671,4 +679,43 @@ def test_cli_summary_leads_with_the_claim(run_dir_claims, tmp_path, capsys):
     frac = [100.0 * h / COMMITTED for h in (2400, 1000, 360, 500)]
     assert (f": identified 2 / neutral 1 / ion 2 / tentative 1 (signal {frac[0]:.1f} / {frac[1]:.1f} / {frac[2]:.1f} / "
             f"{frac[3]:.1f} %); not assessed 1; Assigned 5 / Candidate 1") in line
-    assert "levels 2/1/2/0/1/0/1" in line
+    assert "levels 0/0/2/1/0/2/0/1/0/1" in line
+
+
+def test_older_board_rows_render_their_own_level_vector_and_scale():
+    """The level gradient: the release moved to 0.12.0 (claims schema 4, with 4c), and to 0.12.1 (NH4 tracking a tag:
+    the same schema and code set; the row's `scale` key keeps 0.12.0 and 0.12.1 rows apart), and to 0.13.0 (3c by the
+    name universe: the same schema and code set, kept apart the same way); a 0.11.0 row (schema 3), a 0.10.0
+    row (schema 2) and a pre-0.10.0 row (schema 1) still render, each with its own vector, marked; no delta is taken
+    across them. A schema-1 row's 4c is the old trunk letter, never this scale's 4c."""
+    assert SC.SCALE_NAME == {4: "0.13.0", 3: "0.11.0", 2: "0.10.0", 1: "pre-0.10.0"}
+    assert SC.EV.SCALE_RELEASE == "0.13.0" and SC.CLAIMS_SCHEMA == 4
+    cur = {"claims_schema": 4, "levels": {"2c": 1, "3c": 2, "4a": 3, "4c": 4}}
+    v011 = {"claims_schema": 3, "levels": {"2c": 1, "3c": 2, "4a": 3, "4b": 7}}
+    v010 = {"claims_schema": 2, "levels": {"3c": 2, "4a": 3, "NA": 1}}
+    old = {"claims_schema": 1, "levels": {"4c": 5}}
+    assert SC.level_cell(cur) == "1/0/2/3/0/4/0/0/0/0"
+    assert SC.level_cell(v011) == "0.11.0 1/0/2/3/7/0/0/0/0"
+    assert SC.level_cell(v010) == "0.10.0 2/3/0/0/0/0/1"
+    assert SC.level_cell(old) == "pre-0.10.0 0/0/0/0/0/5/0/0/0"
+    assert SC.row_scale({"claims_schema": 2}) == "0.10.0" and SC.row_scale({"claims_schema": 3}) == "0.11.0"
+    assert SC.row_scale({"claims_schema": 4}) == "0.13.0"
+    d = {x["metric"]: x for x in SC.delta(dict(cur, claim_identified=3, scale="0.12.1"),
+                                          dict(v011, claim_identified=2, scale="0.11.0"))}
+    ir = d["identified rows"]
+    assert ir["delta"] is None and ir["note"].startswith("not comparable: level scale 0.11.0 -> 0.12.1")
+    # 0.12.0 -> 0.12.1 (NH4 tracking a tag: urea levels moved) shares schema 4 and is still no delta
+    d = {x["metric"]: x for x in SC.delta(dict(cur, claim_identified=3, scale="0.12.1"),
+                                          dict(cur, claim_identified=2, scale="0.12.0"))}
+    ir = d["identified rows"]
+    assert ir["delta"] is None and ir["note"].startswith("not comparable: level scale 0.12.0 -> 0.12.1")
+    # 0.12.1 -> 0.13.0 (3c by the name universe: a 3c of one rule is no 3c of the other) is no delta either
+    d = {x["metric"]: x for x in SC.delta(dict(cur, claim_identified=0, scale="0.13.0"),
+                                          dict(cur, claim_identified=10, scale="0.12.1"))}
+    ir = d["identified rows"]
+    assert ir["delta"] is None and ir["note"].startswith("not comparable: level scale 0.12.1 -> 0.13.0")
+    # the board's claims table labels a row by its own scale (row_scale): a schema-4 row written on 0.12.1 reads
+    # 0.12.1 there, not the current release; a schema-4 row before the `scale` key reads its schema's name
+    row = dict(cur, channel="B|NO3|cover", run="r1", written_utc="2026-01-01T00:00:00Z", code="a", scale="0.12.1")
+    assert SC.claim_board_rows([row])[0]["scale"] == "0.12.1"
+    assert SC.claim_board_rows([{k: v for k, v in row.items() if k != "scale"}])[0]["scale"] == "0.13.0"

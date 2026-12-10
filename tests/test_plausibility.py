@@ -303,15 +303,16 @@ def test_nitrate_run_carbon_cluster_reads_the_skeleton_and_exempts_small_acids()
 
 
 def test_other_contexts_keep_the_raw_gates():
-    """Positive mode (uronium) and a TOF / trace-first nitrate run get no switches: every gate
-    reads the raw neutral exactly as with no profile."""
+    """Positive mode (uronium) and an Orbitrap trace-first nitrate run get no switches; a TOF
+    nitrate run only the strict small-acid band (C4H2O4 is in it, and no carbon cluster on any
+    run, `hetero_unsaturated`): every gate reads the raw neutral exactly as with no profile."""
     from peaky.chem import contexts as X
     offs = [X.run_profile(X.get_context("uronium"), reagent="Ur", instrument_class="orbitrap"),
             X.run_profile(X.get_context("ambient-air"), reagent="NO3", instrument_class="tof"),
             X.run_profile(X.get_context("ambient-air"), reagent="NO3", instrument_class="orbitrap",
                           trace_sample=True)]
     for prof in offs:
-        assert not prof.nox_skeleton and not prof.small_acid_band
+        assert not prof.nox_skeleton and (not prof.small_acid_band or prof.small_acid_band_strict)
         for f in ("C5H9NO7", "C6H4N2O5", "C4H2O4", "C5H9N3O10", "C9H12N4O12"):
             assert PL.implausible(f, tier="Candidate", profile=prof) == PL.implausible(f, tier="Candidate")
             assert PL.is_oxygen_monster(cf(f), prof) == PL.is_oxygen_monster(cf(f))

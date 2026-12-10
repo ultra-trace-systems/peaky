@@ -4,11 +4,13 @@ snapshot alone, with peaky's hard-coded organophosphate dictionaries removed.
 What the run has to do without a list of P/S formulas in code: the CHON grid
 cannot reach C10H19O6PS2 (P is off the grid, S2 above its cap); pass 7
 (certified-neutral discovery) must certify the neutral from three ion channels
-converging on one core mass and open the P/S box for it; the active list's name
-then lifts the pinned reading to 3c through a NAMED context-list entry
-(`reflist:<id> = Malathion`), and the run's `lists` record names the snapshot
-it read (id, version, sha256, pinned). The same test with the list off is the
-control: found (pass 7) but unnamed, so never 3c.
+converging on one core mass and open the P/S box for it; the active list then
+names the pinned reading in `context` (`reflist:<id> = Malathion`), and 3c comes
+from the name universe (exactly one compound for the formula, named by a lifting
+source: a synthetic universe here; the snapshot's own source only counts); the
+run's `lists` record names the snapshot it read (id, version, sha256, pinned).
+The same test with the list off is the control: found (pass 7) but unnamed in
+`context`, and with no universe installed never 3c.
 
 The synthetic spectrum carries each malathion ion with its full predicted
 isotope envelope (the evidence scale's own-isotope check rejects a reading
@@ -90,7 +92,11 @@ def row(led, adduct):
     return r.iloc[0]
 
 
-def test_malathion_is_certified_named_and_levelled_3c_from_the_snapshot_alone(no_p_dictionaries):
+def test_malathion_is_certified_named_and_levelled_3c_from_the_snapshot_alone(no_p_dictionaries, monkeypatch):
+    # since 0.13.0: the 3c name comes from the name universe (one compound for the formula, named
+    # by a lifting source; S22 itself only counts); the snapshot still finds and names the reading in `context`
+    from tests.universe_fixtures import uv_named, with_universe
+    with_universe(monkeypatch, uv_named({MALATHION: "malathion"}))
     out, led = run(include=E.LIST_ID)
     for add_ in ("[M+H]+", "[M+NH4]+", "[M+(CH4N2O)H]+"):
         r = row(led, add_)
@@ -98,13 +104,13 @@ def test_malathion_is_certified_named_and_levelled_3c_from_the_snapshot_alone(no
         assert r["tier"] == "Assigned" and str(r["method"]).startswith("certified:"), (add_, r["method"])
         assert f"reflist:{E.LIST_ID} = Malathion" in str(r["context"]), r["context"]
         assert "MODE CONTRADICTS" not in str(r["evidence"])   # a `both`-polarity list contradicts no run
-    # the protonated and the ammonium reading: split pinned + the named entry -> 3c, claim identified
+    # the protonated and the ammonium reading: split pinned + one named compound in the universe -> 3c, identified
     for add_ in ("[M+H]+", "[M+NH4]+"):
         r = row(led, add_)
         assert r["evidence_level"] == "3c" and r["claim"] == "identified", (add_, r["evidence"])
     # the urea cluster's split stays open offline (no time series to settle its NH4 alias): ion only
     r = row(led, "[M+(CH4N2O)H]+")
-    assert r["evidence_level"] in ("4b", "4a", "3c"), r["evidence"]
+    assert r["evidence_level"] in ("4c", "4b", "4a", "3c"), r["evidence"]   # 4c: the ion only (the level gradient)
     # the run says which list it read
     rec = {x["id"]: x for x in out["lists"]}
     me = rec[E.LIST_ID]

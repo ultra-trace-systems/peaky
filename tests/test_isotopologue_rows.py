@@ -197,8 +197,8 @@ def test_known_species_and_labelled_standard_are_exempt():
     kept, tab, summ = _gate(merged, ts)
     assert R in _keys(kept) and summ["n_exempt"] == 1 and tab.iloc[0]["verdict"] == "exempt"
     assert "kept: a known-species decision" in str(kept.loc[kept["neutral_formula"] == R[0], "tier_reason"].iloc[0])
-    lab = ("C5H8^NO4", "[M-H]-")                          # an isotope-labelled reading on the line
-    merged, ts, lmz, e = _case(np.ones(9), r_reading=lab)
+    lab = ("C5H8^NO4", "[M-H]-")                          # an isotope-labelled reading on the parent's 15N line
+    merged, ts, lmz, e = _case(np.ones(9), label="15N", r_reading=lab)
     kept, tab, summ = _gate(merged, ts)
     assert lab in _keys(kept) and summ["n_exempt"] == 1 and "isotope-labelled" in tab.iloc[0]["note"]
     assert len(IC.veto_rows(tab)) == 0
@@ -647,3 +647,43 @@ def test_batch_parent_removed_by_the_element_signature_gate(tmp_path, monkeypatc
             assert y["role"] == "unexplained" and str(y["commentary"]).startswith(f"CLEARED ({IC.SIG_LEDGER_MARK}:")
     assert gates["element_signature"]["per_file"]["released"] >= 2, gates["element_signature"]
     assert seen["sat"] == seen["remove"] and isinstance(seen["sat"], frozenset) and len(seen["sat"]) > 0
+
+
+# --------------------------------------------------------------------------- a4 / a5
+P4 = ("C10H14Cl2O2S2", "[M-H]-")                    # an invented Cl2S2 ion: its M+4 blend centres off 37Cl2
+
+
+def test_a4_a_candidate_on_the_main_component_of_an_m4_blend_is_judged():
+    """a4: the parent's M+4 line is a blend (37Cl2 with 37Cl 34S, one FWHM apart) whose centroid sits 1.6 ppm
+    below its main component, outside the 1-ppm window; a reading on the main component (rho 0.76) is matched and
+    stripped, its offset read from the main component."""
+    pmz = C.ion_mz(*P4)
+    cnt = IC.ion_counts(*P4, None)
+    fw = Resolution.from_dict(ORBI).fwhm(pmz + 1.0)
+    (sh, e, tags, msh), = [x for x in IC._parent_lines(cnt, fw, main=True) if IC._sat_label(x[2]) == "37Cl2"]
+    assert [x[:3] for x in IC._parent_lines(cnt, fw, main=True)] == IC._parent_lines(cnt, fw)
+    lmz = pmz + msh
+    win = IC.exact_window_ppm(SCALE["sigma_ppm"])
+    assert abs((pmz + sh) - lmz) / lmz * 1e6 > win            # the centroid alone would miss it
+    ap = _wave()
+    merged = _merged([(pmz, P4, "Assigned"), (lmz, R, "Assigned"), (C.ion_mz(*X), X, "Candidate")])
+    ts = _series([(pmz, ap), (lmz, 0.76 * e * ap), (C.ion_mz(*X), 3e4)])
+    kept, tab, summ = _gate(merged, ts)
+    assert R not in _keys(kept) and summ["n_stripped"] == 1
+    row = tab.iloc[0]
+    assert row["label"] == "37Cl2" and row["rho_area"] == pytest.approx(0.76, rel=1e-6)
+    assert abs(row["offset_ppm"]) < 1e-6                      # read from the main component it sits on
+    assert row["expected"] == pytest.approx(e)
+
+
+def test_a5_the_label_exemption_covers_the_label_elements_lines_only():
+    """a5: an isotope-labelled (15N) reading is exempt on its parent's 15N line, and judged as any other reading on
+    a 13C line (stripped)."""
+    lab = ("C5H8^NO4", "[M-H]-")
+    merged, ts, lmz, e = _case(np.ones(9), label="13C", r_reading=lab)
+    kept, tab, summ = _gate(merged, ts)
+    assert lab not in _keys(kept) and summ["n_stripped"] == 1 and summ["n_exempt"] == 0
+    assert tab.iloc[0]["verdict"] == "isotopologue" and tab.iloc[0]["label"] == "13C"
+    merged, ts, lmz, e = _case(np.ones(9), label="15N", r_reading=lab)
+    kept, tab, summ = _gate(merged, ts)
+    assert lab in _keys(kept) and summ["n_exempt"] == 1 and "isotope-labelled" in tab.iloc[0]["note"]

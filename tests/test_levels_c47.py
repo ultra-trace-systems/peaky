@@ -25,9 +25,17 @@ from peaky.assignment.levels import context as CX  # noqa: E402
 from peaky.assignment.levels import decide as DC  # noqa: E402
 from peaky.assignment.levels import lists as LS  # noqa: E402
 from peaky.assignment.levels import routes as RT  # noqa: E402
+from tests.universe_fixtures import uv_named, with_universe  # noqa: E402
 
 
 # --------------------------------------------------------------------------- 1. the lowconf ceiling
+
+@pytest.fixture(autouse=True)
+def _nitrophenol_cited(monkeypatch):
+    """A registry name makes 3c only with a citation; these cases are about the list-rescue withholding, so nitrophenol gets one."""
+    from peaky.assignment.levels import citations as CI
+    monkeypatch.setitem(CI.REGISTRY_CITATIONS, ("nitroaromatic", "C6H5NO3"), "test citation")
+
 class TestLowconfCeiling:
     def test_lowconf_alone_reads_5a_not_5b(self):
         r = TD._one(dict(TD.ACID, lowconf=True))
@@ -52,7 +60,8 @@ class TestLowconfCeiling:
         assert r.evidence_level == "5a" and r.would_lift.startswith("competitors left: C9H12N2O4")
         assert "lowconf 5a ceiling" in r.tag_kinds.split("|")
 
-    def test_the_ceiling_caps_a_would_be_3c_too(self):
+    def test_the_ceiling_caps_a_would_be_3c_too(self, monkeypatch):
+        with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))
         lists = LS.ContextLists("negative", "ambient-air", [])
         assert TD._one(TD.NITROPHENOL, lists=lists).evidence_level == "3c"
         r = TD._one(dict(TD.NITROPHENOL, lowconf=True), lists=lists)
@@ -77,22 +86,116 @@ class TestLowconfCeiling:
 class TestThreeCWithheld:
     LEAD = {("C6H5NO3", "[M-H]-"): "reflist_dim"}
 
-    def test_the_list_that_rescued_the_reading_cannot_certify_it(self):
+    def test_the_list_that_rescued_the_reading_cannot_certify_it(self, monkeypatch):
+        with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))     # the universe would lift it
         lists = LS.ContextLists("negative", "ambient-air", [])
         r = TD._one(TD.NITROPHENOL, lists=lists, lead_by=self.LEAD)
         assert r.evidence_level == "4a"                      # its other facts: pinned + an own 13C line
         assert "3c withheld (list rescued the lead)" in r.tag_kinds.split("|")
-        assert r.would_lift == DC.LIFT_3C_WITHHELD
+        assert r.would_lift == DC.LIFT_3C_WITHHELD + "; " + DC.LIFT_SPLIT_FACT     # an isotope-only 4a
         assert r.named_list == "registry:nitroaromatic = nitrophenol"   # the entry is still printed
 
-    def test_without_a_positive_fact_it_reads_4b(self):
+    def test_without_a_positive_fact_it_reads_4b(self, monkeypatch):
+        with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))
         lists = LS.ContextLists("negative", "ambient-air", [])
         r = TD._one(dict(TD.NITROPHENOL, committed_matched="", committed_matched_lines=""), lists=lists,
                     lead_by=self.LEAD)
         assert r.evidence_level == "4b"
         assert "3c withheld (list rescued the lead)" in r.tag_kinds.split("|")
 
-    def test_another_lead_setter_leaves_3c_alone(self):
+    def test_the_remedy_says_what_moves_the_row(self, monkeypatch):
+        """levels.naming withholds the universe lift once a list rescued the lead, whatever list names the
+        neutral -- an independent, citable list naming it moves nothing. The would-lift says what does: MS2 /
+        standards, or a run in which no list rescues the lead (--list-roles off, the CLI default)."""
+        from test_levels_citable import _Snap
+        from peaky.assignment.levels import naming as NM
+        assert "independent named list" not in DC.LIFT_3C_WITHHELD
+        assert "MS2 / standards" in DC.LIFT_3C_WITHHELD and "--list-roles off" in DC.LIFT_3C_WITHHELD
+        uv = with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))
+        cat = {"expert_names": _Snap("C6H5NO3", "nitrophenol")}          # an independent, citable list naming it
+        lists = LS.ContextLists("negative", "ambient-air", [["expert_names", "1.0"]], catalog=cat)
+        r = TD._one(TD.NITROPHENOL, lists=lists, lead_by=self.LEAD)
+        assert r.evidence_level == "4a" and r.would_lift.startswith(DC.LIFT_3C_WITHHELD)
+        # a re-name of a run written before the reword: the older remedy text reads the current one
+        old = ("3c withheld: the named entry is on the list that rescued this reading -- an independent named list, "
+               "or MS2 / standards")
+        legacy = r.to_frame().T.drop(columns=list(NM.UNIVERSE_COLUMNS)).assign(
+            would_lift=old + "; " + DC.LIFT_SPLIT_FACT)
+        again = NM.apply(legacy, uv).iloc[0]
+        assert again.evidence_level == "4a" and again.would_lift == DC.LIFT_3C_WITHHELD + "; " + DC.LIFT_SPLIT_FACT
+
+    def test_a_re_name_replaces_the_previous_wording(self, monkeypatch):
+        """A run recorded with the previous would-lift and rule_3c_why texts (each naming the rule by a label):
+        a re-name (relevel --names-only) writes the current texts, one 3c segment, nothing else moved."""
+        from peaky.assignment.levels import naming as NM
+        old_lift = ("3c withheld: a list rescued this reading (C47) -- what moves it: MS2 / standards, or a run in "
+                    "which no list rescues the lead (--list-roles off, the CLI default)")
+        old_why = "C47: 3c withheld (the list that rescued the reading may not certify it)"
+        assert old_lift != DC.LIFT_3C_WITHHELD and old_why != NM.WITHHELD_WHY
+        uv = with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))
+        lists = LS.ContextLists("negative", "ambient-air", [])
+        r = TD._one(TD.NITROPHENOL, lists=lists, lead_by=self.LEAD)
+        assert r.evidence_level == "4a" and r.rule_3c_why == NM.WITHHELD_WHY
+        rec = r.to_frame().T.drop(columns=list(NM.UNIVERSE_COLUMNS)).assign(
+            would_lift=old_lift + "; " + DC.LIFT_SPLIT_FACT, rule_3c_why=old_why)
+        again = NM.apply(rec, uv).iloc[0]
+        assert again.evidence_level == "4a"
+        assert again.would_lift == DC.LIFT_3C_WITHHELD + "; " + DC.LIFT_SPLIT_FACT
+        assert again.rule_3c_why == NM.WITHHELD_WHY and "C47" not in again.would_lift + again.rule_3c_why
+
+    def test_a_lifted_lead_keeps_the_withholding_on_every_3c_route(self, monkeypatch):
+        """A reflist_dim lead that a halogen lock lifted leaves no 'lead:' tag (lead_fact False), and an
+        uncited list writes no cited-hit C47 tag. The first naming withholds the lift (decide hands it the lead);
+        the row's tag kinds must keep that, so a re-name (relevel --names-only, which reads the row back) with the
+        same universe and an MS2 release hold it below 3c too."""
+        from test_levels_citable import _Snap
+        from test_levels_ms2 import _fact, _facts, _ms2, _rows
+        from peaky.assignment.levels import naming as NM
+        uv = with_universe(monkeypatch, uv_named({"C10H16O4": "test acid"}))
+        cat = {"expert_names": _Snap("C10H16O4", "test acid", version="", doi="")}          # uncited
+        lists = LS.ContextLists("negative", "ambient-air", [["expert_names", ""]], catalog=cat)
+        kw = dict(lists=lists, lead_by={("C10H16O4", "[M+NO3]-"): "reflist_dim"}, decomp=["[M+NO3]-"])
+
+        def back(r):        # what rename_run reads: the levels csv as strings, the universe columns dropped
+            df = r.to_frame().T.drop(columns=[c for c in NM.UNIVERSE_COLUMNS if c in r.index])
+            return df.astype(str).replace({"nan": "", "None": ""})
+
+        for fact in ({"committed_matched": "", "committed_matched_lines": ""}, {}):      # 4b, then 4a
+            row = dict(TD.ACID, adduct="[M+NO3]-", lead_fact=False, **fact)
+            first = _rows([row], **kw).iloc[0]
+            assert first.evidence_level in ("4a", "4b") and first.rule_3c_why == NM.WITHHELD_WHY
+            assert not any(t.startswith("lead: ") for t in str(first.tags).split(" | "))
+            assert "3c withheld (list rescued the lead)" in first.tag_kinds.split("|")
+            again = NM.apply(back(first), uv).iloc[0]
+            assert again.evidence_level == first.evidence_level and again.rule_3c_why == NM.WITHHELD_WHY
+        row = dict(TD.ACID, adduct="[M+NO3]-", lead_fact=False, committed_matched="", committed_matched_lines="")
+        rel = _ms2([row], _facts(_fact(ion="C10H16NO7-", adduct="[M+NO3]-", release=True)), **kw).iloc[0]
+        assert rel.evidence_level != "3c" and rel.rule_3c_why == NM.WITHHELD_WHY
+
+    def test_a_re_name_that_moves_an_older_3c_down_writes_the_withheld_kind(self, monkeypatch):
+        """An older ledger's pinned row read back at 3c with the 'lead: ... reflist_dim' tag and no withheld
+        kind (written before decide wrote it). The re-name withholds the lift and moves the row down (the
+        changed-level path); it must write the kind there too, so a later MS2 step reads the withholding."""
+        from test_levels_citable import _Snap
+        from peaky.assignment.levels import naming as NM
+        from test_levels_ms2 import _rows
+        uv = with_universe(monkeypatch, uv_named({"C10H16O4": "test acid"}))
+        cat = {"expert_names": _Snap("C10H16O4", "test acid", version="", doi="")}          # uncited
+        lists = LS.ContextLists("negative", "ambient-air", [["expert_names", ""]], catalog=cat)
+        kw = dict(lists=lists, lead_by={("C10H16O4", "[M+NO3]-"): "reflist_dim"}, decomp=["[M+NO3]-"])
+        row = dict(TD.ACID, adduct="[M+NO3]-", lead_fact=True, committed_matched="", committed_matched_lines="")
+        first = _rows([row], **kw).iloc[0]
+        assert first.evidence_level == "4b" and any("reflist_dim" in t for t in str(first.tags).split(" | "))
+        df = first.to_frame().T.drop(columns=[c for c in NM.UNIVERSE_COLUMNS if c in first.index])
+        df = df.astype(str).replace({"nan": "", "None": ""})
+        df["evidence_level"] = "3c"
+        df["tag_kinds"] = "|".join(k for k in str(first.tag_kinds).split("|") if k != DC.WITHHELD_KIND)
+        again = NM.apply(df, uv).iloc[0]
+        assert again.evidence_level == "4b" and again.rule_3c_why == NM.WITHHELD_WHY
+        assert DC.WITHHELD_KIND in again.tag_kinds.split("|")
+
+    def test_another_lead_setter_leaves_3c_alone(self, monkeypatch):
+        with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))
         lists = LS.ContextLists("negative", "ambient-air", [])
         r = TD._one(TD.NITROPHENOL, lists=lists, lead_by={("C6H5NO3", "[M-H]-"): "off_budget"})
         assert r.evidence_level == "3c"

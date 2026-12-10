@@ -485,6 +485,44 @@ def test_a_two_channel_hno3_pair_commits_no_off_budget_p_and_displaces_nothing()
     assert s["displaced"] == 0 and by.loc["n", "neutral_formula"] == "C3H4N2O8"   # two channels, no line: weak
 
 
+def test_the_list_roles_switch_reaches_pass_7s_element_gate(monkeypatch):
+    """--list-roles off / none: the active lists exempt nothing at pass 7's element gate, though
+    assign.run still fills cfg.reflist_formulas -- the same curated P pair is gated, as an uncurated one is.
+    Under 'on' it commits."""
+    from peaky.assignment import reflists as RL
+    monkeypatch.setenv(RL.LIST_ROLES_ENV, "")
+    mh, mn = CH.ion_mz(MPA, "[M-H]-"), CH.ion_mz(MPA, "[M+NO3]-")
+    members = [("h", "CH4O3P-", mh), ("n", "CH5NO6P-", mn)]
+    for preset, committed in (("on", 1), ("off", 0), ("none", 0)):
+        led = _file([("h", mh, 3000.0), ("n", mn, 3000.0)])
+        _weak(led, "n")
+        cfg = _cfg(reflist_formulas=frozenset({MPA}), list_roles=RL.parse_list_roles(preset))
+        s, _by = _p7(led, _scorer(MPA, members), HN, cfg=cfg)
+        assert s["committed"] == committed and s["gated"] == 1 - committed, (preset, s)
+    # the process switch (a cfg without list_roles: $PEAKY_LIST_ROLES, what batch workers inherit)
+    monkeypatch.setenv(RL.LIST_ROLES_ENV, "none")
+    led = _file([("h", mh, 3000.0), ("n", mn, 3000.0)])
+    _weak(led, "n")
+    s, _by = _p7(led, _scorer(MPA, members), HN, cfg=_cfg(reflist_formulas=frozenset({MPA})))
+    assert s["committed"] == 0 and s["gated"] == 1, s
+
+
+def test_every_curated_formulas_caller_passes_the_runs_roles():
+    """A caller of passes.curated_formulas without roles= reads ROLES_ON whatever the switch: none may exist."""
+    import ast
+    import pathlib
+    import peaky
+    bad = []
+    for f in pathlib.Path(peaky.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+                if name == "curated_formulas" and not any(k.arg == "roles" for k in node.keywords):
+                    bad.append(f"{f.name}:{node.lineno}")
+    assert not bad, bad
+
+
 TAA = "C2H4OS"
 
 
@@ -849,3 +887,64 @@ def test_a_curated_p_winner_with_its_s_line_confirmed_displaces_on_two_channels(
     _weak(led, "n")
     s, by = _p7(led, _scorer(w, members), HN)
     assert s["committed"] == 0 and s["gated"] == 1 and by.loc["n", "neutral_formula"] == "C3H4N2O8", s
+
+
+# --------------------------------------------------------------------------- pass 7 on a TOF batch / a hard budget
+def _taa_pair(klass, *, kids=True, **kw):
+    """Thioacetic acid's [M-H]- / [M+NO3]- pair, the scorer labelling a '34S' kid on each member
+    at its exact position (what a TOF's over-tall M+2 lines let it do), run under `klass`."""
+    mh, mn = CH.ion_mz(TAA, "[M-H]-"), CH.ion_mz(TAA, "[M+NO3]-")
+    members = [("h", "C2H3OS-", mh), ("n", "C2H4NO4S-", mn)]
+    k = ([("h34", "C2H3OS-", "34S", mh + ISO.D_34S), ("n34", "C2H4NO4S-", "34S", mn + ISO.D_34S)]
+         if kids else [])
+    led = _file([("h", mh, 4000.0), ("n", mn, 3000.0), ("h34", mh + ISO.D_34S, 4000.0 * ISO.R_34S_PER_S),
+                 ("n34", mn + ISO.D_34S, 3000.0 * ISO.R_34S_PER_S)])
+    return led, _scorer(TAA, members, k), _cfg(klass, **kw)
+
+
+def test_on_a_tof_batch_a_two_channel_reagent_acid_pair_commits_no_s_winner():
+    """On a TOF-class batch no own S / Cl / Br / Si line of a two-channel X / X.HNO3 pair counts
+    as confirmed (the scorer's 34S label is no evidence where M+2 lines run high): gated, nothing
+    committed -- also on the batch's trace-first sample, whose `klass` is nulled. A curated S acid
+    commits as before; the unknown-class and Orbitrap trace-first paths are unchanged."""
+    led, score, cfg = _taa_pair("tof")
+    s, by = _p7(led, score, HN, cfg=cfg)
+    assert s["committed"] == 0 and s["gated"] == 1, s
+    assert by.loc["h", "role"] == L.ROLE_UNEXPLAINED and by.loc["n", "role"] == L.ROLE_UNEXPLAINED
+    led, score, cfg = _taa_pair("tof", trace_sample=True)
+    s, _ = _p7(led, score, HN, cfg=cfg)
+    assert s["committed"] == 0 and s["gated"] == 1, s
+    led, score, cfg = _taa_pair("tof", reflist_formulas=frozenset({TAA}))
+    s, by = _p7(led, score, HN, cfg=cfg)
+    assert s["committed"] == 1 and s["gated"] == 0 and by.loc["h", "neutral_formula"] == TAA, s
+    for klass, kw in ((None, {}), ("orbitrap", {"trace_sample": True})):
+        led, score, cfg = _taa_pair(klass, **kw)
+        s, by = _p7(led, score, HN, cfg=cfg)
+        assert s["committed"] == 1 and s["gated"] == 0, (klass, s)
+
+
+def test_on_a_tof_batch_three_channels_still_commit_an_s_winner():
+    """The TOF gate reads two-channel reagent-acid pairs only: [M-H]- / [M+NO3]- / [M+Br]- are
+    three independent ions, and the certificate commits on a TOF-class batch as before."""
+    mh, mn, mb = (CH.ion_mz(TAA, a) for a in ("[M-H]-", "[M+NO3]-", "[M+Br]-"))
+    members = [("h", "C2H3OS-", mh), ("n", "C2H4NO4S-", mn), ("b", "C2H4BrOS-", mb)]
+    led = _file([("h", mh, 3000.0), ("n", mn, 3000.0), ("b", mb, 3000.0)])
+    s, by = _p7(led, _scorer(TAA, members), HN + ["[M+Br]-"], cfg=_cfg("tof"))
+    assert s["committed"] == 1 and s["gated"] == 0, s
+
+
+def test_a_hard_budget_never_enumerates_a_formula_outside_it():
+    """clean-chamber declares its budget hard (no S): the S candidates of the certificate are never
+    enumerated, whatever the class -- nothing committed, the refusals counted. A curated S formula
+    is enumerated and commits as before; on an ordinary budget the pass-7 record has no count."""
+    for klass in (None, "orbitrap"):
+        led, score, cfg = _taa_pair(klass)
+        s, by = _p7(led, score, HN, profile=XC.get_context("clean-chamber"), cfg=cfg)
+        assert s["committed"] == 0 and s["certificates"] == 0 and s["budget_refused"] >= 1, (klass, s)
+        assert by.loc["h", "role"] == L.ROLE_UNEXPLAINED
+    led, score, cfg = _taa_pair(None, reflist_formulas=frozenset({TAA}))
+    s, by = _p7(led, score, HN, profile=XC.get_context("clean-chamber"), cfg=cfg)
+    assert s["committed"] == 1 and by.loc["h", "neutral_formula"] == TAA, s
+    led, score, cfg = _taa_pair(None)
+    s, _ = _p7(led, score, HN, cfg=cfg)
+    assert "budget_refused" not in s, s

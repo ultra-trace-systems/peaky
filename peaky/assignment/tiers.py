@@ -62,7 +62,10 @@ from peaky.assignment import masscal as MC
 from peaky.assignment import fluorine as FL
 from peaky.assignment import satellites as SAT
 
-__version__ = "0.11.0"  # + the reagent-N isobar is an open split, never a tier cap (the tier reads the ion; REAGENT_N_OPEN_MARK);
+__version__ = "0.12.0"  # + the whole-cluster halogen family: b5 (its twin is the HC0 target pass), the gated read on the same pass,
+                       #   the mixed Br/Cl blanket skipped for the family only, ties among its `left` alternatives only,
+                       #   R3 (r3_whole_cluster, PEAKY_HC0_TIER: the mono-isotopic P / I rule alone yields), the heteroatom-type note
+                       # 0.11.0: the reagent-N isobar is an open split, never a tier cap (the tier reads the ion; REAGENT_N_OPEN_MARK);
                        #   an isobar ion that is N-rich in every reading and has nothing but its mass stays Candidate (REAGENT_N_RICH_MARK);
                        #   the isotope-gated family hold (a gated route's heteroatom without its own line is Candidate)
                        # 0.10.0: the NOx-skeleton tier cap (a skeleton-only reading is Candidate); 0.9.1 the twin test's exact-offset window on a calibrated Orbitrap-class run
@@ -154,7 +157,9 @@ BACKGROUND_CHANNELS = ("[M+CO3]-", "[M+HBr+CO3]-", "[M+O2]-", "[M]-.")
 # hence the DBE / Van Krevelen class. See _reagent_n_isobar -- which flags the
 # pair from EITHER side: the N-free neutral on the donor adduct, and the
 # protonated N-richer neutral whose same-ion alias sits on a donor adduct.
-N_DONOR_ADDUCTS = ("[M+NH4]+", "[M+(CH4N2O)H]+")
+# The propylaminium cluster donates C3H9N the same way (X.C3H10N+ = [M+H]+ of
+# the amine X+C3H9N).
+N_DONOR_ADDUCTS = ("[M+NH4]+", "[M+(CH4N2O)H]+", "[M+C3H7NH3]+")
 #: The tier answers "is the ion right?"; a doubt about the neutral / adduct split
 #: or the ionization process is the evidence level's (its split step keeps the
 #: pair open) and never moves the tier. The two readings of a reagent-N pair are
@@ -233,6 +238,16 @@ _TRAILS_RE = re.compile(r"trails by ([0-9.]+)")
 #: `tier_reason` led by this mark -- the line is what the route admits the
 #: element on, and an untestable one commits only on organosulfur_34s.
 GATED_HOLD = "isotope-gated route, its own line unseen"
+
+#: The whole-cluster halogen family (contexts 'halogen_cluster'; batch.halclusters part (b)): its rows'
+#: base method, and the `hc0_status` each entry of their `alternatives` carries (passes.directors.
+#: _halcluster_winners writes every exact-mass reading of the ion in the window, the winner's own included)
+HALCLUSTER_METHOD = "contaminant:halogen_cluster"
+HC0_WINNER = "winner"                                  # the committed reading
+HC0_LEFT = "left"                                      # same halogen set, passes the HC0 set test: ties
+HC0_EXCLUDED = "excluded: HC0 set"                     # its ion fails the HC0 set test at the line
+HC0_HETTYPES = "removed by the heteroatom-type rule, not by data"   # degeneracy: > MAX_HET_TYPES types
+HC0_SAME_ION = "same ion (decomposition)"              # the winner's ion under another neutral / adduct split
 
 #: The organonitrate-skeleton reading (contexts.nox_skeletons) widens the context
 #: and plausibility windows on the premise that the sample holds organonitrates
@@ -508,14 +523,6 @@ def _alt_raw(a: dict) -> float | None:
     return None
 
 
-# optional '^' after the sign = heavy-isotope-labelled reagent (e.g. +^NO3 for the
-# ¹⁵N nitrate cluster); element COUNTS are isotope-independent so drop the marker.
-_ADDUCT_TOKENS = re.compile(r"([+-])\^?([A-Za-z0-9]+)")
-# ... or keep it: the token '^NO3' parses to {'^N': 1, 'O': 3}, as a signed
-# labelled ion string does (`labelled=True`)
-_ADDUCT_TOKENS_LABELLED = re.compile(r"([+-])(\^?[A-Za-z0-9]+)")
-
-
 def _txt(v) -> str:
     """``str(v)`` with every missing flavour -> ``""``.
 
@@ -547,19 +554,15 @@ def _ion_counts(neutral, adduct, *, labelled: bool = False) -> dict | None:
     neutral, adduct = _txt(neutral), _txt(adduct)
     if not neutral or not adduct:
         return None
-    s = adduct.strip()
-    if not s.startswith("[M"):
+    # the adduct grammar (parenthesised cluster groups flattened, so the urea
+    # reagent's N is counted -- dropping it once hid the urea-channel reagent-N
+    # isobars from both the alias-dedup and the tier gate) is chemistry's
+    delta = C.adduct_delta(adduct, labelled=labelled)
+    if delta is None:
         return None
     cnt = dict(C.parse_formula(neutral))
-    # flatten parenthesised adduct groups, e.g. '[M+(CH4N2O)H]+' -> '+CH4N2OH',
-    # so the urea/uronium reagent cluster is counted (element counts are additive;
-    # parse_formula merges the repeated H). Without this the parens swallow the
-    # whole token and the reagent's N is silently dropped -- which hid the
-    # urea-channel reagent-N isobars from both the alias-dedup and the tier gate.
-    inner = s.split("]")[0][2:].replace("(", "").replace(")", "")
-    for sign, tok in (_ADDUCT_TOKENS_LABELLED if labelled else _ADDUCT_TOKENS).findall(inner):
-        for el, n in C.parse_formula(tok).items():
-            cnt[el] = cnt.get(el, 0) + (n if sign == "+" else -n)
+    for el, n in delta.items():
+        cnt[el] = cnt.get(el, 0) + n
     return {k: v for k, v in cnt.items() if v}
 
 
@@ -910,6 +913,45 @@ def _tof_floor_edge(cfg) -> tuple[float | None, str]:
 OWN_CAL = object()
 
 
+def _hc0_target_pass(r, formula: str, counts: dict) -> dict | None:
+    """The batch's HC0 target pass at a whole-cluster row's line for its ion's (Br, Cl) set
+    (halclusters.target_pass), or None (no worker state, no target at the line, no m/z)."""
+    from peaky.batch import halclusters as HC
+    mz = pd.to_numeric(r.get("mz"), errors="coerce")
+    if HC.state() is None or not pd.notna(mz):
+        return None
+    ion = _ion_counts(formula, r.get("adduct")) or counts
+    nbr, ncl = int(ion.get("Br", 0) or 0), int(ion.get("Cl", 0) or 0)
+    tp = HC.target_pass(float(mz), nbr, ncl)
+    return None if tp is None else dict(tp, ion_set=f"Br{nbr}Cl{ncl}")
+
+
+def _r3_whole_cluster(tp: dict | None, alts_all: list) -> bool:
+    """R3 for a whole-cluster row (the caller checks the family): True only when PEAKY_HC0_TIER is on, the
+    worker HC0 state exists, its target pass at the row's line holds for the ion's set, and the row's
+    `alternatives` parse to a non-empty list (the dispatch always writes the winner's own entry) with no
+    `left` entry. Missing, unparsable or empty alternatives, or absent state: False (fail-closed)."""
+    from peaky.batch import halclusters as HC
+    if not HC.switch_on("tier") or HC.state() is None or tp is None or tp.get("kind") != "supported":
+        return False
+    if not alts_all:
+        return False
+    return not any(isinstance(a, dict) and a.get("hc0_status") == HC0_LEFT for a in alts_all)
+
+
+def r3_note(tp: dict, het: str = "P") -> str:
+    """The tier_reason part of a whole-cluster row the mono-isotopic rule let pass by R3."""
+    return (f"mono-isotopic {het} rule answered by the whole-cluster HC0 read {tp['set']} (score "
+            f"{tp['score']:.2f}, n20 {tp['n20']}; no alternative left after the HC0 set test)")
+
+
+def hettype_note(a: dict) -> str:
+    """The tier_reason part of a reading the heteroatom-type rule refused (listed, never tied)."""
+    d = a.get("delta_mda")
+    dtxt = f" ({float(d):+.3f} mDa)" if d is not None else ""
+    return f"{a.get('ion') or a.get('formula')}{dtxt} {HC0_HETTYPES}"
+
+
 def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
                   _split_rows=None) -> pd.DataFrame:
     """One row per M0 peak: [peak_id, tier, tier_reason, candidate_density,
@@ -941,11 +983,14 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
     kid_labels_of = (ledger.loc[ledger["role"] == L.ROLE_ISO]
                      .groupby("parent_peak_id")["iso_label"]
                      .agg(lambda s: sorted(set(s.dropna().astype(str)))).to_dict())
-    chan_count = m0.groupby("neutral_formula")["adduct"].nunique()
+    # an acid-cluster row (Y [M+HNO3+NO3]-, acid_clusters.py) is the cluster of an anchor the
+    # file committed, on a channel opened because of those anchors: never a second channel of Y
+    m0_ch = m0[~m0["adduct"].astype(str).isin(C.ACID_CLUSTER_CHANNELS)]
+    chan_count = m0_ch.groupby("neutral_formula")["adduct"].nunique()
     # the set of adducts each neutral is assigned under -- lets the reagent-N gate
     # ask whether a neutral has an N-FREE sibling channel (real discrimination) or
     # only N-donating channels (hollow diversity). See N_DONOR_ADDUCTS.
-    adducts_of = m0.groupby("neutral_formula")["adduct"].agg(
+    adducts_of = m0_ch.groupby("neutral_formula")["adduct"].agg(
         lambda s: set(s.dropna().astype(str)))
     # (mu, sigma) ppm [+ the masscal trend], or None when uncalibrated
     if cal is OWN_CAL:
@@ -1000,18 +1045,37 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
         base = base_confidence(r.get("confidence"))
         alts_all = _alts(r.get("alternatives"))
         alts, n_aliased = _drop_decomposition_aliases(r, alts_all)
+        n_stored = len(alts_all)
+        # the whole-cluster halogen family (HALCLUSTER_METHOD): the batch's HC0 target pass at the row's
+        # line, for its ion's (Br, Cl) set (halclusters.target_pass; None without worker state or off a
+        # target), read by the twin (b5), the gated read and R3 alike; its alternatives tie only where
+        # they are `left` (same set, passing the HC0 set test): an excluded, refused or same-ion reading
+        # is listed, never tied
+        halc = SAT.base_method(_txt(r.get("method"))) == HALCLUSTER_METHOD
+        hc0_tp = _hc0_target_pass(r, formula, counts) if halc else None
+        halc_alts = halc and any(isinstance(a, dict) and "hc0_status" in a for a in alts_all)
+        if halc_alts:
+            alts = [a for a in alts_all if a.get("hc0_status") == HC0_LEFT]
+            n_aliased = sum(1 for a in alts_all if a.get("hc0_status") == HC0_SAME_ION)
+            n_stored = len(alts)
         margin, density, capped, tied = _margin_density_tie(
-            r, alts, n_aliased, len(alts_all))
-        if n_aliased == 0:
+            r, alts, n_aliased, n_stored)
+        if n_aliased == 0 and not halc_alts:
             # the arbitration's stored verdict is authoritative when no alias
-            # polluted the runner-up slot
+            # polluted the runner-up slot (a whole-cluster row's listed readings
+            # carry their scores and statuses: its tie is read off them)
             stored = _truthy(r.get("tied"))
             if stored is not None:
                 tied = stored
             elif "(TIE)" in _txt(r.get("commentary")):
                 tied = True
         iso_ev = (kids_of.get(r["peak_id"], 0) > 0) or bool(_alts(r.get("isotopologues")))
-        cross_channel = int(chan_count.get(formula, 0)) >= 2
+        # ...and in the other direction: the cluster row does not borrow its anchor's
+        # channels either (Y on [M+NO3]- and [M-H]- is two channels of Y, not of the
+        # cluster ion), matching evidence._measure, which reads the row ion-only
+        acid_cluster_row = _txt(r.get("adduct")) in C.ACID_CLUSTER_CHANNELS
+        n_chan = 0 if acid_cluster_row else int(chan_count.get(formula, 0))
+        cross_channel = n_chan >= 2
         has_anchor = pd.notna(r.get("anchor_peak_id")) or pd.notna(r.get("series_unit"))
         alias_hold = alias_holds.get(r["peak_id"])
         if alias_hold:
@@ -1050,6 +1114,9 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
         # ...and the ion's own bar on such a row: the N-poorest reading's nitrogens
         n_poor = _poorest_n(r, alts_all) if reagent_n else 0
         corroborated = iso_ev or cross_channel or has_anchor
+        # R3: the mono-isotopic P / I rule (and only that rule) yields to a whole-cluster target pass with no
+        # alternative left; `corroborated` is never touched, so every other gate keeps its own condition
+        r3_whole_cluster = halc and _r3_whole_cluster(hc0_tp, alts_all)
         degen_density, mass_degenerate = _degeneracy(r)
         # admission provenance: a peak that was eligible for formula search only
         # because its m/z bin PERSISTS across the batch (below the height gate)
@@ -1072,7 +1139,12 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
         _sep = float(r.get("sep_hwhm")) if pd.notna(r.get("sep_hwhm")) else float("nan")
         _dc = float(r.get("d_crit_hwhm")) if pd.notna(r.get("d_crit_hwhm")) else float("nan")
         twin = None
-        if not method.startswith(("known:", "ion_only:")):
+        if halc and hc0_tp is not None:
+            # b5: the twin of a whole-cluster row is its HC0 target pass (supported / refuted for the ion's
+            # set); the per-file 81Br read of a blended cluster is not the row's evidence. Without a pass at
+            # the line (no worker state, no target there) the per-file read stands, as for any row
+            twin = {"kind": hc0_tp["kind"], "twin": hc0_tp["ion_set"], "why": hc0_tp["why"], "hc0": True}
+        elif not method.startswith(("known:", "ion_only:")):
             _el = SAT.twin_element(counts, elements=SAT.TIER_ELEMENTS)
             if _el:
                 _ion = _ion_counts(formula, r.get("adduct")) or counts
@@ -1092,11 +1164,17 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
             from peaky.chem import contexts as X
             _gel = X.family_iso_gate(_bm.split(":")[1])
             _gion = (_ion_counts(formula, r.get("adduct")) or counts) if _gel else {}
-            if _gel and int(_gion.get(_gel, 0) or 0) > 0:
+            if _gel and int(_gion.get(_gel, 0) or 0) > 0 and halc and hc0_tp is not None:
+                # the whole-cluster family's own line is its HC0 target pass (without one at the line: the
+                # per-file own-line read below, as for any gated family)
+                gated = {"confirmed": hc0_tp["kind"] == "supported", "why": hc0_tp["why"]}
+            elif _gel and int(_gion.get(_gel, 0) or 0) > 0:
                 if own_lines is None:
                     own_lines = SAT._peak_lines(ledger, artifacts=False)
                 gated = SAT.own_line(own_lines[0], own_lines[1], r.get("mz"), r.get("height"), _gion, _gel,
                                      window_ppm=own_win)
+            if gated is not None:
+                gated["element"] = gated.get("element", _gel)
                 gated["family"] = _bm.split(":")[1]
                 gated["n"] = int(_gion[_gel])
         tier, reason = TIER_ASSIGNED, ""
@@ -1138,7 +1216,7 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
         elif method.startswith("known:"):
             reason = ("known species (pass-0 locked list, mass + own-twin "
                       "self-consistency gated)"
-                      + _known_route(r, int(chan_count.get(formula, 0)),
+                      + _known_route(r, n_chan,
                                      kid_labels_of.get(r["peak_id"], ())))
         elif method.startswith("cluster:solvent"):
             # A source-solvent cluster ion whose composition ALSO reads as a
@@ -1191,7 +1269,9 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
                       "matrix (flagships top out at O7); mass sits in the "
                       "unexplained C/H-lattice region -- likely a lattice "
                       "family member wearing a CHO(N) mass fit")
-        elif counts.get("Br", 0) >= 1 and counts.get("Cl", 0) >= 1:
+        elif counts.get("Br", 0) >= 1 and counts.get("Cl", 0) >= 1 and not halc:
+            # (skipped for the whole-cluster family: its backbone candidates are its listed
+            # alternatives, which the tie test reads)
             tier = TIER_CANDIDATE
             reason = ("mixed Br/Cl halogenation: the isotope envelope pins the "
                       "halogen count but the backbone candidates stay ambiguous")
@@ -1246,7 +1326,7 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
                           "refutes nothing -- and with no cross-channel / series "
                           "corroboration either, nothing supports the silicon count "
                           "(Candidate for want of evidence, not against it)")
-        elif (counts.get("P", 0) >= 1 or counts.get("I", 0) >= 1) and not corroborated:
+        elif (counts.get("P", 0) >= 1 or counts.get("I", 0) >= 1) and not (corroborated or r3_whole_cluster):
             # P (31P) and I (127I) are truly mono-isotopic: no isotope twin can ever
             # confirm the heteroatom count, so a bare P/I mass fit is unfalsifiable
             # from accurate mass alone. A real organophosphate / iodo-species is
@@ -1396,18 +1476,30 @@ def compute_tiers(ledger: pd.DataFrame, *, cfg=None, profile=None, cal=OWN_CAL,
                 parts.append("seen in a second ionization channel")
             if has_anchor:
                 parts.append("series-anchor support")
-            if twin is not None and twin["kind"] == "supported":
+            if twin is not None and twin["kind"] == "supported" and twin.get("hc0"):
+                parts.append(f"{twin['twin']} on its whole blended cluster (HC0 score {hc0_tp['score']:.2f}, "
+                             f"n20 {hc0_tp['n20']}; formula decided among "
+                             f"{sum(1 for a in alts_all if a.get('hc0_status') != HC0_WINNER)} listed "
+                             "alternatives)")
+            elif twin is not None and twin["kind"] == "supported":
                 parts.append(f"{twin['twin']} envelope line present in the spectrum")
             elif twin is not None and twin["kind"] == "untestable" and sat_floor is not None:
                 parts.append(f"{twin['twin']} count untested "
                              f"({twin.get('untested') or 'its line predicted under the floor'})")
-            if gated is not None:
+            if gated is not None and not halc:
                 parts.append(f"{gated['element']}{gated['n']} on its own line (isotope-gated "
                              f"{gated['family']}: {gated['why']})")
             if resolv in ("blended", "unresolvable"):
                 parts.append(f"{resolv} peak ({_sep:.2f} HWHM from its neighbour), carried by "
                              "the corroboration")
             reason = "; ".join(parts)
+        if (tier == TIER_ASSIGNED and r3_whole_cluster and not corroborated
+                and (counts.get("P", 0) >= 1 or counts.get("I", 0) >= 1)):
+            reason = ((reason + "; ") if reason else "") + r3_note(hc0_tp, "P" if counts.get("P", 0) else "I")
+        if halc:
+            for a in alts_all:
+                if isinstance(a, dict) and a.get("hc0_status") == HC0_HETTYPES:
+                    reason = ((reason + "; ") if reason else "") + hettype_note(a)
         if alias_hold:
             # the series credit the hold withheld, and why (the evidence scale's
             # `anchor` axis reads the mark: fluorine.SERIES_ALIAS_MARK)

@@ -26,14 +26,17 @@ them the same way so the sessions can be compared:
                            same batch, found and this run did not
 
 Beside the tier, every committed reading carries the CLAIM its level on the
-evidence scale of peaky 0.10.0 supports: identified (3c), neutral (4a), ion
-(4b), tentative (5a, 5b, none), and two buckets reported beside them, reagent
+evidence scale of peaky 0.13.0 supports: identified (2c, 3c), neutral (3b, 4a, 4b),
+ion (4c), tentative (5a, 5b, none), and two buckets reported beside them, reagent
 and not assessed (NA: the instrument class is not assessed). §0 counts it by
 merged row and by committed per-file M0 signal, crosses it with the tier and
 lists the rows where the two disagree. The acceptance metrics read the
 identified class; every older metric keeps its key beside it. A board row
-carries `claims_schema` 2; rows written on the pre-0.10.0 scale (schema 1) or
-before the claim (none) still render, and no delta is taken across scales.
+carries `claims_schema` 4 (the scales of peaky 0.12.0, 0.12.1 and 0.13.0: one code set;
+the row's `scale` key keeps them apart); rows written on the 0.11.0
+scale (schema 3), the 0.10.0 scale (schema 2), the pre-0.10.0 scale (schema 1) or
+before the claim (none) still
+render, each with its own level vector, and no delta is taken across scales.
 
     python scripts/scorecard.py <run_dir>... [--levels levels.csv]
         [--other <run_dir>] [--other-instrument <run_dir>]
@@ -82,22 +85,31 @@ from peaky.assignment import evidence as EV  # noqa: E402
 from peaky.chem import chemistry as C  # noqa: E402
 from peaky.paths import pkg_data  # noqa: E402
 
-__version__ = "0.1.0"
+__version__ = "0.2.6"  # the md and html roster sentence reads "unreviewed until signed off"; 0.2.5: the HTML acceptance paragraph names GOOD_TXT and the neutral class 3b, 4a, 4b; 0.2.4: the delta, tile, heading, decoy-table and section-0 labels name GOOD_TXT, not "level 3c"; 0.2.3: the md labels name GOOD_LEVELS / ESTABLISHED_LEVELS; 0.2.2: the claims table labels a row by its own scale; 0.2.1: the 3c words read the name-universe rule; 0.2.0: level gradient: claims schema 4 (4c; the 0.11.0 vector kept); 0.1.2: 2c in the claim table; 0.1.1: OLD_LEVELS (the pre-0.10.0 board vector) read from levels.scale
 
 DEFAULT_OUT = os.path.expanduser("~/peaky-output/scoreboard")
-LEVELS = list(EV.LEVELS) + list(EV.BUCKETS)   # the level vector: 3c 4a 4b 5a 5b reagent NA
+LEVELS = list(EV.LEVELS) + list(EV.BUCKETS)   # the level vector: 2c 3b 3c 4a 4b 4c 5a 5b reagent NA
 # the pre-0.10.0 vector a schema-1 board row carries (rendered as it was, never diffed against the scale's)
-OLD_LEVELS = ["2b", "3a", "3b", "4a", "4b", "4c", "4d", "5a", "5b"]
-# "best evidence" = the levels of the identified claim (EV.CLAIM_IDENTIFIED): 3c
+# (a legacy reader: the trunk codes 4c / 4d retired in 0.11.0, a schema-1 row still carries their counts)
+OLD_LEVELS = list(EV.SCALE.LEGACY_BOARD_LEVELS)
+# "best evidence" = the levels of the identified claim (EV.CLAIM_IDENTIFIED): 2c, 3c
 GOOD_LEVELS = {lv for lv in LEVELS if EV.claim_class(lv) == "identified"}
-# the neutral established: identified + neutral (3c, 4a)
+# the neutral established: identified + neutral (2c, 3b, 3c, 4a, 4b)
 ESTABLISHED_LEVELS = {lv for lv in LEVELS if EV.claim_class(lv) in ("identified", "neutral")}
-# M3: the other instrument's rows at level <= 4b
+# the two sets as the scorecard texts name them, in scale order ("2c, 3c" / "2c, 3b, 3c, 4a, 4b")
+GOOD_TXT = ", ".join(lv for lv in LEVELS if lv in GOOD_LEVELS)
+ESTABLISHED_TXT = ", ".join(lv for lv in LEVELS if lv in ESTABLISHED_LEVELS)
+# M3: the other instrument's rows at level <= 4c (the ion established: the old "<= 4b")
 M3_LEVELS = {lv for lv in LEVELS if EV.claim_class(lv) in ("identified", "neutral", "ion")}
 CLAIM_KEYS = list(EV.CLAIM_KEYS)               # identified neutral ion tentative + reagent, not assessed
-CLAIM_LEVELS = {"identified": "3c", "neutral": "4a", "ion": "4b", "tentative": "5a, 5b, none",
+CLAIM_LEVELS = {"identified": "2c, 3c", "neutral": "3b, 4a, 4b", "ion": "4c", "tentative": "5a, 5b, none",
                 "reagent": "reagent bucket", "not assessed": "NA"}
-CLAIMS_SCHEMA = 2       # 2: the evidence scale of peaky 0.10.0; 1: the pre-0.10.0 scale; none: before the claim
+CLAIMS_SCHEMA = 4       # 4: the scales of peaky 0.12.0, 0.12.1 and 0.13.0 (the level gradient: 4c; 0.12.1 NH4 tracking a
+#                         tag; 0.13.0 3c by the name universe); 3: the scale of peaky 0.11.0 (one scale);
+#                         2: the evidence scale of peaky 0.10.0; 1: the pre-0.10.0 scale; none: before the claim
+#: the level vector each claims schema's board row carries (a row renders its own; no delta across schemas)
+SCHEMA_LEVELS = {CLAIMS_SCHEMA: LEVELS, 3: list(EV.SCALE.BOARD_LEVELS_0110), 2: list(EV.SCALE.BOARD_LEVELS_0100),
+                 1: OLD_LEVELS}
 C13_PER_CARBON = 0.0107  # the 13C satellite per carbon (falsification)
 BARE = {"[M-H]-", "[M+H]+"}
 TOP_N = 50
@@ -242,7 +254,7 @@ class Run:
     def scale(self) -> bool:
         """True when the merged ledger carries the columns of the evidence scale of peaky 0.10.0 (its
         `evidence_level` is then the scale's; a run made before it carries the pre-0.10.0 level, never read)."""
-        return set(EV.COLUMNS) <= set(self.ledger.columns)
+        return set(EV.SCALE.SCALE_MARK_COLUMNS) <= set(self.ledger.columns)
 
     @property
     def code(self) -> str:
@@ -500,7 +512,7 @@ def own_levels_for(run: Run, log=lambda *a: None) -> pd.DataFrame:
 
 
 def level_vector(levels: pd.DataFrame) -> dict:
-    """{level: n} over 3c 4a 4b 5a 5b reagent NA (zeros kept)."""
+    """{level: n} over LEVELS: 2c 3b 3c 4a 4b 4c 5a 5b reagent NA (zeros kept)."""
     counts = levels["level"].astype(str).value_counts() if "level" in levels.columns else pd.Series(dtype=int)
     return {k: int(counts.get(k, 0)) for k in LEVELS}
 
@@ -510,7 +522,7 @@ def level_rank(level) -> int:
 
 
 def claim_of(level) -> str:
-    """The claim a level supports (`evidence.claim_class`): identified (3c), neutral (4a), ion (4b), tentative
+    """The claim a level supports (`evidence.claim_class`): identified (2c, 3c), neutral (3b, 4a, 4b), ion (4c), tentative
     (5a, 5b, no level), and the buckets reagent and not assessed (NA). A blank or 'nan' cell -- what a CSV round
     trip leaves of a missing level -- reads as no level; the literal `NA` is not assessed. The card always
     derives the claim from the level."""
@@ -852,7 +864,7 @@ def brightest(run: Run, ions: pd.DataFrame, tracks: pd.DataFrame, levels: pd.Dat
 
 
 def best_evidence(run: Run, ions: pd.DataFrame, levels: pd.DataFrame, n: int = TOP_N) -> dict:
-    """The n best-evidence M0 rows: in level order (3c first), then brightest;
+    """The n best-evidence M0 rows: in level order (2c first), then brightest;
     plus the level vector and the claims over every levelled row."""
     if levels.empty:
         return {"rows": [], "levels": level_vector(levels), "n_good": 0, "n_established": 0, "n_levelled": 0,
@@ -1318,7 +1330,7 @@ def missed_m2(run: Run, ions: pd.DataFrame, tracks: pd.DataFrame, rosters: pd.Da
             if lv is not None:
                 itself = g.loc[g["status"].isin(("assigned", "candidate")), "claim"]
                 roster_claim[name] = {c: int((itself == c).sum()) for c in CLAIM_KEYS}
-                # identified (3c) beside neutral or better (3c + 4a): a class list (no named entry per formula)
+                # identified (2c, 3c) beside neutral or better (2c, 3b, 3c, 4a, 4b): a class list (no named entry per formula)
                 # can never reach 3c, so identified alone is no recall metric for it. Per line read: the claim of
                 # the one line M2 picked for the formula, not its best claim over every channel it is read on
                 roster_claim[name]["neutral_or_better"] = roster_claim[name]["identified"] + roster_claim[name]["neutral"]
@@ -1369,13 +1381,13 @@ def _parse_window(text: str | None) -> tuple | None:
 
 
 #: M3's basis when the other instrument's rows are not assessed (a TOF): its Assigned rows instead (D23)
-M3_BASIS_LEVEL = "level <= 4b (3c / 4a / 4b)"
+M3_BASIS_LEVEL = "level <= 4c (2c / 3b / 3c / 4a / 4b / 4c)"
 M3_BASIS_ASSIGNED = "Assigned rows (the other instrument is not assessed on this scale)"
 
 
 def _m3_other_instrument(mine: set, other_instrument: Run | None, levels: pd.DataFrame | None,
                          overlap: tuple | None, masks: list[tuple], floor_cps: float, floor_share: float) -> dict | None:
-    """The neutrals the other INSTRUMENT holds at level <= 4b (by `levels`), above the detection floor inside the
+    """The neutrals the other INSTRUMENT holds at level <= 4c (by `levels`), above the detection floor inside the
     overlap window, that this run lacks. Where the other instrument's rows are not assessed (NA: a TOF), its
     Assigned rows count instead, and the basis says so."""
     if other_instrument is None or levels is None or levels.empty or other_instrument.ts is None:
@@ -1430,7 +1442,7 @@ def missed_m3(run: Run, other: Run | None, other_instrument: Run | None, other_l
               overlap: tuple | None, masks: list[tuple], floor_cps: float, floor_share: float,
               own_levels: pd.DataFrame | None = None) -> dict:
     """M3: neutrals the other path found (>= 2 files or Assigned) that this run
-    lacks; and neutrals the other INSTRUMENT holds at level <= 4b (its Assigned
+    lacks; and neutrals the other INSTRUMENT holds at level <= 4c (its Assigned
     rows where it is not assessed), above the detection floor inside the overlap
     window, that this run lacks -- once by `other_levels` (its merged ledger's
     in-core level) and once by `own_levels` (its own evidence, `own_levels_for`:
@@ -1969,7 +1981,7 @@ def _ledger_counts(led: pd.DataFrame, label: str, levels: pd.DataFrame | None = 
         "identified_assigned": ident["assigned"],
         "identified_assigned_lt_350": ident["assigned_lt_350"],
         "identified_assigned_ge_350": ident["assigned_ge_350"],
-        # the neutral established (identified + neutral: 3c, 4a)
+        # the neutral established (ESTABLISHED_TXT: 2c, 3b, 3c, 4a, 4b)
         "established": est["pairs"],
         "established_lt_350": est["lt_350"],
     }
@@ -2496,7 +2508,7 @@ KEY_METRICS = [
     ("unstamped_merged", "merged rows unstamped", 0),
     ("bright_m0_not_assigned", "bright M0 not Assigned", 0),
     ("bright_unstamped", "unstamped in brightest 50", 0),
-    ("good_levels", "rows at level 3c (identified)", 0),
+    ("good_levels", f"rows at levels {GOOD_TXT} (identified)", 0),
     ("m1_families", "M1 families", 0),
     ("m1_signal_share", "M1 unstamped signal %", 1),
     ("roster_present", "roster present", 0),
@@ -2811,7 +2823,7 @@ def board_row(card: dict) -> dict:
         "decoy_adducts_new_ion_lt_350_rate": add.get("new_ion_lt_350_rate"),
         "decoy_adducts_same_ion_share": add.get("same_ion_share"),
     })
-    # the roster block: identified (3c) beside neutral or better (3c + 4a), the presence test that counted it and
+    # the roster block: identified (2c, 3c) beside neutral or better (2c, 3b, 3c, 4a, 4b), the presence test that counted it and
     # the level scale it reads -- a delta across either is not comparable (`comparable`)
     row.update({
         "roster_neutral_or_better": rc.get("neutral_or_better"),
@@ -2835,8 +2847,8 @@ def board_row(card: dict) -> dict:
 #: what an Orbitrap row's Da-shift-arm number below m/z 350 is worth: its lines land in the empty mass-defect gap
 DA_ARM_BLIND = "blind on an Orbitrap: no formula is proposed below ~m/z 350, the ppm arms carry the bound"
 
-#: today's acceptance criteria on the evidence scale of peaky 0.10.0, read on the identified class (3c) and, where
-#: the scale makes identified rare, the neutral established (3c + 4a); each keeps the metric it replaces beside it:
+#: today's acceptance criteria on the evidence scale of peaky 0.10.0, read on the identified class (2c, 3c) and, where
+#: the scale makes identified rare, the neutral established (2c, 3b, 3c, 4a, 4b); each keeps the metric it replaces beside it:
 #: (criterion, key, the key it was read on)
 ACCEPTANCE = [
     ("roster recall not lower (identified)", "roster_identified", "roster_assigned"),
@@ -2859,7 +2871,7 @@ ACCEPTANCE = [
 
 def acceptance(row: dict) -> list[dict]:
     """The acceptance criteria on a board row: the scale's value and the old one; the M3 criterion names its
-    basis (level <= 4b, or the other instrument's Assigned rows where it is not assessed)."""
+    basis (level <= 4c, or the other instrument's Assigned rows where it is not assessed)."""
     out = []
     for c, k, ok in ACCEPTANCE:
         if k == "m3_other_instrument_own_missing" and row.get("m3_own_basis"):
@@ -2991,9 +3003,10 @@ def acceptance_lines(card: dict) -> list[str]:
 
 
 CLAIM_SENTENCE = (
-    "The claim is read off the level on the evidence scale of peaky " + EV.SCALE_RELEASE + ": identified = 3c (ion "
-    "established, split pinned, a named context-list entry), neutral = 4a (split pinned and a positive fact), ion = "
-    "4b (the ion composition; the split or the process open), tentative = 5a, 5b or no level; reagent (a reagent "
+    "The claim is read off the level on the evidence scale of peaky " + EV.SCALE_RELEASE + ": identified = 2c, 3c "
+    "(3c: split pinned, exactly one compound for the formula in the name universe, named by a lifting source), "
+    "neutral = 3b, 4a (split pinned and a positive fact) or 4b (split pinned, no fact: the neutral by exclusion), "
+    "ion = 4c (the ion composition; the split or the process open), tentative = 5a, 5b or no level; reagent (a reagent "
     "ion or cluster) and not assessed (NA: the instrument class is not assessed) are reported beside the claims, "
     "never folded into them.")
 
@@ -3002,7 +3015,7 @@ def render_claims_md(card: dict) -> list[str]:
     """§0 of SCORECARD.md: the claim beside the tier."""
     cl = card.get("claims")
     L = ["## 0. The claim — identified / neutral / ion / tentative", "",
-         "acceptance reads the identified class (evidence level 3c); tier unchanged and kept", ""]
+         f"acceptance reads the identified class (evidence levels {GOOD_TXT}); tier unchanged and kept", ""]
     if not cl:
         return L + ["*(card predates C13)*", ""]
     sig = cl.get("signal") or {}
@@ -3148,8 +3161,8 @@ def render_md(card: dict) -> str:
     # 3 best evidence
     vec = "/".join(str(e["levels"].get(k, 0)) for k in LEVELS)
     L += [f"## 3. The best-evidence {len(e['rows'])} rows", "",
-          f"levels ({'/'.join(LEVELS)}): **{vec}** over {fmt(e.get('n_levelled', 0))} rows; identified (3c): {e['n_good']}; "
-          f"neutral established (3c + 4a): {_d(e.get('n_established'))}", "",
+          f"levels ({'/'.join(LEVELS)}): **{vec}** over {fmt(e.get('n_levelled', 0))} rows; identified ({GOOD_TXT}): {e['n_good']}; "
+          f"neutral established ({ESTABLISHED_TXT}): {_d(e.get('n_established'))}", "",
           f"claims ({' / '.join(CLAIM_KEYS)}): " + " / ".join(_d((e.get("by_claim") or {}).get(c)) for c in CLAIM_KEYS), ""]
     L += md_table(e["rows"], [("neutral", "neutral"), ("adduct", "adduct"), ("ion_mz", "ion m/z"), ("med_cps", "med cps"), ("in", "in"), ("tier", "tier"), ("level", "level"), ("claim", "claim"), ("would_lift", "what would lift it")], {"ion_mz": 4})
     L += [""]
@@ -3177,7 +3190,7 @@ def render_md(card: dict) -> str:
         L.append(f"- roster `{name}` ({r['n']} formulas): present {r['present']}, Assigned as itself {r['assigned']}, Candidate {r['candidate']}, "
                  f"the same ion read as another split {r.get('same_ion', 0)}, read as something else {r['read_as']}, "
                  f"present but unstamped {r['unstamped']}, on an isotope / reagent line only {r.get('iso_reagent', 0)}, absent {r['absent']}"
-                 + (f"; read as itself and identified (3c) {rc.get('identified', 0)}, neutral or better (3c + 4a) "
+                 + (f"; read as itself and identified ({GOOD_TXT}) {rc.get('identified', 0)}, neutral or better ({ESTABLISHED_TXT}) "
                     f"{rc.get('neutral_or_better', rc.get('identified', 0) + rc.get('neutral', 0))}" if rc else ""))
         for cls, rc in (m2.get("roster_by_class", {}).get(name) or {}).items():
             L.append(f"  - {cls}: {rc['assigned']} Assigned / {rc['present']} present / {rc['n']}")
@@ -3212,7 +3225,7 @@ def render_md(card: dict) -> str:
     if not op and not oi:
         L += ["*(no --other / --other-instrument given)*", ""]
     # 5 is it right
-    L += ["## 5. Is it right", "", "### (a) roster recall — see M2 above (rosters are UNREVIEWED; the user signs them off before the numbers are quoted)", "",
+    L += ["## 5. Is it right", "", "### (a) roster recall — see M2 above (rosters are UNREVIEWED until signed off; the numbers are quoted only after that)", "",
           f"### (b) element census of the {fmt(cz['n_assigned'])} Assigned rows", "",
           "| element | Assigned rows | examples |", "|---|---:|---|"]
     for k, v in cz["elements"].items():
@@ -3227,7 +3240,7 @@ def render_md(card: dict) -> str:
     if dc.get("control") and "error" not in dc["control"]:
         L += [f"offline engine on the brightest {len(dc['files'])} cover file(s) `{', '.join(dc['files'])}`; control = the file as it is.", ""]
         L += decoy_headline_lines(dc)
-        L += [f"| arm | M0 rows | Assigned | < {DECOY_MZ_SPLIT:.0f} / >= | Candidate | neutrals | level 3c | rate vs control (Assigned) "
+        L += [f"| arm | M0 rows | Assigned | < {DECOY_MZ_SPLIT:.0f} / >= | Candidate | neutrals | levels {GOOD_TXT} | rate vs control (Assigned) "
               f"| identified pairs | identified < {DECOY_MZ_SPLIT:.0f} / >= | identified Assigned < {DECOY_MZ_SPLIT:.0f} "
               f"| identified rate | identified < {DECOY_MZ_SPLIT:.0f} rate | ion / tentative pairs "
               f"| Assigned rate < {DECOY_MZ_SPLIT:.0f} / >= |",
@@ -3252,7 +3265,7 @@ def render_md(card: dict) -> str:
             if a and "error" not in a:
                 st = a.get("strict") or {}
                 L.append(f"- {key}: levels ({'/'.join(LEVELS)}) {'/'.join(str(a['levels'].get(k, 0)) for k in LEVELS)}; "
-                         f"neutral established (3c + 4a) {_d(a.get('established'))}"
+                         f"neutral established ({ESTABLISHED_TXT}) {_d(a.get('established'))}"
                          + (f", rate {_d(a.get('established_rate'), 1)} %" if key != "control" else "")
                          + (f"; strict minima: {'/'.join(str(st['levels'].get(k, 0)) for k in LEVELS)}, identified "
                             f"{_d(st.get('identified'))}" if st else ""))
@@ -3326,15 +3339,22 @@ CLAIM_BOARD_COLUMNS = [
     ("dadd", "decoy adducts identified %"), ("m3", "M3 own missing"), ("basis", "vs previous row"),
 ]
 #: what a board row's `claims_schema` reads
-SCALE_NAME = {2: EV.SCALE_RELEASE, 1: "pre-0.10.0"}
+SCALE_NAME = {CLAIMS_SCHEMA: EV.SCALE_RELEASE, 3: EV.SCALE.PREVIOUS_SCALE_RELEASE, 2: EV.SCALE.FIRST_SCALE_RELEASE,
+              1: "pre-0.10.0"}
+
+
+def schema_levels(r: dict) -> list:
+    """The level vector a board row's claims schema carries (schema 1 and a row before the claim: pre-0.10.0)."""
+    return SCHEMA_LEVELS.get(r.get("claims_schema"), OLD_LEVELS)
 
 
 def level_cell(r: dict) -> str:
-    """A board row's level vector: the scale's on a schema-2 row, the pre-0.10.0 one (marked) on an older row."""
+    """A board row's level vector: this scale's on a current row; an older row's own vector, marked with its scale."""
     lv = r.get("levels") or {}
+    vec = "/".join(str(lv.get(k, 0)) for k in schema_levels(r))
     if r.get("claims_schema") == CLAIMS_SCHEMA:
-        return "/".join(str(lv.get(k, 0)) for k in LEVELS)
-    return "pre-0.10.0 " + "/".join(str(lv.get(k, 0)) for k in OLD_LEVELS)
+        return vec
+    return f"{SCALE_NAME.get(r.get('claims_schema'), 'pre-0.10.0')} {vec}"
 
 
 def dshift_cell(r: dict) -> str:
@@ -3380,7 +3400,7 @@ def claim_board_rows(board: list[dict]) -> list[dict]:
             return s
 
         rec.update({
-            "scale": SCALE_NAME.get(r.get("claims_schema"), str(r.get("claims_schema"))),
+            "scale": row_scale(r),          # the row's own scale (a schema-4 row may be 0.12.x or 0.13.0)
             "identified": cell("claim_identified"), "neutral": cell("claim_neutral"), "ion": cell("claim_ion"),
             "tentative": cell("claim_tentative"), "not_assessed": cell("claim_not_assessed"),
             "identified_sig": cell("claim_identified_signal", 1), "neutral_sig": cell("claim_neutral_signal", 1),
@@ -3393,7 +3413,7 @@ def claim_board_rows(board: list[dict]) -> list[dict]:
             "misread": cell("roster_misread_identified"),
             "dshift": dshift_cell(r),
             "dadd": cell("decoy_adducts_identified_rate", 1),
-            "m3": cell("m3_other_instrument_own_missing") if r.get("claims_schema") == CLAIMS_SCHEMA
+            "m3": cell("m3_other_instrument_own_missing") if (r.get("claims_schema") or 0) >= 2
             else cell("m3_own_missing_identified"),
         })
         # the decoy cell carries no delta, but a change of the arm or shifts it reads is a change of measure
@@ -3414,12 +3434,15 @@ def render_board_md(board: list[dict]) -> str:
     rows = latest_rows(board)
     L = ["# Peaky Scoreboard", "", f"regenerated {dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} · {len(rows)} channels · {len(board)} rows in `scoreboard.jsonl`", "",
          "One row per channel, its latest scorecard, and the delta to the row before it on the same scale. Levels "
-         f"are {'/'.join(LEVELS)} (the evidence scale of peaky {EV.SCALE_RELEASE}); a row written on the pre-0.10.0 "
-         f"scale shows its own vector ({'/'.join(OLD_LEVELS)}), marked.", ""]
-    # the claim first: the acceptance reads the identified class (evidence level 3c)
+         f"are {'/'.join(LEVELS)} (the evidence scale of peaky {EV.SCALE_RELEASE}); a row written on an older "
+         f"scale shows its own vector, marked: {EV.SCALE.PREVIOUS_SCALE_RELEASE} "
+         f"({'/'.join(SCHEMA_LEVELS[3])}), {EV.SCALE.FIRST_SCALE_RELEASE} "
+         f"({'/'.join(SCHEMA_LEVELS[2])}), pre-0.10.0 ({'/'.join(OLD_LEVELS)}).", ""]
+    # the claim first: the acceptance reads the identified class (GOOD_TXT: 2c, 3c)
     L += ["## Claims — acceptance reads the identified class", "",
-          "identified = 3c (a named context-list entry on a pinned split), neutral = 4a (pinned + a positive fact), "
-          "ion = 4b, tentative = 5a, 5b or none; not assessed = NA (the instrument class is not assessed). Signal % = "
+          "identified = 2c, 3c (a pinned split whose formula has exactly one compound in the name universe, named by a "
+          "lifting source), neutral = 3b, "
+          "4a (pinned + a positive fact), 4b (pinned, no fact: by exclusion), ion = 4c, tentative = 5a, 5b or none; not assessed = NA (the instrument class is not assessed). Signal % = "
           "share of the committed per-file M0 signal, `unmatched` = readings no merged row carries. The tier is kept "
           "beside it; a row written before the claim shows dashes, a pre-0.10.0 row its own claims (identified "
           "1-4a, ion 4b-4d) under its scale's name, never diffed against the scale's.", ""]
@@ -3571,9 +3594,10 @@ def render_html(cards: list[dict], board: list[dict]) -> str:
            f"<style>{PAGE_CSS}</style>", "<main>", "<header>",
            "<div class=\"eyebrow\">peaky · assignment quality, every session</div>", "<h1>Peaky Scoreboard</h1>",
            "<p>One row per channel: what the latest run assigned, how much of the signal it explains, what its evidence is worth, and what it missed. "
-           "The delta is against the row before it on the same channel. Rosters are unreviewed until the user signs them off.</p>",
-           f"<p>Acceptance reads the <b>identified</b> class (evidence level 3c on the evidence scale of peaky {EV.SCALE_RELEASE}: "
-           "a named context-list entry on a pinned split); <b>neutral</b> is 4a (pinned + a positive fact), <b>ion</b> 4b, "
+           "The delta is against the row before it on the same channel. Rosters are unreviewed until signed off.</p>",
+           f"<p>Acceptance reads the <b>identified</b> class (evidence levels {GOOD_TXT} on the evidence scale of peaky {EV.SCALE_RELEASE}: "
+           "3c is a pinned split whose formula has exactly one compound in the name universe, named by a lifting source; 2c "
+           "ranks above it); <b>neutral</b> is 3b, 4a (pinned + a positive fact) or 4b (pinned, by exclusion), <b>ion</b> 4c, "
            "<b>tentative</b> 5a, 5b or none, and <b>not assessed</b> NA (the instrument class is not assessed). The tier is "
            "unchanged and kept beside it. A pre-0.10.0 row shows its own claims, never diffed against the scale's.</p>",
            f"<div class=\"meta\">regenerated {stamp} · {len(rows)} channels · {len(board)} rows</div>", "</header>"]
@@ -3672,12 +3696,12 @@ def render_html(cards: list[dict], board: list[dict]) -> str:
             tile("spectra", "n_spectra"), tile("Assigned", "assigned"), tile("Candidate", "candidate"), tile("ion-only", "ion_only"), tile("neutrals", "neutrals"),
             tile("stamped signal %", "stamped_signal_share", 1), tile("merged rows unstamped", "unstamped_merged"),
             tile("bright M0 not Assigned", "bright_m0_not_assigned"), tile("unstamped in top 50", "bright_unstamped"),
-            tile("rows at level 3c", "good_levels"), tile("M1 families", "m1_families"), tile("M1 signal %", "m1_signal_share", 1),
+            tile(f"rows at levels {GOOD_TXT}", "good_levels"), tile("M1 families", "m1_families"), tile("M1 signal %", "m1_signal_share", 1),
             tile("roster Assigned", "roster_assigned"), tile("roster present", "roster_present"), tile("Assigned with Cl/Br/F", "census_halogen"),
             tile("decoy Da shift Assigned %", "decoy_shift_rate", 1), tile("decoy adducts Assigned %", "decoy_adducts_rate", 1),
             tile("decoy headline Assigned < 350 %", "decoy_headline_lt_350_rate", 1),
         ]) + "</div>")
-        out.append(f"<p class=\"note\">levels ({_h('/'.join(LEVELS) if r.get('claims_schema') == CLAIMS_SCHEMA else '/'.join(OLD_LEVELS))}): "
+        out.append(f"<p class=\"note\">levels ({_h('/'.join(schema_levels(r)))}): "
                    f"<span class=\"mono\">{_h(level_cell(r))}</span> · by channel (Assigned/all) "
                    f"{_h(', '.join(f'{k or chr(63)} {h['by_adduct_assigned'].get(k, 0)}/{v}' for k, v in h['by_adduct'].items()))}</p>")
         sc = h["stamp_coverage"]
@@ -3686,7 +3710,7 @@ def render_html(cards: list[dict], board: list[dict]) -> str:
             out.append(html_table(sc["rows"][:15], [("mz", "m/z"), ("neutral", "neutral"), ("adduct", "adduct"), ("tier", "tier"), ("n_files", "files"), ("alternatives", "alternatives"), ("tier_reason", "tier reason")], {"mz": 4}, mono=("neutral", "adduct")))
         out.append(f"<h3>Brightest {b['n']} ions — bright M0 not Assigned: {b['m0_not_assigned']}, unstamped tracks among the brightest {TOP_N}: {b['unstamped_in_top']}</h3>")
         out.append(html_table(b["rows"], [("ion_mz", "ion m/z"), ("med_cps", "med cps"), ("in", "in"), ("role", "role"), ("ion", "ion"), ("neutral", "neutral"), ("adduct", "adduct"), ("tier", "tier"), ("level", "level"), ("claim", "claim")], {"ion_mz": 4}, mono=("ion", "neutral", "adduct", "in", "level")))
-        out.append(f"<h3>Best evidence — {e['n_good']} rows at level 3c (identified)</h3>")
+        out.append(f"<h3>Best evidence — {e['n_good']} rows at levels {GOOD_TXT} (identified)</h3>")
         out.append(html_table(e["rows"][:25], [("neutral", "neutral"), ("adduct", "adduct"), ("ion_mz", "ion m/z"), ("med_cps", "med cps"), ("in", "in"), ("tier", "tier"), ("level", "level"), ("claim", "claim"), ("would_lift", "what would lift it")], {"ion_mz": 4}, mono=("neutral", "adduct", "in", "level")))
         out.append(f"<h3>M1 — {m1['n_tracks']} unstamped tracks in ≥ {int(PRESENCE * 100)} % of spectra, {_p(m1['signal_share'])} % of the signal, grouped into families</h3>")
         out.append(html_table(m1["families"], [("family", "family"), ("n_tracks", "tracks"), ("signal_share", "signal %"), ("max_cps", "max med cps"), ("examples", "brightest examples (parent)")], {"signal_share": 2}, mono=("examples",)))
@@ -3743,7 +3767,7 @@ def render_html(cards: list[dict], board: list[dict]) -> str:
             hl = [x for x in decoy_headline_lines(dc) if x]
             if hl:
                 out.append(f"<p class=\"note\">{html.escape(hl[0].replace('**', ''))}</p>")
-            out.append(f"<p class=\"note\">offline engine on <span class=\"mono\">{_h(', '.join(dc['files']))}</span></p>" + html_table(dc_rows, [("arm", "arm"), ("m0", "M0 rows"), ("assigned", "Assigned"), ("split", f"< {DECOY_MZ_SPLIT:.0f} / ≥"), ("candidate", "Candidate"), ("neutrals", "neutrals"), ("good", "level 3c"), ("rate", "Assigned % of control"),
+            out.append(f"<p class=\"note\">offline engine on <span class=\"mono\">{_h(', '.join(dc['files']))}</span></p>" + html_table(dc_rows, [("arm", "arm"), ("m0", "M0 rows"), ("assigned", "Assigned"), ("split", f"< {DECOY_MZ_SPLIT:.0f} / ≥"), ("candidate", "Candidate"), ("neutrals", "neutrals"), ("good", f"levels {GOOD_TXT}"), ("rate", "Assigned % of control"),
                                                                                                                                   ("rate_split", f"Assigned % < {DECOY_MZ_SPLIT:.0f} / ≥"),
                                                                                                                                   ("ident", "identified pairs"), ("ident_split", f"identified < {DECOY_MZ_SPLIT:.0f} / ≥"), ("ident_rate", "identified % of control"), ("ident_lt_rate", f"identified < {DECOY_MZ_SPLIT:.0f} % of control"),
                                                                                                                                   ("examples", "brightest Assigned")], {"rate": 1, "ident_rate": 1, "ident_lt_rate": 1}, mono=("examples", "ident_split", "rate_split")))

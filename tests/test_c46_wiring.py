@@ -29,10 +29,11 @@ from peaky.io import local_scoring as LS  # noqa: E402
 SID = "offline-c46-tof"
 
 
-def _tof_table(n_filler: int = 60, seed: int = 3) -> pd.DataFrame:
+def _tof_table(n_filler: int = 300, seed: int = 3) -> pd.DataFrame:
     """A bromide-CIMS-like TOF peak list: the [M+Br]- cluster of C10H16O6 (all
-    lines), a few bright reagent-like peaks, and dim fillers; the server's
-    `signal_to_noise` has nothing to do with height (as on the real TOF)."""
+    lines), a few bright reagent-like peaks, and dim fillers (one per ~1 Th, so
+    the S/N test's 25 Th bands qualify); the server's `signal_to_noise` has
+    nothing to do with height (as on the real TOF)."""
     rng = np.random.default_rng(seed)
     rows = []
     mzs, ints, labels = anchor_on_monoisotopic(*predict_isotopes("C10H16O6Br", -1))
@@ -41,7 +42,7 @@ def _tof_table(n_filler: int = 60, seed: int = 3) -> pd.DataFrame:
         if r >= 0.01:
             rows.append({"peak_id": f"L{i}", "mz": float(m), "height": 500.0 * float(r)})
     for j in range(n_filler):
-        rows.append({"peak_id": f"f{j}", "mz": 60.0 + j * 5.37, "height": float(rng.uniform(0.6, 6.0))})
+        rows.append({"peak_id": f"f{j}", "mz": 60.0 + j * 1.07, "height": float(rng.uniform(0.6, 6.0))})
     t = pd.DataFrame(rows)
     t["signal_to_noise"] = rng.uniform(0.5, 2.0, len(t))     # flat: not a signal-to-noise
     return t

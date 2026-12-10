@@ -99,18 +99,34 @@ def _committed(frames: dict, pair: tuple) -> pd.DataFrame:
 
 
 class _Series:
-    """The batch time series as per-spectrum sorted arrays, for nearest-peak lookups."""
+    """The batch time series as per-spectrum sorted arrays, for nearest-peak lookups.
+
+    Reads only the columns it uses: the m/z sort runs on a frame of the four
+    columns the per-spectrum arrays come from (pandas orders on the key array
+    alone, so the order is the one a sort of the whole series gives), and the
+    role and reading arrays hold one shared string per distinct value
+    (`colcodes`) -- no copy of the whole series, no string per row."""
 
     def __init__(self, ts: pd.DataFrame):
+        from peaky.batch import colcodes as CC
         t = ts.reset_index(drop=True)
-        self.role = t["role"].astype(object).where(t["role"].notna(), "").astype(str).to_numpy()
-        nf = t["neutral_formula"].astype(object).where(t["neutral_formula"].notna(), "").astype(str)
-        ad = t["adduct"].astype(object).where(t["adduct"].notna(), "").astype(str)
-        self.reading = (nf + " " + ad).str.strip().to_numpy()
-        when = pd.to_datetime(t.groupby("sample_item_id")["datetime_utc"].first(), utc=True).sort_values()
+        t.attrs = {}        # a loader's run record is read by nothing here (pandas copies it per column read)
+        self.role = CC.text_array(t["role"])
+        nk, nv = CC.text_codes(t["neutral_formula"])
+        ak, av = CC.text_codes(t["adduct"])
+        # the reading of each distinct (neutral, adduct): "neutral adduct", stripped
+        pk, first = pd.factorize(nk * np.int64(len(av)) + ak)
+        first = np.asarray(first, dtype=np.int64)
+        rd = (pd.Series(nv[first // len(av)], dtype=object).astype(str) + " "
+              + pd.Series(av[first % len(av)], dtype=object).astype(str)).str.strip()
+        self.reading = np.asarray(rd.to_numpy(), dtype=object)[pk]
+        del nk, ak, pk
+        when = pd.to_datetime(t[["sample_item_id", "datetime_utc"]].groupby("sample_item_id")["datetime_utc"].first(),
+                              utc=True).sort_values()
         self.order = list(when.index)
         area = t["area"] if "area" in t.columns else pd.Series(np.nan, index=t.index)
-        t = t.assign(__area=pd.to_numeric(area, errors="coerce"))
+        t = pd.DataFrame({"sample_item_id": t["sample_item_id"], "mz": t["mz"], "height": t["height"],
+                          "__area": pd.to_numeric(area, errors="coerce")}, index=t.index)
         self.spectra = {}
         for sid, g in t.sort_values("mz").groupby("sample_item_id", sort=False):
             self.spectra[sid] = (g["mz"].to_numpy(float), pd.to_numeric(g["height"], errors="coerce").to_numpy(float),

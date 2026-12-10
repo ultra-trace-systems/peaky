@@ -918,15 +918,21 @@ try:
               {"n_files_winner", "alternatives", "tier_reason"} <= set(res["merged"].columns),
               list(res["merged"].columns))
         check("run: batch_summary records the merged-level gates (the known-species decision, "
-              "the reagent-water ladder, the isotopologue rows, the isotopologue hold, the 13C-shadow gate, the "
+              "the reagent-water ladder, the source-ion record, the isotopologue rows, the isotopologue hold, "
+              "the 13C-shadow gate, the "
               "element-signature removal and the TOF ion-M+2 gates, the label-twin tier cap and the "
               "ringing-line release always -- nothing pooled, no rung or signature veto here, the "
               "isotopologue gate skipped on a height-only series, the shadow gate skipped off a "
               "labelled-nitrate channel, the TOF gates skipped on an Orbitrap-class batch; no polarity "
-              "gate in negative mode; the merged isotope-contradiction guard always, nothing contradicted here)",
-              set(summ.get("merge_gates", {})) == {"known", "reagent_water", "isotopologue", "sideband",
-                                                    "label_shadow", "element_signature", "label_veto", "tof_m2",
-                                                    "ringing_lines", "isotope_guard"}
+              "gate in negative mode; the merged isotope-contradiction guard always, nothing contradicted here; the duplicate-identity mark and the tier refresh always, nothing marked here)",
+              set(summ.get("merge_gates", {})) == {"known", "reagent_water", "source_ions", "isotopologue",
+                                                    "sideband", "label_shadow", "element_signature", "label_veto",
+                                                    "tof_m2", "ringing_lines", "isotope_guard",
+                                                    "dup_identity", "tier_refresh"}
+              # the batch's source-ion record (batch.source_ions): declared, none found and nothing carried here
+              and summ["merge_gates"]["source_ions"]["carried"] is False
+              and summ["merge_gates"]["source_ions"]["source_ions"] == []
+              and summ["merge_gates"]["source_ions"]["n_iso_lines"] == 0
               and summ["merge_gates"]["sideband"] == {"tested": 0, "held": 0, "satellite_held": 0,
                                                       "satellite_noted": 0, "own_13c_kept": 0}
               and summ["merge_gates"]["isotope_guard"]["demoted"] == 0
@@ -1206,7 +1212,7 @@ try:
         # it as the amine -- and SAYS so on the merged row. Both re-reads are the
         # same ion as the reading they replace, so each keeps the tier the vote gave
         # it (Assigned in every file here); the amine re-read takes the level of the
-        # pooled pair it replaced, the split open (4b, claim 'ion').
+        # pooled pair it replaced, the split open (4c since the level gradient, claim 'ion').
         check("positive run: the reagent-N pass re-read ONE reading (C11H20) and kept C15H22, which protonates in one file",
               summp["merge_gates"]["reagent_n"] == {"reagent_n_relabeled": 1}, summp.get("merge_gates"))
         check("positive run: the amine gate's re-read of C15H22 [M+NH4]+ is explained in tier_reason",
@@ -1214,9 +1220,11 @@ try:
               and r_nh4["tier"] == "Assigned"
               and "protonated CHON" in str(r_nh4["tier_reason"]) and "C15H22" in str(r_nh4["tier_reason"]),
               r_nh4.to_dict())
-        check("positive run: the amine re-read is levelled from the pooled pair it replaced (4b, split open)",
-              r_nh4["evidence_level"] == "4b" and r_nh4["claim"] == "ion"
-              and str(r_nh4["evidence"]).startswith("4b · ion: ")
+        check("positive run: the amine re-read is levelled from the pooled pair it replaced (4c, split open)",
+              r_nh4["evidence_level"] == "4c" and r_nh4["claim"] == "ion"
+              and str(r_nh4["evidence"]).startswith("4c (ion formula only) · ion: ")
+              and str(r_nh4["ion_only_why"]).startswith("batch-level re-read: split open; the pooled pair C15H22 [M+NH4]+ "
+                                                         "holds the same ion")
               and "split: open -- batch-level re-read of the pooled pair C15H22 [M+NH4]+, the same ion"
               in str(r_nh4["evidence"])
               and str(r_nh4["would_lift"]).startswith("split not pinned: batch-level re-read"),
@@ -1364,17 +1372,28 @@ try:
               summ["selection"]["k"] == 2 and summ["selection"]["stop_reason"] == "k_max"
               and summ["n_files_by_stage"] == {"cover": 2, "residual": 2},
               (summ["selection"].get("k"), summ.get("n_files_by_stage")))
-        check("residual run: the funnel -- 23 bins in no assigned file, 21 below the 5x floor, 2 targeted",
-              r["n_universe"] == 83 and r["n_uncovered"] == 23 and r["n_below_floor"] == 21
+        check("residual run: the funnel -- the rule's universe (2 units bright somewhere), none held, 2 targeted",
+              r["n_universe"] == 2 and r["n_uncovered"] == 2 and r["n_held"] == 0 and r["n_below_floor"] == 0
               and r["n_explained"] == 0 and r["n_bins_residual"] == 2, r)
-        check("residual run: the cover of those bins -- z1 then z2, 100 %, exhausted",
-              r["sample_ids"] == ["z1", "z2"] and r["k"] == 2 and r["k_max"] == SS.RESIDUAL_K_MAX
+        check("residual run: the cover of those units -- z1 then z2, 100 %, exhausted, no cap",
+              r["sample_ids"] == ["z1", "z2"] and r["k"] == 2 and r["k_max"] is None
               and np.isclose(r["coverage_of_residual"], 1.0) and r["stop_reason"] == "exhausted"
-              and r["frac_of_max"] == 0.5, r)
-        check("residual run: the floor is 5x the sample's edge (the gate is 1x, so not raised)",
-              r["floor"]["min_x_edge"] == 5.0 and r["floor"]["min_cps"] is None
+              and r["frac_of_max"] == 0.5 and r["n_unassignable"] == 0 and r["n_left_by_cap"] == 0, r)
+        check("residual run: the floor is the rule's S/N 5 (no S/N column: the edge multiple)",
+              r["floor"]["min_sn"] == 5.0 and r["floor"]["min_cps"] is None
               and r["floor"]["edge_median_cps"] == 500.0
-              and "5x the sample's noise edge" in r["floor"]["source"], r["floor"])
+              and "S/N >= 5 somewhere" in r["floor"]["source"], r["floor"])
+        _rule = summ["selection"]["rule"]
+        check("residual run: THE COVERAGE RULE's record -- 2 single-spectrum units, held 0 -> 0 -> 2, holds",
+              _rule["n_universe"] == 2 and _rule["by_class"]["single"] == 2
+              and [v["n"] for v in _rule["held"].values()] == [0, 0, 2]
+              and list(_rule["held"]) == ["cover", "episodes", "residual"]
+              and _rule["spectra_added"] == {"cover": 2, "episodes": 0, "residual": 2}
+              and _rule["single_spectrum_only_picks"]["residual"] == 2
+              and _rule["rule_holds"] is True and _rule["not_held"]["n"] == 0
+              and _rule["estimate"]["extra_spectra"] == 0 and _rule["estimate"]["wall"]["s_per_spectrum_job"] >= 0, _rule)
+        check("residual run: tables/rule_not_held.csv is written (empty when the rule holds)",
+              len(pd.read_csv(os.path.join(_d, "tables", "rule_not_held.csv"))) == 0)
         check("residual run: n_files / sample_ids count BOTH stages, in assignment order",
               summ["n_files"] == 4 and summ["sample_ids"] == ["a0", "a1", "z1", "z2"]
               == res["sample_ids"], summ["sample_ids"])
@@ -1408,7 +1427,7 @@ try:
         rb = pd.read_csv(os.path.join(_d, "tables", "residual_bins.csv"))
         check("residual run: tables/residual_bins.csv lists the targeted bins and who carries each",
               rb["bin_mz"].round(0).tolist() == [500.0, 502.0]
-              and rb["covered_by"].tolist() == ["z1", "z2"] and rb["max_x_edge"].tolist() == [10.0, 10.0],
+              and rb["covered_by"].tolist() == ["z1", "z2"] and rb["max_sn"].tolist() == [10.0, 10.0],
               rb.to_dict("records"))
         check("residual run: the log counts on through the stage (progress.py reads these)",
               "[phase] residual" in lines
@@ -1439,27 +1458,34 @@ try:
         check("residual run: residual_k_max=1 caps the picks (z1 only), stop 'k_max', 50 %",
               r["k"] == 1 and r["sample_ids"] == ["z1"] and r["stop_reason"] == "k_max"
               and np.isclose(r["coverage_of_residual"], 0.5) and summ["n_files"] == 3
-              and len(_SEEN_CFG) == 3, r)
+              and r["n_left_by_cap"] == 1 and len(_SEEN_CFG) == 3, r)
+        _rule = summ["selection"]["rule"]
+        check("residual run: a cap that binds is FLAGGED -- the rule does not hold, the unit is named, the cost said",
+              _rule["rule_holds"] is False and _rule["cap_bound"] == ["residual"]
+              and _rule["not_held"]["by_reason"] == {SS.REASON_CAP: 1}
+              and [u_["reason"] for u_ in _rule["not_held"]["units"]] == [SS.REASON_CAP]
+              and _rule["estimate"]["extra_spectra"] == 1
+              and any("WARNING: residual stage hit its cap residual_k_max=1" in ln for ln in lines), _rule)
         check("residual run: ...and the residual ion is then a single-file row",
               merged[merged["neutral_formula"] == _F2].iloc[0]["n_files"] == 1
               and merged[merged["neutral_formula"] == _F2].iloc[0]["stage"] == "residual")
 
     # ---- the floor: excludes the dim bin; an absolute override; too high -> nothing ----
     with tempfile.TemporaryDirectory() as _d:
-        res, summ, lines = _run_staged(_d, n_jobs=1, residual_min_x_edge=1.1)
+        res, summ, lines = _run_staged(_d, n_jobs=1, bright_sn=1.1)
         r = summ["selection"]["residual"]
-        check("residual run: a 1.1x floor admits the 1.2x bin too (3 targeted), never the 1x tail",
-              r["n_bins_residual"] == 3 and r["n_below_floor"] == 20 and r["sample_ids"] == ["z1", "z2"],
+        check("residual run: a S/N 1.1 rule admits the S/N 1.2 unit too (3 targeted), never the S/N 1 tail",
+              r["n_bins_residual"] == 3 and r["n_universe"] == 3 and r["sample_ids"] == ["z1", "z2"],
               r)
     with tempfile.TemporaryDirectory() as _d:
         res, summ, lines = _run_staged(_d, n_jobs=1, residual_min_cps=5000.0)
         r = summ["selection"]["residual"]
-        check("residual run: --residual-min-cps is an absolute floor (5000 cps: the two bright bins)",
-              r["floor"]["min_x_edge"] is None and r["floor"]["min_cps"] == 5000.0
+        check("residual run: --residual-min-cps is an absolute floor on top (5000 cps: the two bright units)",
+              r["floor"]["min_sn"] == 5.0 and r["floor"]["min_cps"] == 5000.0
               and r["n_bins_residual"] == 2 and r["sample_ids"] == ["z1", "z2"], r["floor"])
     with tempfile.TemporaryDirectory() as _d:
         _SEEN_CFG.clear()
-        res, summ, lines = _run_staged(_d, n_jobs=1, residual_min_x_edge=20.0)
+        res, summ, lines = _run_staged(_d, n_jobs=1, bright_sn=20.0)
         r = summ["selection"]["residual"]
         merged = pd.read_csv(os.path.join(_d, "merged_ledger.csv"))
         check("residual run: a floor nothing reaches -> no target, no extra file, stop 'empty'",
@@ -1471,19 +1497,32 @@ try:
               and len(pd.read_csv(os.path.join(_d, "tables", "residual_bins.csv"))) == 0
               and pd.read_csv(os.path.join(_d, "tables", "selected_samples.csv"))["role"].tolist()
               == ["cover", "cover"])
-    # a gate multiple above the floor raises the floor to it (a bin no file would
-    # admit is not worth a file)
+    # the run's gate multiple binds per FILE: a sample counts for a target only where its own gate
+    # admits it (8x the edge: the 10x readings pass)
     with tempfile.TemporaryDirectory() as _d:
         res, summ, lines = _run_staged(_d, n_jobs=1, cfg=_PASSES.PassConfig(height_cutoff_x_edge=8.0))
         r = summ["selection"]["residual"]
-        check("residual run: the floor is never below the run's gate multiple (5x -> 8x, said so)",
-              r["floor"]["min_x_edge"] == 8.0 and "raised from 5x" in r["floor"]["source"]
-              and r["n_bins_residual"] == 2, r["floor"])
+        check("residual run: a gate at 8x the edge still admits the 10x readings (z1, z2)",
+              r["floor"]["min_sn"] == 5.0 and r["n_bins_residual"] == 2 and r["sample_ids"] == ["z1", "z2"],
+              r)
     with tempfile.TemporaryDirectory() as _d:
+        _SEEN_CFG.clear()
         res, summ, lines = _run_staged(_d, n_jobs=1, cfg=_PASSES.PassConfig(height_cutoff_x_edge=12.0))
         r = summ["selection"]["residual"]
-        check("residual run: ...and at 12x the 10x bins are below it: nothing targeted",
-              r["floor"]["min_x_edge"] == 12.0 and r["n_bins_residual"] == 0 and r["k"] == 0, r)
+        _rule = summ["selection"]["rule"]
+        check("residual run: ...at 12x the BRIGHTNESS path admits the 10x targets (S/N >= 5): z1, z2, the rule holds",
+              r["n_bins_residual"] == 2 and r["sample_ids"] == ["z1", "z2"] and r["n_unassignable"] == 0
+              and _rule["rule_holds"] is True
+              and all(getattr(c, "admit_bright_sn", None) == 5.0 for c in _SEEN_CFG), (r, _rule.get("not_held")))
+    with tempfile.TemporaryDirectory() as _d:
+        res, summ, lines = _run_staged(_d, n_jobs=1, cfg=_PASSES.PassConfig(height_cutoff_x_edge=12.0,
+                                                                            admit_bright_sn=None))
+        r = summ["selection"]["residual"]
+        _rule = summ["selection"]["rule"]
+        check("residual run: ...with the brightness path OFF no file admits them at 12x: none assigned, each NAMED unassignable",
+              r["n_bins_residual"] == 2 and r["k"] == 0 and r["n_unassignable"] == 2
+              and _rule["not_held"]["by_reason"] == {SS.REASON_NOT_ASSIGNABLE: 2} and _rule["rule_holds"] is False,
+              (r, _rule.get("not_held")))
 
     # ---- sidelobe tiers through run(): a suspect is targeted LAST, and recorded ----
     # a saturating peak 5 mDa above bin 500 in every file (covered, in a0); bin 500

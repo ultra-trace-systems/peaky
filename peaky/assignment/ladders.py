@@ -8,6 +8,9 @@ from committed anchors and fills the gaps primary matching missed, validated by
 Mascope and gated hard against the false positives the adversarial diagonal
 analysis surfaced (2026-06-12):
 
+  the anchor budget: the anchor is inside the run's element budget or curated -- on a context
+     whose budget is hard and on a TOF-class run (passes.anchor_budget_check);
+     a hard budget binds the rung as well;
   G1 same adduct along a ladder -- mixed [M-H]- nitrate -> [M+HBr+Br]- di-bromide
      ladders were the dominant false positive at the non-integer GKA rotation;
   G2 valid neighbour chemistry -- integer DBE>=0, structural O cap; +/-CH2 and
@@ -37,9 +40,10 @@ from peaky.chem import chemistry as C
 from peaky.io import io_mascope as IO
 from peaky.assignment import ledger as L
 from peaky.assignment import satellites as SAT
-from peaky.assignment.passes import PassConfig, confidence_label, z_of, _prefer_adduct_reading
+from peaky.assignment.passes import (PassConfig, anchor_budget_check, confidence_label, hard_budget_check,
+                                     z_of, _prefer_adduct_reading)
 
-__version__ = "0.3.0"  # + the commit contract (satellites.own_line_verdict); 0.2.0 gap-fill draws from the admission gate (persistence OR brightness)
+__version__ = "0.3.2"  # + a TOF nitrate fill read as its same-ion cluster (passes.core._nitrate_cluster_reading); 0.3.1 + the anchor budget (a hard budget or a TOF: an off-budget, non-curated anchor seeds nothing); 0.3.0 + the commit contract (satellites.own_line_verdict); 0.2.0 gap-fill draws from the admission gate (persistence OR brightness)
 
 _D_BR = 1.99795
 _D_13C = 1.0033548
@@ -116,6 +120,22 @@ def run_ladder_gapfill(client, sample_id: str, ledger: pd.DataFrame, profile,
                  & m0["neutral_formula"].notna()
                  & m0["neutral_formula"].map(
                      lambda f: set(C.parse_formula(f)) <= _SOA_ELEMENTS)]
+    # the anchor's own budget (passes.anchor_budget_check): on a hard element
+    # budget or a TOF-class run an anchor outside the run's element spaces that
+    # no curated list names seeds nothing -- every rung inherits its heteroatoms
+    # (an S2 certificate reading walked +O / -CH2 into more S2 rows on a chamber
+    # nitrate TOF bench). Orbitrap / unknown class without a hard budget: None.
+    reagent = getattr(cfg, "reagent_element", None)
+    anchor_ok = anchor_budget_check(ledger, profile, cfg, reagent=reagent)
+    if anchor_ok is not None and len(anchors):
+        keep = anchors["neutral_formula"].map(lambda f: anchor_ok(f)[0]).astype(bool)
+        if (~keep).any():
+            out["anchors_off_budget"] = int((~keep).sum())
+            log(f"[pass6] {int((~keep).sum())} anchor(s) outside the run's element budget seed no ladder "
+                f"(e.g. {anchors.loc[~keep, 'neutral_formula'].iloc[0]})")
+        anchors = anchors[keep]
+    # a hard budget also binds the rung itself (a curated rung stays proposable)
+    in_budget = hard_budget_check(profile, cfg, reagent=reagent)
     if not len(anchors):
         return out
     # already-committed (neutral, adduct) ions -- the SAME neutral at a DIFFERENT
@@ -162,6 +182,8 @@ def run_ladder_gapfill(client, sample_id: str, ledger: pd.DataFrame, profile,
                 ok, _ = C.dbe_ok(f)
                 if ok:
                     ok, _ = C.oxygen_ok(f)
+                if ok and in_budget is not None:
+                    ok, _ = in_budget(f)
                 if not ok:
                     continue
                 theo = C.ion_mz(f, adduct)
@@ -244,7 +266,7 @@ def run_ladder_gapfill(client, sample_id: str, ledger: pd.DataFrame, profile,
                 continue   # became claimed since proposal time
             w = pd.Series({"neutral": p["neutral"], "adduct": p["adduct"],
                            "ion_formula": r["ion_formula"], "raw_score": raw})
-            w = _prefer_adduct_reading(w, cfg)
+            w = _prefer_adduct_reading(w, cfg, profile)
             note = w["_relabel_note"] if "_relabel_note" in w else ""
             # the commit contract: its own S / Cl / Br / Si line where the file
             # would show it (satellites.own_line_verdict; Orbitrap-class only)

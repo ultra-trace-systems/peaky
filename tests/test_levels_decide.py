@@ -15,6 +15,7 @@ from peaky.assignment import ledger as L
 from peaky.assignment.levels import competitors as CP
 from peaky.assignment.levels import decide as DC
 from peaky.assignment.levels import lists as LS
+from peaky.assignment.levels import naming as NM
 from peaky.assignment.levels import routes as RT
 from peaky.assignment.levels import scale as SC
 from peaky.assignment.levels import source as SRC
@@ -22,6 +23,7 @@ from peaky.assignment.levels import space as SP
 from peaky.assignment.levels import split as SPL
 from peaky.chem import chemistry as C
 from peaky.chem.resolution import Resolution
+from tests.universe_fixtures import uv_named, with_universe  # noqa: E402
 
 ORBI = Resolution(coef=0.002 / 200 ** 1.5, exponent=1.5, offset=0.0).as_dict()     # R(200) = 100 000
 TOF = Resolution(coef=200 / 9000 / 200 ** 1.0, exponent=1.0, offset=0.0).as_dict()  # R(200) = 9 000
@@ -99,16 +101,30 @@ ACID = dict(neutral_formula="C10H16O4", adduct="[M-H]-", committed_matched="C", 
 
 
 # --------------------------------------------------------------------------- 3c
-def test_3c_pinned_and_a_named_entry():
-    lists = LS.ContextLists("negative", "ambient-air", [])        # the pass-0 registry: nitrophenol is named
+def _cited(monkeypatch):
+    """The pass-0 registry with a test citation on nitrophenol (a registry name makes 3c only with one)."""
+    from peaky.assignment.levels import citations as CI
+    monkeypatch.setitem(CI.REGISTRY_CITATIONS, ("nitroaromatic", "C6H5NO3"), "test citation")
+    # the 3c name comes from the universe -- one compound, named by a lifting source
+    with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))
+    return LS.ContextLists("negative", "ambient-air", [])
+
+
+def test_3c_pinned_and_a_named_entry(monkeypatch):
+    lists = _cited(monkeypatch)                  # the pass-0 registry: nitrophenol is named, with a test citation
     r = _one(NITROPHENOL, lists=lists)
     assert r.evidence_level == "3c" and r.claim == "identified"
     assert r.split_pinned and r.split_how.startswith("only decomposition [pinned only by the context window: C6H4")
     assert r.named_list == "registry:nitroaromatic = nitrophenol"
     assert r.context == "registry:nitroaromatic = nitrophenol"
     assert r.context_source == "registry:nitroaromatic: pass-0 registry (negative)"
-    assert r.would_lift == "level 2 (MS2 / standards) is not automatic"
-    assert r.evidence.startswith("3c (split pinned + named context-list entry) · ion: unique in the calibrated window")
+    # its only fact is an own 13C line (an ion fact): the split stands by exclusion, and the row says so (words only)
+    assert r.would_lift == "level 2 (MS2 / standards) is not automatic; " + DC.LIFT_SPLIT_FACT
+    assert r.evidence.startswith("3c (ion confirmed by a measured line, split by exclusion + one compound for the formula in the universe, named by a lifting source) · ion: unique "
+                                 "in the calibrated window")
+    assert r.rung_facts == "4a: own isotope line | 3c: single named compound" and r.rung_base == "4a"
+    assert r.universe_lift and r.universe_name == "nitrophenol"
+    assert r.fact_kind == "ion: 13C" and r.fact_family == "ion" and r.ion_only_why == ""
     assert " · context source: registry:nitroaromatic: pass-0 registry (negative) · tags: " in r.evidence
     assert "pinned only by the context window" in r.tag_kinds.split("|")
 
@@ -116,12 +132,35 @@ def test_3c_pinned_and_a_named_entry():
 def test_3c_mutant_no_named_entry_is_4a():
     r = _one(NITROPHENOL)
     assert r.evidence_level == "4a" and r.claim == "neutral"
-    assert r.would_lift == "3c needs a NAMED context-list entry naming the neutral"
+    # no universe installed: the rule's own 3c text (the pre-universe "a NAMED context-list entry" is untrue)
+    assert r.would_lift == NM.would_lift_3c(None, False) + "; " + DC.LIFT_SPLIT_FACT
 
 
-def test_3c_needs_no_positive_fact_and_a_class_entry_is_a_tag():
+def test_3c_needs_no_positive_fact_under_decision_1_and_sits_on_4b(monkeypatch):
+    """Since scale 0.13.0: a pinned pair whose formula has exactly one compound, named by a
+    lifting source, reads 3c with no positive fact. It sits on 4b: the single rung '3c: single named compound',
+    rung_base 4b, empty fact cells, and the would-lift names the 4a facts (a fact moves the 3c onto 4a)."""
+    lists = _cited(monkeypatch)
+    r = _one(dict(NITROPHENOL, committed_matched="", committed_matched_lines=""), lists=lists)
+    assert r.evidence_level == "3c" and r.claim == "identified" and r.fact_kind == "" and r.fact_family == ""
+    assert r.rung_facts == "3c: single named compound" and r.rung_base == "4b"
+    assert r.evidence.startswith(SC.LEVEL_TEXT_3C_ON_4B + " · ")
+    assert r.would_lift.startswith(DC.ORBI_4A_LIFT + "; a positive fact puts the 3c on 4a")
+    assert not any(t.startswith("listed candidate (not 3c") for t in r.tags.split(" | "))
+
+
+def test_3c_mutant_without_a_universe_the_named_no_fact_pair_is_4b(monkeypatch):
+    """No universe installed: the rule is not evaluated, the pinned no-fact pair reads 4b and says why."""
+    from peaky.assignment.levels import citations as CI
+    monkeypatch.setitem(CI.REGISTRY_CITATIONS, ("nitroaromatic", "C6H5NO3"), "test citation")
     lists = LS.ContextLists("negative", "ambient-air", [])
-    assert _one(dict(NITROPHENOL, committed_matched="", committed_matched_lines=""), lists=lists).evidence_level == "3c"
+    r = _one(dict(NITROPHENOL, committed_matched="", committed_matched_lines=""), lists=lists)
+    assert r.evidence_level == "4b" and r.rule_3c_why == "not evaluated: no universe installed"
+    assert r.universe_version == "" and r.universe_candidates == "registry:nitroaromatic = nitrophenol"
+
+
+def test_3c_class_entry_is_a_tag():
+    lists = LS.ContextLists("negative", "ambient-air", [])
     pfba = dict(neutral_formula="C4HF7O2", adduct="[M-H]-")                 # perfluoroacid: a class-scope family
     r = _one(pfba, lists=lists)
     assert r.evidence_level != "3c" and "class list" in r.tag_kinds.split("|")
@@ -136,17 +175,33 @@ def test_4a_pinned_and_an_own_isotope_line():
     assert r.split_how == ("only decomposition; side channels locked (acetate, formate would open it: formate: "
                            "C9H14O2 [M+CHO2]-; acetate: C8H12O2 [M+C2H3O2]-)")
     assert "side channels locked (split)" in r.tag_kinds.split("|")
-    assert r.positive_fact == "own in-band isotope line(s) 13C (C of the neutral)"
-    assert r.evidence.startswith("4a (split pinned + positive fact) · ion: unique in the calibrated window; own lines "
-                                 "in band: 13C · split: PINNED -- only decomposition; side channels locked (")
-    assert " · positive fact: own in-band isotope line(s) 13C (C of the neutral) · named list: none · " in r.evidence
+    assert r.positive_fact == "ion: own in-band isotope line(s) 13C (C of the neutral)"
+    assert r.evidence.startswith("4a (ion confirmed by a measured line, split by exclusion) · ion: unique in the "
+                                 "calibrated window; own lines in band: 13C · split: PINNED -- only decomposition; "
+                                 "side channels locked (")
+    assert " · positive fact: ion: own in-band isotope line(s) 13C (C of the neutral) · named list: none · " in \
+        r.evidence
+    assert r.fact_family == "ion" and "neutral measured" not in r.evidence
 
 
 def test_4a_mutant_no_positive_fact_is_4b():
     r = _one(dict(ACID, committed_matched="", committed_matched_lines=""))
-    assert r.evidence_level == "4b" and r.claim == "ion"
-    assert r.would_lift == ("4a needs a positive fact (an own in-band isotope line of the neutral's elements, the 15N "
-                            "label, or NH4 tracking); 3c needs a named context-list entry")
+    assert r.evidence_level == "4b" and r.claim == "neutral"           # the level gradient: the neutral formula by exclusion
+    assert r.evidence.startswith("4b (split pinned, no positive fact) · ")
+    assert r.would_lift == DC.ORBI_4A_LIFT + "; " + NM.would_lift_3c(None, False)
+
+
+def test_the_orbitrap_4a_lift_names_every_4a_fact_and_the_13c_conditions():
+    """The Orbitrap's would-lift lists the route fact, the same-air fact and the Q4 conditions."""
+    t = DC.ORBI_4A_LIFT
+    assert t.startswith("4a needs a positive fact: an ion fact (")
+    for part in ("own in-band isotope line of the neutral's elements", "13C only where predicted at S/N >= 10",
+                 "inside the run's own 13C band", "the fixed 0.5-2x band where the run has none",
+                 "rule C's batch reading within max(1, 10 %) of the carbon count over >= 8 spectra", "the 15N label",
+                 "two routes co-varying above the run's calibrated bar",
+                 "the same neutral through the other reagent co-varying above the calibrated same-air bar"):
+        assert part in t, part
+    assert "tracking" not in t           # NH4 tracking is a tag since scale 0.12.1, no 4a fact
 
 
 def test_4a_mutant_an_element_the_neutral_lacks_is_no_positive_fact():
@@ -155,8 +210,11 @@ def test_4a_mutant_an_element_the_neutral_lacks_is_no_positive_fact():
 
 
 def test_4b_split_open():
+    """The level gradient: a split left open reads 4c, the ion formula only, and says why."""
     r = _one(dict(ACID, adduct="[M+NO3]-"))
-    assert r.evidence_level == "4b" and not r.split_pinned
+    assert r.evidence_level == "4c" and not r.split_pinned and r.claim == "ion"
+    assert r.ion_only_why == "split open: 2 decompositions: C10H16O4 [M+NO3]-; C10H17NO7 [M-H]-"
+    assert r.evidence.startswith("4c (ion formula only) · ")
     assert r.split_how == "2 decompositions: C10H16O4 [M+NO3]-; C10H17NO7 [M-H]-"
     assert r.would_lift == "split not pinned: 2 decompositions: C10H16O4 [M+NO3]-; C10H17NO7 [M-H]-"
     assert " · split: open -- 2 decompositions" in r.evidence
@@ -170,9 +228,10 @@ def test_4b_mutant_a_competitor_left_is_5a():
     assert r.evidence.startswith("5a · competitors left (1) · ion: 1 competitor(s); 1 left")
 
 
-def test_ion_only_reads_4b_whatever_the_split():
+def test_ion_only_reads_4c_whatever_the_split():
     r = _one(dict(ACID, adduct="[M]-.", ion_only=True, ion_only_reading=True))
-    assert r.evidence_level == "4b" and r.split_how == "ion-only channel (process open)"
+    assert r.evidence_level == "4c" and r.split_how == "ion-only channel (process open)"
+    assert r.ion_only_why.startswith("ion-only channel: [M]-.: ")
     assert r.would_lift == "ion-only channel: the neutral and the process stay open"
 
 
@@ -290,7 +349,7 @@ def test_na_mutant_an_orbitrap_class_source_is_levelled():
     out = EV.level_source(src)
     assert len(out) == 2 and "NA" not in set(out["evidence_level"])
     assert set(out["evidence_level"]) <= set(SC.LEVELS) | {"reagent"}
-    assert list(out.columns[:10]) == ["neutral_formula", "adduct", *SC.COLUMNS]
+    assert list(out.columns[:2 + len(SC.COLUMNS)]) == ["neutral_formula", "adduct", *SC.COLUMNS]
     assert (out["context_source"] != "").all()
 
 
@@ -305,7 +364,7 @@ def test_a_tof_or_class_less_batch_that_committed_no_pair_gives_an_empty_frame(t
     blank.to_csv(path, index=False)
     for frame in (blank.copy(), pd.read_csv(path, low_memory=False)):
         out = EV.level_batch({"f1": frame}, run_inputs=SRC.RunInputs(summary=_summary(res)))
-        assert out.empty and list(out.columns[:10]) == ["neutral_formula", "adduct", *SC.COLUMNS]
+        assert out.empty and list(out.columns[:2 + len(SC.COLUMNS)]) == ["neutral_formula", "adduct", *SC.COLUMNS]
         orbi = EV.level_batch({"f1": frame}, run_inputs=SRC.RunInputs(summary=_summary(ORBI)))
         assert list(out.columns) == list(orbi.columns)
         merged = EV.stamp_merged(frame.iloc[:0].copy(), out)
@@ -402,7 +461,7 @@ def test_series_exclusion_needs_an_anchored_series():
 
 def test_partners_from_names_how_not_the_internal_level():
     lev = pd.DataFrame(dict(neutral_formula=["X1", "X2", "X3", "X4"], adduct=["[M+H]+", "[M+NH4]+", "[M-H]-", "[M-H]-"],
-                            inpass_level=["3b", "3c", "3d", "4a"], inpass_why=["routes", "split pinned + listed",
+                            inpass_level=[SC.INPASS_ROUTES, "3c", SC.INPASS_LADDER, "4a"], inpass_why=["routes", "split pinned + listed",
                                                                                 "ladder", "split pinned"],
                             ion_only_reading=[False, False, False, False]))
     p = EV.partners_from(lev, "src")
@@ -414,10 +473,10 @@ def test_partners_from_names_how_not_the_internal_level():
 
 
 @pytest.mark.parametrize("level, why, kind, text", [
-    ("3b", "routes", "two routes", "two routes"),
-    ("3a", "routes", "two routes", "two routes + listed"),
-    ("3d", "ladder", "ladder", "ladder"),
-    ("3a", "ladder", "ladder", "ladder + listed"),
+    (SC.INPASS_ROUTES, "routes", "two routes", "two routes"),
+    (SC.INPASS_ROUTES_LISTED, "routes", "two routes", "two routes + listed"),
+    (SC.INPASS_LADDER, "ladder", "ladder", "ladder"),
+    (SC.INPASS_LADDER_LISTED, "ladder", "ladder", "ladder + listed"),
     ("3c", "split pinned + listed", "listed", "split pinned + listed"),
     ("4a", "split pinned + positive fact", "none", "split pinned + positive fact"),
     ("5a", "competitors left (2)", "none", "competitors left (2)"),
@@ -461,12 +520,12 @@ def test_amine_gate_admissibility_rule():
 
 
 def test_claims_and_summaries():
-    assert [SC.claim_class(x) for x in ("3c", "4a", "4b", "5a", "5b", "reagent", "NA", None)] == \
-        ["identified", "neutral", "ion", "tentative", "tentative", "reagent", "not assessed", "tentative"]
+    assert [SC.claim_class(x) for x in ("3c", "4a", "4b", "4c", "5a", "5b", "reagent", "NA", None)] == \
+        ["identified", "neutral", "neutral", "ion", "tentative", "tentative", "reagent", "not assessed", "tentative"]
     assert SC.summarize(["4b", "NA", "reagent", "3c", None]) == {"3c": 1, "4b": 1, "reagent": 1, "NA": 1}
     assert list(SC.summarize_claims(["ion"])) == ["identified", "neutral", "ion", "tentative", "reagent",
                                                   "not assessed"]
-    assert EV.SCALE_RELEASE == "0.10.0" and EV.SIDE_CHANNELS_LOCKED and EV.UNLOCKED == frozenset()
+    assert EV.SCALE_RELEASE == "0.13.0" and EV.SIDE_CHANNELS_LOCKED and EV.UNLOCKED == frozenset()
 
 
 def test_a_base_rate_without_a_ratio_says_so_instead_of_lr_nan():

@@ -171,7 +171,7 @@ def test_a_source_with_no_committed_pair_levels_to_an_empty_frame_with_the_colum
     level_source, the per-file stage and the pooled stage alike."""
     full = EV.level_source(EV.source_from_frames({"s1": _ledger()}, run_inputs=_inputs(), mode="adapted"))
     empty = EV.level_source(EV.source_from_frames({"s1": _blank_ledger()}, run_inputs=_inputs(), mode="adapted"))
-    assert empty.empty and list(empty.columns[:10]) == ["neutral_formula", "adduct", *EV.COLUMNS]
+    assert empty.empty and list(empty.columns[:2 + len(EV.COLUMNS)]) == ["neutral_formula", "adduct", *EV.COLUMNS]
     assert set(empty.columns) <= set(full.columns)
     head = len(DC.RECORD_COLUMNS) + 3              # the pair, the record's columns, claim
     assert list(empty.columns[:head]) == list(full.columns[:head])
@@ -191,7 +191,7 @@ def test_a_batch_that_committed_nothing_writes_an_empty_level_table(tmp_path, mo
     monkeypatch.setattr(sys.modules[__name__], "_ledger", _blank_ledger)
     _run_batch(tmp_path, monkeypatch)
     pairs = pd.read_csv(tmp_path / "tables" / "evidence_levels.csv", keep_default_na=False)
-    assert pairs.empty and list(pairs.columns[:10]) == ["neutral_formula", "adduct", *EV.COLUMNS]
+    assert pairs.empty and list(pairs.columns[:2 + len(EV.COLUMNS)]) == ["neutral_formula", "adduct", *EV.COLUMNS]
     ev = json.load(open(tmp_path / "batch_summary.json"))["evidence_levels"]
     assert ev["n_pairs"] == 0 and ev["pooled"] == {}
 
@@ -328,7 +328,7 @@ def test_the_pooled_stage_stamps_merged_and_writes_the_table_and_the_summaries(t
     assert len(row) == 1 and row.evidence_level.iloc[0] in EV.LEVELS + EV.BUCKETS
     assert (merged["claim"] == merged["evidence_level"].map(EV.claim_class)).all()
     pairs = pd.read_csv(tmp_path / "tables" / "evidence_levels.csv", keep_default_na=False)
-    assert list(pairs.columns[:10]) == ["neutral_formula", "adduct", *EV.COLUMNS]
+    assert list(pairs.columns[:2 + len(EV.COLUMNS)]) == ["neutral_formula", "adduct", *EV.COLUMNS]
     assert not set(OLD_COLUMNS) & set(pairs.columns)
     assert {"iso_veto", "label_veto", "lowconf", "below", "ion_only", "n_competitors", "split_pinned",
             "tag_kinds", "anchor_kind", "anchor_why"} <= set(pairs.columns)
@@ -337,7 +337,7 @@ def test_the_pooled_stage_stamps_merged_and_writes_the_table_and_the_summaries(t
     assert len(pairs) == 2 and res["evidence"] is not None and len(res["evidence"]) == 2
     summ = json.load(open(tmp_path / "batch_summary.json"))
     ev = summ["evidence_levels"]
-    assert ev["scale"] == f"peaky {EV.SCALE_RELEASE}" == "peaky 0.10.0"
+    assert ev["scale"] == f"peaky {EV.SCALE_RELEASE}" == "peaky 0.13.0"
     assert ev["instrument"] == {"class": "orbitrap", "r200": ORBI}
     assert sum(ev["pooled"].values()) == ev["n_pairs"] == 2 and sum(ev["merged"].values()) == len(merged)
     assert set(ev["pooled"]) <= set(EV.LEVELS + EV.BUCKETS)
@@ -370,7 +370,7 @@ def test_the_pooled_stage_on_a_tof_batch_is_not_assessed(tmp_path, monkeypatch, 
     merged = pd.read_csv(tmp_path / "merged_ledger.csv", keep_default_na=False)
     assert (merged["evidence_level"] == "NA").all() and (merged["claim"] == "not assessed").all()
     pairs = pd.read_csv(tmp_path / "tables" / "evidence_levels.csv", keep_default_na=False)
-    assert list(pairs.columns[:10]) == ["neutral_formula", "adduct", *EV.COLUMNS] and len(pairs) == 2
+    assert list(pairs.columns[:2 + len(EV.COLUMNS)]) == ["neutral_formula", "adduct", *EV.COLUMNS] and len(pairs) == 2
     assert {"iso_veto", "label_veto", "lowconf", "below", "ion_only", "tied", "lead", "upair", "iso", "chan2",
             "n_files"} <= set(pairs.columns)
     assert not {"n_competitors", "split_pinned", "tag_kinds"} & set(pairs.columns)
@@ -385,7 +385,7 @@ def test_the_pooled_stage_on_a_tof_batch_is_not_assessed(tmp_path, monkeypatch, 
 
 def test_stamp_merged_joins_by_ion_and_a_re_read_gets_no_level():
     pairs = pd.DataFrame({"neutral_formula": ["C10H16O4", "C7H12O4"], "adduct": ["[M-H]-", "[M-H]-"],
-                          "evidence_level": ["4b", "NA"], "evidence": ["4b · x", "NA · y"], "would_lift": ["w", ""],
+                          "evidence_level": ["4c", "NA"], "evidence": ["4c · x", "NA · y"], "would_lift": ["w", ""],
                           "competitors_left": ["", ""], "tags": ["", ""], "context": ["", ""],
                           "context_source": ["c", ""], "claim": ["ion", "not assessed"]})
     merged = pd.DataFrame([
@@ -395,7 +395,7 @@ def test_stamp_merged_joins_by_ion_and_a_re_read_gets_no_level():
     ])
     out = EV.stamp_merged(merged, pairs)
     assert out.index.equals(merged.index) and len(out) == 3
-    assert list(out.evidence_level[:2]) == ["4b", "NA"] and pd.isna(out.evidence_level.iloc[2])
+    assert list(out.evidence_level[:2]) == ["4c", "NA"] and pd.isna(out.evidence_level.iloc[2])
     assert list(out.claim) == ["ion", "not assessed", "tentative"]
     assert out.evidence.iloc[2] == EV.NO_POOLED_PAIR_TEXT == "no pooled pair: a batch-level re-read"
     assert out.would_lift.iloc[0] == "w" and out.would_lift.iloc[2] == EV.NO_POOLED_PAIR_LIFT
@@ -445,7 +445,9 @@ def test_corroborate_feeds_the_vote_and_an_orbitrap_run_dir_gives_partners(tmp_p
     ev = json.load(open(tmp_path / "main" / "batch_summary.json"))["evidence_levels"]
     assert ev["cross_source"] == [str(src_dir), str(tof_dir)] and ev["n_corroborate"] >= 1
     assert list(ev["partners"]) == ["srcrun"]                      # the TOF run dir gives none ...
-    assert any("--corroborate tofrun: instrument class tof" in ln for ln in lines)   # ... and says so
+    assert any("--corroborate tofrun: TOF -- the same-air partner of a TOF batch" in ln and
+               "no other-source partners" in ln for ln in lines)   # ... and says so: it is a TOF batch's same air
+    assert ev["same_air"] is None                                   # an Orbitrap batch reads no same air
     # a ledger CSV is not a run dir: the vote reads it, no partners
     csv = tmp_path / "one.csv"
     _ledger().to_csv(csv, index=False)

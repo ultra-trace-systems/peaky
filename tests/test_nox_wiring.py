@@ -5,8 +5,8 @@ tests/test_nox_skeleton.py proves each piece on directly called units; this file
 proves the runs connect them -- a nitrate-reagent run on an Orbitrap-class axis
 switches the readings on and its grid admits a dinitrate, its twin tie-break, its
 plausibility demotes, its rearbitration, its evidence level and its residual
-series all see the same profile; a TOF run and a trace-first sample keep the
-named context; and a batch records the switches its files ran with, in the
+series all see the same profile; a TOF run takes only the strict small-acid band
+and a trace-first sample keeps the named context; and a batch records the switches its files ran with, in the
 level summary, batch_summary.json and the PDF's scrutiny scan. Offline:
 synthetic peak tables served from memory, the local scorer, no network.
 """
@@ -39,6 +39,8 @@ from peaky.io import io_mascope as IO
 
 SID = "offline-nox-wiring"
 ON = {"nox_skeleton": True, "small_acid_band": True}
+#: a negative-mode TOF / unknown-class run: the small-acid band, strict (C3-C4 CHO), no skeleton readings
+TOF_BAND = {"small_acid_band": True, "small_acid_band_strict": True}
 ADDUCTS = ["[M+NO3]-", "[M-H]-"]
 
 #: (tag, ion formula, height): isoprene dihydroxy dinitrate C5H10N2O8 [M+NO3]- (raw O/C 1.6:
@@ -94,9 +96,9 @@ def spies(monkeypatch):
         return real_ri(**kw)
 
     def arb_spy(real_arb):
-        def arb(scored, cfg, profile=None):
+        def arb(scored, cfg, profile=None, **kw):
             seen.setdefault("arbitrate", []).append((inspect.stack()[1].function, profile))
-            return real_arb(scored, cfg, profile)
+            return real_arb(scored, cfg, profile, **kw)
         return arb
 
     monkeypatch.setattr(D, "arbitrate", arb_spy(D.arbitrate))
@@ -144,18 +146,20 @@ def test_a_nitrate_orbitrap_run_reads_the_skeleton_end_to_end(spies):
     assert all(p is not None and X.profile_flags(p) == ON for _, p in grid), grid
 
 
-@pytest.mark.parametrize("scoring,trace_sample", [("tof", False), ("orbi", True)])
-def test_a_tof_run_and_a_trace_first_sample_keep_the_named_context(spies, scoring, trace_sample):
+@pytest.mark.parametrize("scoring,trace_sample,want", [("tof", False, TOF_BAND), ("orbi", True, {})])
+def test_a_tof_run_and_a_trace_first_sample_read_no_skeleton(spies, scoring, trace_sample, want):
+    """Neither reads NOx skeletons (the dinitrate stays out); the TOF run carries the strict
+    small-acid band to every consumer, the Orbitrap trace-first sample the named context as is."""
     res = _run(scoring, trace_sample)
-    assert res["context_flags"] == {} and res["stats"]["context_flags"] == {}
+    assert res["context_flags"] == want and res["stats"]["context_flags"] == want
     assert res["stats"]["nox_skeleton_gate"] is None
     d = _m0(res, "D0")
     assert d is None or d["neutral_formula"] != "C5H10N2O8"
     assert "C5H10N2O8" not in set(res["ledger"]["neutral_formula"].dropna())
     for k in ("plausibility", "rearbitrate"):
-        assert X.profile_flags(X.as_profile(spies[k])) == {}, k
-    assert not spies["evidence"]
-    assert all(X.profile_flags(p) == {} for _, p in spies["arbitrate"] if p is not None)
+        assert X.profile_flags(X.as_profile(spies[k])) == want, k
+    assert (spies["evidence"] or {}) == want
+    assert all(X.profile_flags(p) == want for _, p in spies["arbitrate"] if p is not None)
 
 
 def test_the_residual_series_stage_filters_on_the_run_profile():
@@ -249,7 +253,7 @@ def _batch(monkeypatch, tmp_path, scoring, off_file=None):
     return summ, merged, files, levelled["summary"], scanned.get("profile")
 
 
-@pytest.mark.parametrize("scoring,want", [("orbi", ON), ("tof", {})])
+@pytest.mark.parametrize("scoring,want", [("orbi", ON), ("tof", TOF_BAND)])
 def test_a_batch_records_the_switches_its_files_ran_with(monkeypatch, tmp_path, scoring, want):
     summ, merged, files, level_summary, pdf_prof = _batch(monkeypatch, tmp_path, scoring)
     # every file's own run derived them; the batch's record, its level summary and the
@@ -265,11 +269,11 @@ def test_a_batch_records_the_switches_its_files_ran_with(monkeypatch, tmp_path, 
         trace_sample=False)) == want
     # the PDF judges the merged ledger on the same profile
     assert X.profile_flags(pdf_prof) == want
-    assert ("C5H10N2O8" in set(merged["neutral_formula"].dropna())) == bool(want)
+    assert ("C5H10N2O8" in set(merged["neutral_formula"].dropna())) == bool(want.get("nox_skeleton"))
     # the skeleton tier cap on the merged ledger: the dinitrate (skeleton-only) is
     # Candidate in every file, and its merged row says so; a TOF batch records nothing
     from peaky.assignment import tiers as T
-    if want:
+    if want.get("nox_skeleton"):
         d = merged[merged["neutral_formula"] == "C5H10N2O8"].iloc[0]
         assert d["tier"] == T.TIER_CANDIDATE
         assert f"{T.NOX_SKELETON_CAP_MARK}: Candidate in {len(_SIDS)} of the {len(_SIDS)} file(s)" in str(d["tier_reason"])
@@ -296,7 +300,8 @@ def test_a_file_that_ran_with_other_switches_is_a_summary_warning(monkeypatch, t
 def test_the_shared_derivation_follows_reagent_class_and_trace_flag():
     """assign.run_context_profile is the one derivation: the named context's profile with the
     switches on for a nitrate reagent (by name, alias or channels) on an Orbitrap-class
-    axis, off for TOF, unknown class, the trace-first sample and another reagent."""
+    axis; the strict small-acid band alone on a TOF or unknown class (any negative reagent);
+    nothing for the Orbitrap trace-first sample and another Orbitrap reagent."""
     def flags(**kw):
         base = dict(reagent_profile="NO3", adducts=ADDUCTS, instrument_class="orbitrap", trace_sample=False)
         return X.profile_flags(A.run_context_profile("ambient-air", **{**base, **kw}))
@@ -304,8 +309,11 @@ def test_the_shared_derivation_follows_reagent_class_and_trace_flag():
     assert flags() == ON
     assert flags(reagent_profile=None) == ON                  # from the channels
     assert flags(reagent_profile="NO3_15N", adducts=["[M+^NO3]-", "[M-H]-"]) == ON
-    for kw in (dict(instrument_class="tof"), dict(instrument_class=None), dict(trace_sample=True),
-               dict(reagent_profile="Br", adducts=["[M+Br]-", "[M-H]-"])):
+    for kw in (dict(instrument_class="tof"), dict(instrument_class=None),
+               dict(instrument_class="tof", trace_sample=True),
+               dict(instrument_class="tof", reagent_profile="Br", adducts=["[M+Br]-", "[M-H]-"])):
+        assert flags(**kw) == TOF_BAND, kw
+    for kw in (dict(trace_sample=True), dict(reagent_profile="Br", adducts=["[M+Br]-", "[M-H]-"])):
         assert flags(**kw) == {}, kw
     assert np.all([isinstance(A.run_context_profile(c, reagent_profile="NO3", adducts=ADDUCTS,
                                                     instrument_class="orbitrap", trace_sample=False),

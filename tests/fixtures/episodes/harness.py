@@ -98,8 +98,69 @@ def run_batch(out_dir: str, ts: pd.DataFrame, **kw) -> dict:
         return json.load(fh)
 
 
-if __name__ == "__main__":     # cut a golden: harness.py <scratch out_dir> no_episode|plume_base
+# --------------------------------------------------------------------------- the POOL
+POOL_GROUP_COL = "sample_batch_name"
+POOL_GROUPS = ("episode test grp-a", "episode test grp-b")
+POOL_GOLDEN_DIR = os.path.join(HERE, "golden_pool_base")       # the plume pool, base code (= pool episodes off)
+POOL_GOLDEN_FILES = {"tables/selected_samples.csv": "pool_selected_samples.csv",
+                     "selection_provenance.csv": "pool_selection_provenance.csv",
+                     "merged_ledger.csv": "pool_merged.golden.csv"}
+
+
+def build_pool() -> tuple[pd.DataFrame, dict]:
+    """A two-group pool: group a = the plume batch (`MK.build()`), group b = the no-episode
+    batch with its ids renamed (ep -> fq), its clock one day later and its noise picks
+    moved off group a's. The plume is in
+    four spectra of group a only. Returns (the pooled per-peak table with the group column
+    and `key`, the plume batch's component record)."""
+    a, comp = MK.build()
+    b, _ = MK.build(plume=False)
+    b = b.copy()
+    for c in ("sample_item_id", "peak_id"):
+        b[c] = b[c].str.replace("ep", "fq", n=1, regex=False)
+    b["datetime_utc"] = b["datetime_utc"] + pd.Timedelta(days=1)
+    # the generator draws group b's noise at group a's m/z: moved off them, so a noise pick stays a
+    # singleton bin the cover's prevalence gate drops, as in either batch alone
+    noise = b["key"] == "noise"
+    b.loc[noise, "mz"] = b.loc[noise, "mz"] + 0.0371
+    a = a.assign(**{POOL_GROUP_COL: POOL_GROUPS[0]})
+    b = b.assign(**{POOL_GROUP_COL: POOL_GROUPS[1]})
+    return pd.concat([a, b], ignore_index=True), comp
+
+
+def run_pool(base_out: str, ts: pd.DataFrame, **kw) -> dict:
+    """One offline `peaky pool` (pipeline.run_pooled_batches) over the pooled table (`key`
+    dropped), no report and no per-group reports; returns its result dict plus the run
+    folder (`out_dir`) and batch_summary.json (`summary`)."""
+    from peaky import pipeline as PL
+    from datetime import datetime, timezone
+    t = ts.drop(columns=["key"], errors="ignore")
+    # the evidence top-up stage (on by default in a pool) is pinned by tests/test_pool_evidence_topup.py: this
+    # harness's engine ignores target windows (a targeted run reads every line), so a top-up here would not be a
+    # targeted read; these runs pin the episode stage and leave it off unless a test asks
+    kw.setdefault("evidence_topup", False)
+    res = PL.run_pooled_batches(batches="episode test grp", reagent="Ur", base_out=base_out,
+                                out_name="episode test pool", ts=t, do_report=False,
+                                per_group_reports=False, group_by=POOL_GROUP_COL,
+                                when=datetime(2031, 3, 5, tzinfo=timezone.utc),
+                                n_jobs=1, resolving_power=100_000, log=lambda *a, **k: None, **kw)
+    out = res["ctx"].out_dir
+    with open(os.path.join(out, "batch_summary.json")) as fh:
+        summ = json.load(fh)
+    return {**res, "out_dir": out, "summary": summ}
+
+
+if __name__ == "__main__":     # cut a golden: harness.py <scratch out_dir> no_episode|plume_base|pool_base
     out, which = sys.argv[1], sys.argv[2]
+    if which == "pool_base":
+        pts, pcomp = build_pool()
+        patch(pts, pcomp)
+        r = run_pool(out, pts, episodes=False)     # the stage-off pool (also the pool default since it went off)
+        os.makedirs(POOL_GOLDEN_DIR, exist_ok=True)
+        for f, g in POOL_GOLDEN_FILES.items():
+            shutil.copyfile(os.path.join(r["out_dir"], f), os.path.join(POOL_GOLDEN_DIR, g))
+            print("golden", POOL_GOLDEN_DIR, g)
+        sys.exit(0)
     ts, comp = MK.build(plume=(which != "no_episode"))
     patch(ts, comp)
     run_batch(out, ts)

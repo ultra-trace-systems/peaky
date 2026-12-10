@@ -42,7 +42,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-__version__ = "0.1.2"   # + the isotope_guard stage in NOMINAL_STAGES; 0.1.1 + the solvent_clusters stage
+__version__ = "0.1.3"   # the panel row "in all files that searched it" (n_in_all_files counts over the files that
+                        #   searched the ion since targeted picks); 0.1.2: + the isotope_guard stage in NOMINAL_STAGES; 0.1.1 + the solvent_clusters stage
 
 # Stage count for the within-sample bar before a first sample has finished. The
 # real number is LEARNED from the first completed sample (stages are gated by
@@ -491,7 +492,7 @@ def _batch_rows(s: dict, elapsed: float | None, lv: dict) -> list:
         ("admitted by occurrence", admitted.get("occurrence", "--") if files else "--"),
         ("merged M0", merged.get("merged_M0", gap)),
         ("tiers", _tier_text(merged.get("merged_tiers")) or gap),
-        ("in all files", merged.get("n_in_all_files", gap)),
+        ("in all files that searched it", merged.get("n_in_all_files", gap)),
         ("single-file", merged.get("n_single_file", gap)),
         ("formula disagreements", merged.get("formula_disagreements", gap)),
     ]

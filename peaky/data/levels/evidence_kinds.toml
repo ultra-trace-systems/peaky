@@ -1,0 +1,99 @@
+# Evidence kinds a REVIEW may cite, and the evidence sets that let a review give a level no automatic rule assigns.
+#
+# DATA, not code: a study extends it with its own file (`--evidence-kinds FILE` on the review commands and on
+# `peaky levels map`, or $PEAKY_EVIDENCE_KINDS), merged over this one. An override may add kinds, add sets to a
+# level (`add_any_of`) and replace a level's sets (`any_of`); it may not change the label or the `shows` text of a
+# kind shipped here (the meaning of a shipped kind id is fixed), and it may only add fields to such a kind's `needs`.
+# The merged table is recorded by its canonical text and sha256 (peaky/assignment/levels/levelmap.py); every review
+# stores the sha256 of the table it was validated against.
+#
+# [kinds.<id>]
+#   label  one line
+#   shows  what the evidence shows, one sentence
+#   needs  the fields a citation of this kind must carry besides `kind` (always "ref": where the evidence is -- a
+#          run key, a file, a record id, a DOI); a citation may also carry a free `note`
+#
+# [levels."<code>"]
+#   any_of a list of evidence SETS (lists of kind ids); a review may give the code when the kinds it cites cover at
+#          least one set. The kind `other` never satisfies a set, so no set names it.
+#
+# Only the five codes no automatic rule assigns (1, 2a, 2b, 3a, 3d) carry sets. The eight codes the rules assign
+# (scale.LEVELS: 2c 3b 3c 4a 4b 4c 5a 5b) need no evidence set: a review may lift or lower a row to any of them with
+# a justification, and the evidence it cites there is checked (kind known, fields present) but not required.
+
+[kinds.authentic_standard]
+label = "authentic standard"
+shows = "An authentic standard measured on the same instrument and reagent ion gives the same ion at the same mass."
+needs = ["ref"]
+
+[kinds.single_structure_formula]
+label = "single structure by enumeration"
+shows = "The neutral formula permits one structure, shown by enumeration."
+needs = ["ref"]
+
+[kinds.introduced_compound]
+label = "introduced compound"
+shows = "The compound was introduced on purpose and the ion responds to it."
+needs = ["ref"]
+
+[kinds.orthogonal_property]
+label = "orthogonal property"
+shows = "A second, independent property of the compound agrees with the standard."
+needs = ["ref", "property"]
+
+[kinds.reference_spectrum_own]
+label = "own reference spectrum"
+shows = "The fragment spectrum matches a reference spectrum measured on the same instrument."
+needs = ["ref"]
+
+[kinds.reference_spectrum_public]
+label = "public reference spectrum"
+shows = "The fragment spectrum matches a record of a public spectral library."
+needs = ["ref"]
+
+[kinds.ms2_diagnostic]
+label = "diagnostic fragments"
+shows = "Diagnostic fragments leave one structure."
+needs = ["ref"]
+
+[kinds.ms2_class_loss]
+label = "class neutral loss"
+shows = "A neutral loss in the fragment spectrum shows a functional class."
+needs = ["ref"]
+
+[kinds.exchange_count]
+label = "labile hydrogen count"
+shows = "An H/D exchange experiment gives the number of labile hydrogens."
+needs = ["ref"]
+
+[kinds.list_name]
+label = "curated list name"
+shows = "The compound is named by a curated list."
+needs = ["ref"]
+
+[kinds.homologue_series]
+label = "homologue series"
+shows = "The row is a member of a repeat-unit series anchored on an identified member."
+needs = ["ref", "anchor"]
+
+[kinds.other]
+label = "other evidence"
+shows = "Evidence of a kind not listed here; it never satisfies an evidence set by itself."
+needs = ["ref"]
+
+[levels."1"]
+any_of = [["authentic_standard", "single_structure_formula"],
+          ["authentic_standard", "introduced_compound"],
+          ["authentic_standard", "orthogonal_property"]]
+
+[levels."2a"]
+any_of = [["reference_spectrum_own"], ["reference_spectrum_public"]]
+
+[levels."2b"]
+any_of = [["ms2_diagnostic"]]
+
+[levels."3a"]
+any_of = [["ms2_class_loss", "list_name"], ["exchange_count", "list_name"]]
+
+[levels."3d"]
+any_of = [["homologue_series"]]

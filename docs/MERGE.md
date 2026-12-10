@@ -185,7 +185,61 @@ selected sample_ids (SAMPLING.md)
    quotes the floored sigma where the floor bound. A polarity, class, reagent or transfer check that refuses leaves the
    files `none`; the log says why as a WARNING and `levels_calibration.file.reason`
    records it, and when the batch levelled nothing `levels_not_assessed_reason`
-   adds it too. `peaky calibration pool` refuses runs whose scan ranges differ
+   adds it too. `--tier-calibration-force` (an explicit, recorded override; `peaky
+   batch`, `peaky pool`, `peaky relevel`) lends a json of the batch's OWN reagent,
+   polarity and instrument class at another scan range (or pooled over mixed scan
+   ranges) even when the transfer check refuses it: `levels_calibration.file` then
+   reads `read_as: lent` with `forced: true`, its `transfer` record keeps the
+   check's numbers beside `overridden: true`, `overridden_by`, `verdict` (the
+   refusal's text), `failed` (the conditions it failed: `lender_scatter`,
+   `measurable`, `rows`, `ions`, `files`, `ratio`), `ratio_measured` and
+   `content_check`, and `flatness` holds a per-m/z-bin reading of the receiving
+   files' Assigned M0 rows about their own centres (`calfile.flatness`). When no
+   file needs the json the force is not applied and the record reads as without the
+   flag apart from `force_flag`.
+
+   *The flatness reading* (forced path only; logged and recorded, it moves no
+   level). Per bin of >= 30 rows: the median deviation (a WARNING beyond the lent
+   sigma, naming the bin, median and n), the robust scatter (MAD x 1.4826) and the
+   fraction outside +-3 sigma (`bin_scatter`); a SCATTER WARNING when the scatter
+   exceeds the transfer check's ratio (1.5) times the lent sigma (`scatter_warnings`:
+   rows wider than the lent window, which a median cannot see). `not_read` lists
+   the lent files it did not read (fewer than the centring minimum of Assigned M0
+   rows) with their row counts: the lend centres them on the json's mu, and nothing
+   checks them. Its limits: it is a pooled reading, blind to a defect of some files
+   only (a step in half the files is diluted) and to a step under about 2 sigma. On
+   the batch path the transfer check and the flatness see the cover files only (the
+   files that need the json when the batch decides, once); `peaky relevel` sees
+   every uncalibrated file, so the two can read differently.
+
+   *The content guard* (forced path only; it never runs without the flag). The force
+   overrides the precision test only, never the json's identity: a forced lend first
+   checks the json's own core against its header (`calfile.content_failures`):
+   (a) every core ion's charge sign is the json's polarity; (b) every core adduct is
+   one its reagent profile forms -- its channels, declared side and ion-only
+   channels, and the unlabelled twin of a labelled channel; (d) every core row's ion
+   is its neutral combined with its adduct, in elements and charge (peaky's adduct
+   grammar, `tiers._ion_counts`, a built-in form's `chemistry.ADDUCT_GROUPS` first);
+   (e) under an isotope-labelled reagent at least one core row sits on a labelled
+   channel (the unlabelled twins stay allowed). Any failure refuses the forced lend
+   with the reason. So a json of another reagent whose header was rewritten is
+   refused, and so is one whose core ions' signs and adducts were rewritten too, an
+   unlabelled-reagent core relabelled as the labelled reagent and a
+   deprotonation-only core under a labelled reagent. A genuine labelled-reagent json
+   from a low scan range whose core holds no labelled row is refused by (e) as well:
+   its content cannot be told from a relabelled one. `content_check` records the
+   verdict, the checks failed, `n_core`, `n_formula_consistent`, `n_labelled` and
+   `labelled_fraction` (None for an unlabelled reagent), and (c) `receiver_overlap`:
+   the json's core (neutral, adduct) rows found among the receiving files' Assigned
+   readings, out of the core size (on the batch path, the cover files') -- recorded
+   only, never a gate.
+
+   Everything else is as without the flag: a campaign json, a file that calibrates
+   alone or on the batch's pool, a polarity / class / reagent mismatch and an
+   unusable json; a json of another reagent (`--tier-calibration-lent`) is never
+   forced, and its refusal says so. `run_manifest.json` records `force_flag: true`
+   under `input.tier_calibration` and in the fingerprinted `config.tier_calibration`
+   (and under `relevel` for a re-levelled dir); without the flag neither key exists. `peaky calibration pool` refuses runs whose scan ranges differ
    unless `--allow-mixed` (the json then records their union, `scan_mixed`). The files' stats read
    `tier_calibration: campaign | lent` and their lent window as `degeneracy_cal`;
    `batch_summary['levels_calibration']` records the batch's weakest file source
@@ -206,6 +260,33 @@ selected sample_ids (SAMPLING.md)
    `relevel` record (the source dir, the sha1 of its manifest and merged ledger,
    whether the ledger changed, the json's sha256, `tier_stage: "not re-run"`, the
    re-levelling code).
+   A relevel that does not re-attach the run's partner (a `--corroborate` run dir
+   its levels read: `calfile.recorded_partner`) says so: one stderr warning naming
+   the partner and what is not applied, the note in `evidence_levels.same_air` and
+   `relevel.partner` (`re_attached: false`), and the run's `cross_source`,
+   `partners` and `same_air` moved under `evidence_levels.partner_record_of_run`
+   (`n_corroborate` and `cross_set_strict`, which describe the merge vote, stay).
+   A run without a partner relevels exactly as before.
+   A relevelled dir holds the run's top-level files only (no `per_file/`, no
+   series): it is no run dir to relevel again, and a later reader takes its record
+   (`partner_record_of_run` included), not its levels.
+   A relevel re-attaches the run's partner as the batch attached it: the
+   `--corroborate` sources the run recorded (`evidence_levels.cross_source`, else
+   `replay/run_args.json`; names matched on the run dir each source resolves to)
+   rebuilt by `assign_batch._corroborate_partners` on the whole list in the run's
+   order, the levels handed the other-source partners, the TOF same-air partner and
+   the run's `tables/tof_axis.csv` (and no other table of the run dir: the batch's
+   levels never looked there); the rebuilt same-air record (`partner`, `reagent`, the
+   registration's `n_anchors`, `n_used`, `last_before`, `last_after`, `anchors`) and
+   partner counts are compared with the run's and any difference is logged, warned
+   on stderr and recorded (`relevel.partner.mismatch`). `cross_source` stays the
+   list the run's merge vote read, and the run's same-air record is kept as
+   `same_air.run_record`. A recorded partner that is absent, or a dir that holds no
+   run, refuses the relevel (a ledger CSV is the vote's and never refuses);
+   `--partner RUN_DIR` names where it has moved (recorded under
+   `evidence_levels.partner_sources`; on a run whose levels read no partner it warns
+   that it adds one), and `--without-partner` relevels without it, with the record
+   above.
 
 2. **Offset-correct for alignment** (`align`). For each file,
    `_mz_adj = mz · (1 − offset_ppm/1e6)`. This is used **only** to cluster; the
@@ -262,7 +343,30 @@ selected sample_ids (SAMPLING.md)
      `[M+^NO3]-` by MS2). A series step the
      file's tier stage did not count -- on a 15N-nitrate run, a row whose
      C8S / C2F3 count has an untested 15N alias that takes the same steps
-     (`fluorine.series_alias_holds`) -- confirms nothing here either. **The vote class is
+     (`fluorine.series_alias_holds`) -- confirms nothing here either. On a
+     **TOF-class** width model the class reads only what a TOF resolves: 2 a
+     curated identity or the `--corroborate` source, 1 an in-band ³⁷Cl / ⁸¹Br
+     line, 0 a ¹³C / ³⁴S line, a ladder anchor, a second channel or the acid
+     branch found in one file ([`EVIDENCE_LEVELS.md`](EVIDENCE_LEVELS.md) §13). On a
+     **TOF-class batch** (`iso_checks.batch_class`) the ion's class 1 is also a fact
+     about the peak, not one reading (`_tof_line_classes`): an ion's own heavy line
+     counts only when **replicated** in ≥ 2 files of the cluster (1 in a 1- or 2-file
+     cluster, `TOF_LINE_MIN_FILES`; the floor is max(1, min(2, n − 1)), a deliberate
+     departure from a literal min(2, n) that would demand the line in both files of a
+     2-file cluster and so hand a one-file-lined pair to ion_score), and the **reagent halogen's line** (⁸¹Br of a
+     bromide reagent) does not separate two readings that both carry the reagent
+     halogen: the files where any reagent-carrying reading saw it are pooled, and a
+     replicated pool credits every reagent-carrying ion of the cluster class 1 (an
+     unreplicated one, none). A halogen in the neutral only (a Cl2 `[M-H]-`) is
+     credited by its own replicated line alone, and the pool never lifts an
+     aromatic-heteroatom dimer-mass reading the vote holds at class 0. Class 2 is
+     unchanged, and an Orbitrap or unknown-class batch reads the per-reading class as
+     before (`_vote_class_rules`, the batch's resolved class). Measured on two
+     field TOF batches re-voted offline: a Cl2 `[M-H]-` lined in 1 of 27 files no
+     longer outranks a 14-file `[M+NO3]-`, a 4-file Si `[M+Br]-` lined in one file no
+     longer outranks a 7-file `[M+Br]-`; no truth line lost. Pooling is needed with
+     replication: replication alone hands a 9-file `[M+Br]-` lined in one file to a
+     6-file `[M+Br]-` lined in five. **The vote class is
      not the evidence level and not the claim.** It is the decision peaky used
      before the evidence scale, kept private to the vote so that the scale —
      a reader's grade of the committed formula — never moves a reading; the
@@ -319,6 +423,20 @@ selected sample_ids (SAMPLING.md)
    `C15H25N [M+H]+ x1 Candidate 0.97`; empty when unanimous), `srcs`,
    `ion_agree` (one ion in the cluster), `formula_agree` (`≤ 1` distinct
    neutral), and the two jitter spreads (§5).
+
+   *The nitrate acid cluster.* A file whose acid-cluster gate opened on a
+   TOF-class run reads an anchor's +HNO₃ partner as Y `[M+HNO3+NO3]-`; a file
+   whose gate stayed closed may read the same ion as the organonitrate
+   (Y + HNO₃) `[M+NO3]-` ([REAGENTS.md](REAGENTS.md) §3b). Both are one ion
+   (`_ion_key`), so they meet in one cluster and the label stage above decides
+   the printed reading like any other same-ion split -- no precedence rule of its
+   own; the other reading stays in `alternatives`. Where any file read the
+   winning ion as a cluster the row carries **`n_files_cluster`** (those files);
+   the column exists only on a batch where some file did, so a batch whose
+   channel never acted (an Orbitrap or closed run) writes the merged ledger it
+   wrote before. `batch_summary['acid_clusters']` counts the merged cluster rows
+   (`merged_rows`) and the rows a file read as a cluster but the vote printed
+   otherwise (`merged_kept_other_reading`).
 
    *Why a vote.* The previous rule ranked the Assigned-file count first, so one
    file's Assigned reading outvoted many files' Candidate reading of a different
@@ -494,6 +612,16 @@ selected sample_ids (SAMPLING.md)
    while HNO3.⁸¹Br-.(H2O)6 and 8 are absent in that segment (a ⁷⁹Br/⁸¹Br partner
    test is an open item).
 
+   **Source ions and reagent isotope lines** (`batch/source_ions.py`, measured with the ladder): the profile's
+   `source_ions` (O2-., O2-.(H2O), O3-., CO3-., HCO3-; H2CO3.NO3- on nitrate) that pass the same presence and
+   decoy test -- on a TOF in a window of 0.5 FWHM, since the smallest ions sit below the calibrated span -- and
+   the M+1 (15N/17O/2H/13C) and M+2 (18O) lines of every reagent row at their natural ratio (within 2x) join the
+   stamp as reagent / iso_child rows. A batch carrying the nitrate reagent over (`cfg.carried_channels`) also
+   measures the carried nitrate's water ladder and stamps its HNO3.NO3- dimer. Nothing leaves the merged
+   ledger; `tables/source_ions.csv` and `merge_gates.source_ions` record them, and the clusters' unassigned
+   table reads the stamp, so a reagent row is no unknown there.
+
+
 4b. **Known species, decided once** (`lock_known_species`; after the vote,
    before the polarity re-reads). Every file's known-species evidence is pooled
    (`known_evidence`): its `known:` commits with the route read off the row
@@ -585,7 +713,21 @@ selected sample_ids (SAMPLING.md)
    runs on an Orbitrap-class batch (the batch's resolved `cfg.instrument_class`)
    with a width model and a time series that carries peak AREAS (heights read
    ~0.75× of areas on these lines, which would pull a mixed line into the band);
-   otherwise it records why it was skipped. Parents are every merged row with a
+   otherwise it records why it was skipped. A pooled run's slim series carries
+   no area column: under `PEAKY_POOL_GATE_AREA` (default `1`; P,
+   [HALOGEN_CLUSTERS.md](HALOGEN_CLUSTERS.md) §6) the pooled loader keeps a
+   float32 area store whenever the series has areas (the loader reads no roster
+   column); the batch keeps it only when its `cfg.instrument_class` is Orbitrap
+   (the width model's measured class; a TOF roster wins; the roster is the
+   fallback when no width model is measured) and a series is there to align it
+   with, and releases it at that step otherwise, and the gate reads its areas from it when the store's
+   length and fingerprint match the series (else `skipped: "pool area store not
+   aligned"`; `area_source: "pool area store"` when read). When the store was
+   used and the gate stripped rows, every selection-feeding merge stamps the
+   pre-strip ledger and one post-strip stamp follows the last selection stage
+   (the stamp rule, [SAMPLING.md](SAMPLING.md) §8), so the gate changes no
+   selection. A candidate on an M+4 blend's main component is judged (a4), and
+   the 15N-label exemption covers the label element's N lines only (a5). Parents are every merged row with a
    parseable ion composition (not ion-only, not a collapsed trace label) and the
    per-file reagent ions; each parent's lines 0.4-4.1 Da above it with an
    expected share ≥ 1e-3 (components within one FWHM merged) are matched to the
@@ -600,9 +742,10 @@ selected sample_ids (SAMPLING.md)
    median of 1.4-4×, or an in-band median that fails the tail test (a real ion
    present in some spectra), is **mixed**: a note on the row, no change. In band
    but **exempt** (a note): a known-species decision, a curated reading (the
-   pass-0 registry for the batch's polarity and context, and the active
-   reference lists -- the same set the element-signature removal of step 6a
-   spares), an ion-only row, an isotope-labelled reading, and a reading on a
+   batch's curated set, `episode_evidence.curated_exempt`: the pass-0 registry
+   for its polarity and context unless `--list-roles none`, and the acting
+   reference lists only under `on` -- the same set the element-signature
+   removal of step 6a spares), an ion-only row, an isotope-labelled reading, and a reading on a
    labelled pair's channel whose line is the label's element. Rows are judged in
    ascending m/z, so a stripped row is never a parent; the gate is stateless, so
    the second merge (cover + residual) strips a row a residual file re-adds. A
@@ -768,9 +911,10 @@ selected sample_ids (SAMPLING.md)
    an element-signature line -- ⁸¹Br, ³⁷Cl, ³⁴S, ²⁹Si or ³⁰Si, the element's own
    heavy isotope at its exact offset, absent in the spectra bright enough to show
    it -- is the batch's refutation of the element, so the reading leaves the
-   merged ledger instead of only reading 5b. A curated formula (the pass-0
-   registry for the batch's polarity and context, and the active reference lists)
-   and a known-species decision stay; every other veto (rule C, HIGH, the TOF's
+   merged ledger instead of only reading 5b. A curated formula (the batch's curated
+   set: the pass-0 registry for its polarity and context unless `--list-roles
+   none`, and the acting reference lists only under `on`) and a known-species
+   decision stay; every other veto (rule C, HIGH, the TOF's
    whole-M+2 REQ, an all-light line) keeps its 5b. When a row leaves, the batch
    series is **re-stamped** from the merged ledger without it, with the stamp's
    own inputs, so `_batch_ts.parquet`, the levels' series and the TOF gates never
@@ -1004,8 +1148,9 @@ selected sample_ids (SAMPLING.md)
    per-row condition leaves them standing (`isoguard.binding_facts`). Promotion
    reads every hold as before. **strict** -- Candidate on any failed clause. A curated neutral keeps the vote's tier in every mode;
    curated is ONE set, `episode_evidence.curated_exempt` (the pass-0 registry for
-   the batch's polarity and context, union the priors of the active reference
-   lists), which a replay rebuilds from `batch_summary.json`
+   the batch's polarity and context unless `--list-roles none`, union the priors
+   of the acting reference lists only under `on`; a new CLI run runs `off`, so
+   the lists add nothing), which a replay rebuilds from `batch_summary.json`
    (`curated_exempt_from_summary`, the lists by their recorded id and version).
    The mode is recorded in `batch_summary.json["episode_evidence_mode"]` and in
    `run_manifest.json`'s switches (`episode_evidence`).
@@ -1086,7 +1231,7 @@ All in `peaky/batch/assign_batch.py`.
 | `run` `amine_r_min` | 0.6 | min trace correlation for the positive amine re-read |
 | `assign_kw` `reagent_n_relabel` | `False` (set by `run`) | the per-file hydrocarbon-on-N-cluster re-read stands down; `run` applies it once to the merged ledger |
 | `run` `k_min` / `k_max` / `min_gain` / `min_prevalence` | 6 / 30 / 0.005 / 2 | passed through to `sampling.select_cover_samples` (see [`SAMPLING.md`](SAMPLING.md)) |
-| `run` `residual` / `residual_min_x_edge` / `residual_min_cps` / `residual_k_max` / `residual_frac_of_max` | True / 5.0 / None / 10 / 0.5 | the residual stage (`sampling.residual_universe` / `select_residual_cover`; [`SAMPLING.md`](SAMPLING.md) §3b) |
+| `run` `residual` / `bright_sn` / `residual_min_cps` / `residual_k_max` / `residual_frac_of_max` | True / 5.0 / None / None / 0.5 | the residual stage and the coverage rule (`sampling.residual_universe` / `select_residual_cover` / `coverage_rule_record`; [`SAMPLING.md`](SAMPLING.md) §3b, §3g) |
 | `STAGE_COVER` / `STAGE_RESIDUAL` | `cover` / `residual` | the `stage` a merged row carries when the residual stage is on (`align(stages=)`) |
 
 ---
@@ -1137,7 +1282,8 @@ All in `peaky/batch/assign_batch.py`.
 | `tables/reagent_water.csv` | the reagent-water ladder (step 4a): one row per passing rung (n = 0 for a passing reagent-only core) — `core`, `iso_tag`, `n`, `ion_formula`, exact `mz` and observed `mz_obs`, the `segments` it passes in with their `presence` / `decoy_presence`, and the merged reading(s) it `displaced`; header only when nothing passes |
 | `tables/isotopologue_rows.csv` | the isotopologue gate (step 4c): one row per merged row judged on a parent's isotope line — the row, its `verdict` (`isotopologue` / `mixed` / `exempt`) and `action` (`stripped` / `note`), the line `label` and `expected` share, the main parent and every parent read, the median area / height ratios over `n_both` spectra, `n_tail`, the per-file role votes; header only when nothing was found or the gate did not run ([OUTPUTS.md](OUTPUTS.md)) |
 | `tables/iso_checks.csv` | the batch isotope checks ([EVIDENCE_LEVELS.md](EVIDENCE_LEVELS.md) §3.2), plus one `SAT` row per row the isotopologue gate stripped; a `REQ` veto on an element-signature line is what step 6a reads |
-| `tables/residual_bins.csv` | the residual stage's targeted bins (`bin_mz`, `prevalence`, `max_cps`, `max_x_edge`, `sample_at_max`, `covered_by`); written when the stage is on |
+| `tables/residual_bins.csv` | the residual stage's targeted units (`bin_mz`, `prevalence`, `n_bright`, `max_cps`, `max_sn`, `sample_at_max`, `klass`, `single_spectrum`, `covered_by`); written when the stage is on |
+| `tables/rule_not_held.csv` | the coverage rule's bright units held by no assigned spectrum, each with its reason ([`SAMPLING.md`](SAMPLING.md) §3g) |
 | `batch_summary.json` (run root) | reagent/context, the `selection` block (k, achieved coverage, stop reason; `residual` sub-block: the funnel, the floor, k, coverage_of_residual, stop_reason, sample_ids), `n_files_by_stage` (`cover`, `episode` when the episode stage added a file, `residual`) / `merged_by_stage` when the stage is on, the resolved height gate (`height_cutoff_x_edge` + its source, and the `gate` derivation block), the `admission` block, the `traces` block (re-centred / collapsed counts, per-ion scatter, stamp window), per-file offsets + noise edges, merged tier counts and the claim tallies beside them (`claims`), agreement counts, and `merge_gates` (the known-species decision, the positive-mode gates, `reagent_water`: cores, window, segments, rungs by core, the stripped readings; `isotopologue` (step 4c) and `element_signature` (step 6a); `tof_m2` (step 6b); `label_shadow` (step 6c)), `context_flags` (the run-level switches of the batch's context profile) and `warnings` |
 | `tables/vote_drops.csv` | the vote-drop recorder (step 6d): one row per per-file M0 row with no merged row at its m/z — `file`, `peak_id`, `mz`, `neutral_formula`, `adduct`, `tier_in`, `reason` |
 | `tables/unidentified.csv` | the bright lines no output explains (step 6f, [OUTPUTS.md](OUTPUTS.md)) |
@@ -1149,6 +1295,22 @@ All in `peaky/batch/assign_batch.py`.
 
 ## 7. Properties, invariants & gotchas
 
+- **A targeted file is read only on its target units** ([SAMPLING.md](SAMPLING.md) §3h). An
+  episode / residual / slice pick runs targeted: its ledger keeps every peak, and the batch
+  reads it through `targeted.merge_view`, in which only its MERGE SCOPE keeps readings (the
+  rows on its target units, closed over the same neutral's partner rows and the isotope /
+  host / ion-only links; the column `merge_scope`). Every other row -- outside the search
+  windows, or searched but not on a target unit (a reading made with a restricted search) --
+  is `unsearched` there: it enters no cluster, no vote, no pooled pair, no gate and neither
+  the unidentified nor the unexplained-blocked table; the pooled evidence level still sees it
+  as a peak. The per-file ledger CSV keeps those readings. Wherever a reader asks "in how
+  many of the files", the denominator is `n_files_searched` (align's `searched`: full files
+  always, a targeted file within `TARGET_TOL_PPM` of a merge-scope row or where it reads the
+  ion) -- `batch_summary.n_in_all_files` uses it; `n_files` and the vote count readings and
+  are untouched. Read in full on purpose: the per-file rewrites, the pooled tier calibration
+  (a mass-axis measurement) and the vote's evidence class (kept on scope rows only). A post-hoc
+  re-level from the run dir (`peaky relevel`, `scripts/level_ledger.py`) reads the per-file CSVs
+  through `targeted.merge_view` too (`levels.context.level_view`), so it levels what the batch did.
 - **Assign reals, then merge.** A synthetic union spectrum can't be scored
   (`match_compounds` is per-sample), so combining real per-file ledgers is the only
   principled path.

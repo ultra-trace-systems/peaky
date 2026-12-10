@@ -50,7 +50,7 @@ NA_TEXT = "NA · not assessed on this instrument class (width model R(200) = 9 6
 
 # the level each committed peak is given after the stage runs: one row per claim
 # and both directions of a tier / claim disagreement
-LEVELS = {"A": "4a", "C": "5a", "D": "3c", "F": "4b"}
+LEVELS = {"A": "4a", "C": "5a", "D": "3c", "F": "4c"}    # F: the ion only (4c since the level gradient)
 TAGS = {"A": "side channels locked | lead: spec_n3 (a tentative lead: not answered by an own isotope line)",
         "C": "", "D": "class list: reflist:x -- tag (formula-only / class entry)", "F": "side channels locked"}
 
@@ -97,6 +97,7 @@ def _ledger(levels: bool = True) -> pd.DataFrame:
             led.at[i, "would_lift"] = "level 2 (MS2 / standards) is not automatic" if lv == "3c" else "x"
             led.at[i, "competitors_left"] = "C9H12O5 [M-H]-" if lv == "5a" else ""
             led.at[i, "tags"] = TAGS[pid]
+            led.at[i, "ion_only_why"] = "split open: 2 decompositions" if lv == "4c" else ""
     return led
 
 
@@ -159,8 +160,8 @@ def test_the_workbook_opens_on_the_by_claim_sheet_with_the_counts_and_the_signal
     assert summ.loc["tentative", "signal"] == pytest.approx(8.0e4)
     assert summ.loc["identified", "n_assigned"] == 0 and summ.loc["identified", "n_candidate"] == 1
     assert summ.loc["tentative", "n_assigned"] == 1 and summ.loc["identified", "n_ion_only"] == 0
-    assert summ.loc["identified", "levels"] == "1 2 3c"
-    assert summ.loc["neutral", "levels"] == "4a" and summ.loc["ion", "levels"] == "4b"
+    assert summ.loc["identified", "levels"] == "1 2a 2b 2c 3a 3c"
+    assert summ.loc["neutral", "levels"] == "3b 3d 4a 4b" and summ.loc["ion", "levels"] == "4c"
     assert summ.loc["tentative", "levels"] == "5a 5b, no level"
     assert summ.loc["reagent", "levels"] == "reagent" and summ.loc["not assessed", "levels"] == "NA"
     assert summ.loc["identified", "level_hist"] == "3c: 1"
@@ -269,7 +270,7 @@ def test_the_summary_sheet_puts_the_claims_between_coverage_and_tiers():
     assert ss[(ss.section == "Tiers") & (ss.metric == T.TIER_ASSIGNED)].value.iloc[0].startswith("3  (75% of")
     ev = ss[ss.section == "Evidence levels"].set_index("metric")["value"]
     assert ev["scale"] == R.SCALE_NAME and R.SCALE_NAME == f"the evidence scale of peaky {EV.SCALE_RELEASE}"
-    assert list(ev.index) == ["scale", "3c", "4a", "4b", "5a"]
+    assert list(ev.index) == ["scale", "3c", "4a", "4c", "5a"]
     assert ev["4a"].startswith("1  (25% of assignments) -- ")
 
 
@@ -283,16 +284,18 @@ def test_the_read_me_opens_on_the_claims_and_names_every_level_and_column():
     assert {*EV.LEVEL_ORDER, *EV.BUCKETS} <= set(lv.topic)
     assert set(EV.COLUMNS) - {"claim"} <= set(lv.topic)
     text = " ".join(rm.explanation.astype(str))
-    for gone in (*OLD_COLUMNS, "2b", "3a", "4c", "4d", "axes"):
+    for gone in (*OLD_COLUMNS, "2b", "3a", "4d", "axes"):      # 4c is a code of the scale since the level gradient
         assert gone not in text, gone
     assert "'tier_reason' column" in text and "'residual_evidence'" in text
+    lvl = rm[rm.topic == "evidence_level"].explanation.iloc[0]          # 2c ranks highest and is assigned
+    assert "2c (best assigned) .. 5b" in lvl and "3c (best" not in lvl and "2c is assigned" in lvl
     assert R.legend_sheet().section.iloc[0] == "Tiers"                         # the default is unchanged
 
 
 def test_the_by_evidence_level_sheet_runs_over_the_levels_and_buckets_with_tag_kinds():
     lv = R.build_sheets(_ledger())["By evidence level"]
     summ = lv[lv.section == "summary"].set_index("level")
-    assert list(summ.index) == ["3c", "4a", "4b", "5a"]
+    assert list(summ.index) == ["3c", "4a", "4c", "5a"]
     assert summ.loc["4a", "tag_kinds"] == "lead: 1; side channels locked: 1"
     assert summ.loc["5a", "tag_kinds"] == "(none): 1"
     assert summ.loc["3c", "tag_kinds"] == "class list: 1"
@@ -336,7 +339,7 @@ def test_write_excel_round_trip_opens_on_by_claim_with_claim_and_level_chips(tmp
     j = head.index("evidence_level") + 1
     chips = {ws.cell(row=i, column=j).value: ws.cell(row=i, column=j).fill.start_color.rgb[-6:]
              for i in range(2, ws.max_row + 1)}
-    assert chips == {"4a": R._FILL["okay"][0], "5a": R._FILL["warn"][0], "4b": R._FILL["info"][0]}
+    assert chips == {"4a": R._FILL["okay"][0], "5a": R._FILL["warn"][0], "4c": R._FILL["info"][0]}
     # the long strings wrap at their widths; the level's evidence never gets a verdict chip
     k = head.index("evidence") + 1
     assert ws.column_dimensions[openpyxl.utils.get_column_letter(k)].width == R._WRAP_COLS["evidence"]
@@ -468,7 +471,7 @@ def test_the_stage_output_renders_and_the_workbook_writes(tmp_path):
     a = after["Assigned"].set_index("neutral_formula")
     for nf in a.index:
         lv = a.loc[nf, "evidence_level"]
-        assert lv in EV.LEVELS and a.loc[nf, "evidence"].startswith(lv + " · ")
+        assert lv in EV.LEVELS and a.loc[nf, "evidence"].startswith(EV.SCALE.LEVEL_TEXT[lv] + " · ")
         assert " · context source: " in a.loc[nf, "evidence"]
     summ = after["By evidence level"].query("section == 'summary'")
     assert set(summ.level) <= set(EV.LEVELS) | set(EV.BUCKETS) and summ.n.sum() == 2
@@ -483,8 +486,8 @@ def test_the_stage_output_renders_and_the_workbook_writes(tmp_path):
 MERGED = [  # neutral, adduct, tier, level, ion_only_of
     ("C10H16O4", "[M-H]-", "Assigned", "4a", None),
     ("C8H12O5", "[M-H]-", "Candidate", "3c", None),        # Candidate but identified
-    ("C5H8O3", "[M-H]-", "Assigned", "4b", None),
-    ("C9H14O4", "[M]-.", "Candidate", "4b", "p9"),         # an ion-only row
+    ("C5H8O3", "[M-H]-", "Assigned", "4c", None),
+    ("C9H14O4", "[M]-.", "Candidate", "4c", "p9"),         # an ion-only row
     ("C7H10O4", "[M-H]-", "Assigned", "5b", None),         # Assigned but tentative
     ("C10H19NO4", "[M+NO3]-", "Candidate", "5a", None),
     ("C6H6O3", "[M-H]-", "Candidate", None, None),         # a batch-level re-read: no level
@@ -517,7 +520,8 @@ def _run_dir(d: Path, *, claim_col: bool = True, levels: bool = True, merged: li
         elif levels:
             r.update(evidence_level=lv,
                      evidence=(NA_TEXT if lv == "NA" else f"{lv} · test" if lv else EV.NO_POOLED_PAIR_TEXT),
-                     would_lift="", competitors_left="", tags="", context="", context_source="")
+                     would_lift="", competitors_left="", tags="", context="", context_source="",
+                     ion_only_why="split open: test" if lv == "4c" else "")
             if claim_col:
                 r["claim"] = EV.claim_class(lv)
         rows.append(r)
@@ -559,7 +563,7 @@ def test_load_context_counts_the_claims_by_tier_and_by_signal(tmp_path):
     _run_dir(tmp_path)
     ctx = PR.load_context(str(tmp_path), tag="X", label="X")
     assert ctx["claims"] == _zeros(identified=1, neutral=1, ion=2, tentative=3)
-    assert ctx["evidence_levels"] == {"3c": 1, "4a": 1, "4b": 2, "5a": 1, "5b": 1}
+    assert ctx["evidence_levels"] == {"3c": 1, "4a": 1, "4c": 2, "5a": 1, "5b": 1}
     assert ctx["claim_by_tier"] == {
         "Assigned": _zeros(neutral=1, ion=1, tentative=1),
         "Candidate": _zeros(identified=1, tentative=2),
@@ -631,9 +635,9 @@ def test_the_claims_page_lists_both_disagreements_and_the_unmatched_bucket(tmp_p
     mono = [t for s, t in _lines(PR.claims, ctx, monkeypatch) if s == "m"]
     table = [t for t in mono if t.split()[:1] and t.split()[0] in EV.CLAIMS]
     assert [t.split()[0] for t in table[:4]] == list(EV.CLAIMS)
-    assert table[0].split()[-1] == "3c" and table[1].split()[-1] == "4a"
+    assert table[0].split()[-1] == "3c" and table[1].split()[-1] == "4b"     # neutral: 3b 4a 4b (the level gradient)
     joined = " ".join(text)
-    for gone in ("1-4a", "4b-4d", "2b", "4c", "4d"):
+    for gone in ("1-4a", "4b-4d", "4d"):     # 2b is a code of the one scale (never assigned) since 0.11.0; 4c since the level gradient
         assert gone not in joined, gone
 
 
@@ -703,7 +707,7 @@ def test_the_cover_leads_with_the_claims_line(tmp_path, monkeypatch):
     assert lines[k + 3] == ("dim", "   the other 27% is per-file signal with no merged row")
     assert lines[k + 4][1].startswith("Unique analytes assigned (M0):")     # the tier line stays
     lv = [t for _s, t in lines if t.startswith("Evidence levels")]
-    assert lv == ["Evidence levels (3c best .. 5b):  3c 1 · 4a 1 · 4b 2 · 5a 1 · 5b 1"]
+    assert lv == ["Evidence levels (2c best .. 5b):  3c 1 · 4a 1 · 4c 2 · 5a 1 · 5b 1"]
     assert any(R.SCALE_NAME in t for _s, t in lines)
     _run_dir(tmp_path / "plain", levels=False)
     plain = _lines(PR.cover, PR.load_context(str(tmp_path / "plain"), tag="X", label="X"), monkeypatch)
@@ -745,7 +749,7 @@ def test_the_levels_page_renders_every_level_and_bucket_and_is_skipped_without(t
     _run_dir(tmp_path / "all", merged=every)
     ctx = PR.load_context(str(tmp_path / "all"), tag="X", label="X")
     assert ctx["evidence_levels"] == {k: 1 for k in [*EV.LEVELS, *EV.BUCKETS]}
-    assert ctx["claims"] == _zeros(identified=1, neutral=1, ion=1, tentative=2, reagent=1, **{"not assessed": 1})
+    assert ctx["claims"] == _zeros(identified=2, neutral=3, ion=1, tentative=2, reagent=1, **{"not assessed": 1})
     pdf = _Pdf(); PR.evidence_levels(ctx, pdf); assert pdf.pages == 1
     ax = pdf.figs[0].axes[0]
     assert [t.get_text() for t in ax.get_xticklabels()] == [*EV.LEVELS, *EV.BUCKETS]
@@ -819,8 +823,11 @@ def test_an_older_scale_run_renders_and_says_so(tmp_path, monkeypatch):
 
 # --------------------------------------------------------------------------- publish
 def test_publish_provenance_carries_the_scale_columns_and_drops_empty_ones():
-    for c in EV.COLUMNS:
+    for c in EV.SCALE.SCALE_MARK_COLUMNS:
         assert c in P._ENGINE_PROVENANCE_COLUMNS, c
+    # the 5b reason fields are not published yet: the Mascope record's fields are a separate decision
+    for c in EV.SCALE.REASON_COLUMNS:
+        assert c not in P._ENGINE_PROVENANCE_COLUMNS, c
     for c in OLD_COLUMNS:
         assert c not in P._ENGINE_PROVENANCE_COLUMNS, c
     row = pd.Series({"tier": "Assigned", "evidence_level": "4b",
@@ -857,8 +864,9 @@ def test_publish_keeps_na_through_the_csv_and_derives_claims_on_the_scale(tmp_pa
     assert [p.get("evidence_level") for p in prov] == ["NA", "4a"]
     assert [p.get("claim") for p in prov] == ["not assessed", "neutral"]
     assert summary["levels_before_scale"] == 0
-    prov, _ = _published(_publish_ledger(["3c", "4a", "4b", "reagent"], None), tmp_path)
-    assert [p.get("claim") for p in prov] == ["identified", "neutral", "ion", "reagent"]
+    # the level gradient: 4b is the neutral by exclusion, 4c the ion (a 0.12.0 ledger carries ion_only_why)
+    prov, _ = _published(_publish_ledger(["3c", "4a", "4b", "4c", "reagent"], None, ion_only_why=""), tmp_path)
+    assert [p.get("claim") for p in prov] == ["identified", "neutral", "neutral", "ion", "reagent"]
 
 
 def test_publish_reads_an_older_scale_ledger_on_this_scale(tmp_path):

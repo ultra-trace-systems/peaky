@@ -75,7 +75,7 @@ def test_the_presence_test_counts_only_a_real_sighting_of_the_formula(run):
     assert C.ion_mz("C10H14O4", "[M+NO3]-") == pytest.approx(t["C10H15NO7"])
     # the run's flat tolerance (no sigma measured): the 3-ppm neighbour and the rare line still count
     m2, st = m2_rows(run, ions)
-    assert m2["window_ppm"] == 6.0 and m2["test"] == SC.ROSTER_TEST and m2["scale"] == "peaky 0.10.0"
+    assert m2["window_ppm"] == 6.0 and m2["test"] == SC.ROSTER_TEST and m2["scale"] == "peaky 0.13.0"
     assert st["C10H16O5"]["status"] == "assigned" and st["C9H14O5"]["status"] == "absent"
     assert st["C8H12O5"]["status"] == "isotope/reagent line" and st["C8H12O5"]["read"] == "C7(13C)H11O5- (iso_child)"
     assert st["C10H15NO7"]["status"] == "same ion" and st["C10H15NO7"]["read"].endswith("= C10H14O4 [M+NO3]-")
@@ -159,7 +159,7 @@ def test_the_roster_claims_sit_side_by_side_and_name_their_scale(run):
     t = {f: C.ion_mz(f, "[M-H]-") for f in ROSTER["formula"]}
     ions = pd.DataFrame([line("C10H16O3", "[M-H]-", t["C10H16O3"]), line("C10H16O5", "[M-H]-", t["C10H16O5"]),
                          line("C9H14O5", "[M-H]-", t["C9H14O5"], tier="Candidate")])
-    lv = pd.DataFrame(dict(neutral=["C10H16O3", "C10H16O5", "C9H14O5"], adduct=["[M-H]-"] * 3, level=["3c", "4a", "4b"]))
+    lv = pd.DataFrame(dict(neutral=["C10H16O3", "C10H16O5", "C9H14O5"], adduct=["[M-H]-"] * 3, level=["3c", "4a", "4c"]))
     tracks = pd.DataFrame(columns=["mz", "n", "n_peaks", "med_h", "sum_h", "presence"])
     m2 = SC.missed_m2(run, ions.sort_values("ion_mz").reset_index(drop=True), tracks, ROSTER, lv)
     rc = m2["roster_claim"]["t"]
@@ -170,8 +170,8 @@ def test_the_roster_claims_sit_side_by_side_and_name_their_scale(run):
     assert (row["roster_identified"], row["roster_neutral_or_better"]) == (1, 2)
     assert row["roster_test"] == SC.ROSTER_TEST and row["scale"] == SC.EV.SCALE_RELEASE and row["roster_window_ppm"] == 6.0
     md = SC.render_md(card)
-    assert "read as itself and identified (3c) 1, neutral or better (3c + 4a) 2" in md
-    assert "(presence test 2). Claims on the level scale peaky 0.10.0." in md
+    assert "read as itself and identified (2c, 3c) 1, neutral or better (2c, 3b, 3c, 4a, 4b) 2" in md
+    assert "(presence test 2). Claims on the level scale peaky 0.13.0." in md
 
 
 def test_a_delta_across_a_change_of_measure_is_marked_not_taken():
@@ -250,17 +250,17 @@ def test_the_card_board_and_page_say_not_comparable(run, tmp_path):
     md = (out / run.name / "SCORECARD.md").read_text()
     s6 = md[md.index("## 6. Delta"):]
     assert "| metric | previous | now | delta | note |" in s6
-    assert "not comparable: level scale pre-0.10.0 -> 0.10.0; roster presence test 1 -> 2 (previous 20)" in s6
+    assert "not comparable: level scale pre-0.10.0 -> 0.13.0; roster presence test 1 -> 2 (previous 20)" in s6
     claims_table = (out / "SCOREBOARD.md").read_text().split("## All metrics")[0]
     assert "roster identified / neutral or better / present / n" in claims_table
-    assert "| not comparable: level scale pre-0.10.0 -> 0.10.0; roster presence test 1 -> 2 |" in claims_table
+    assert "| not comparable: level scale pre-0.10.0 -> 0.13.0; roster presence test 1 -> 2 |" in claims_table
     # the All-metrics table: the Da arm's rate without a delta, the tier counts measured alike with theirs
     assert "not comparable: decoy calibration own -> control (previous 1.0)" in s6
     all_metrics = (out / "SCOREBOARD.md").read_text().split("## All metrics")[1]
     assert "| 3.0 |" in all_metrics and "(+2.0)" not in all_metrics
     page = html.unescape((out / "scoreboard.html").read_text())
     assert "vs previous row" in page
-    assert "not comparable: level scale pre-0.10.0 -> 0.10.0; roster presence test 1 -> 2" in page    # claims table
+    assert "not comparable: level scale pre-0.10.0 -> 0.13.0; roster presence test 1 -> 2" in page    # claims table
     assert "(previous 20)" in page                                                                     # run-panel delta
     # the run panel's tiles: no delta chip across the change of measure (roster present 7 -> 4, Da arm 1.0 -> 3.0)
     tiles = page[page.index("decoy Da shift Assigned %"):]

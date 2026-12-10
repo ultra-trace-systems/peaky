@@ -739,7 +739,9 @@ def test_every_level_path_takes_the_width_model(monkeypatch, tmp_path):
     # the private fact layer (the merge vote's class) takes it and, on this source, reads alike
     assert EV._series_levels(led, resolution=rp).equals(EV._series_levels(led))
     assert EV._series_pooled({"f": led}, resolution=RES_ORBI).equals(EV._series_pooled({"f": led}))
-    assert EV._source_neutrals({"f": led}, resolution=rp) == EV._source_neutrals({"f": led}) == {"C10H16O4"}
+    assert EV._source_neutrals({"f": led}, resolution=RES_ORBI) == EV._source_neutrals({"f": led}) == {"C10H16O4"}
+    # ... and a TOF source offers the cross set only what its own TOF vote counts: a ladder anchor alone, nothing
+    assert EV._source_neutrals({"f": led}, resolution=rp) == set()
     # the per-file stage hands the run's width model to the levels: a TOF-class file reads NA before
     # any fact work; an Orbitrap-class one reads its facts per file (the guard's flag set) with that model
     seen = {}

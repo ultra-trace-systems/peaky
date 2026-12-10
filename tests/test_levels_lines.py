@@ -43,6 +43,7 @@ def _ctx(tables, *, reagent="NO3", resolution=ORBI, gate=100.0):
                    per_file=[dict(sample_id=s, height_gate_cps=gate) for s in pf])
     ctx = CX.build_run_context(summary, pf, {s: dict(fams=(), fit=(0.0, 0.3)) for s in pf})
     ctx.sig_fit = None
+    ctx.c13_band = LN.c13_band([0.0] * 20)      # Q4: a run band around the predicted 13C ratio (q 0.90-1.11)
     return ctx
 
 
@@ -342,6 +343,55 @@ def test_b_a_reading_its_own_a_refutes_does_not_vouch_for_a_line():
     assert K["a"] and J["b"] == []
 
 
+CL3, CL3A = "C2HCl3O2", "[M-H]-"       # a Cl3 reading: its 37Cl line predicted ~0.96 x
+
+
+def _cl3_pair(pred_37cl):
+    """The committed Cl3 reading K (cands[0]) whose 37Cl line reads 0.9 x (in band for K), and a competitor J that
+    predicts every line of K's but the 37Cl one, which it predicts at ``pred_37cl`` x."""
+    m0, rows = _own_lines(CL3, CL3A, gate=1e3)
+    rows = [r[:2] + (0.9e6,) + r[3:] if r[7] == "37Cl" else r for r in rows]
+    ctx = _ctx(_t(rows + _edges()), gate=1e3)
+    fw = ctx.fwhm(m0)
+    cnt = SP.ion_counts_of(CL3, CL3A)
+    K = dict(name=f"{CL3} {CL3A}", neutral=CL3, adduct=CL3A, counts=cnt, kind="committed", lines=ctx.lines(cnt, fw, 0.0))
+    J = dict(name="X [M-H]-", neutral="X", adduct=CL3A, counts=cnt, kind="mass",
+             lines=[dict(L, ratio=pred_37cl) if L["label"] == "37Cl" else dict(L) for L in ctx.lines(cnt, fw, 0.0)])
+    assert 0.5 * _line(K["lines"], "37Cl")["ratio"] <= 0.9 <= 2.0 * _line(K["lines"], "37Cl")["ratio"]
+    pair = dict(key=(CL3, CL3A), pairkey=f"{CL3}|{CL3A}", obs=_obs(m0), own_pk=set())
+    return ctx, pair, K, J
+
+
+def test_b_committed_in_band_line_excludes_a_competitor_it_overshoots_by_2x():
+    """A line in band for the committed reading that a competitor predicts at 0.25 x (0.9 x seen: 3.6 x, under the
+    4 x B_FACTOR) excludes the competitor on the committed reading's 2 x (B_FACTOR_COMMITTED)."""
+    assert LN.B_FACTOR_COMMITTED == LN.BAND[1] == 2.0
+    ctx, pair, K, J = _cl3_pair(0.25)
+    LN.q1_isotopes(ctx, pair, [K, J], 3)
+    assert K["a"] == [] and K["c"] == "" and K["b"] == []
+    b = [t for t in J["b"] if t.startswith("37Cl line")]
+    assert len(b) == 1 and b[0] == ("37Cl line at 0.9x seen in 3/3 files (in band for C2HCl3O2 [M-H]-, > 2x what "
+                                    "X [M-H]- predicts in 3), predicts 0.25x")
+
+
+def test_b_committed_in_band_line_keeps_a_competitor_within_2x():
+    ctx, pair, K, J = _cl3_pair(0.6)                    # 0.9 x seen = 1.5 x J's prediction: kept
+    LN.q1_isotopes(ctx, pair, [K, J], 3)
+    assert not [t for t in J["b"] if t.startswith("37Cl line")]
+
+
+def test_b_the_2x_rule_is_the_committed_readings_only():
+    """A competitor's in-band line refutes the committed reading only on the 4 x rule: K at 0.9 x where the committed
+    reading predicts 0.25 x (3.6 x) leaves it; the lower side (seen < 0.5 x a prediction) never counts."""
+    ctx, pair, K, J = _cl3_pair(0.25)
+    K["kind"], J["kind"] = "mass", "committed"
+    LN.q1_isotopes(ctx, pair, [J, K], 3)                # the 0.25 x reading committed, the Cl3 reading a competitor
+    assert not [t for t in J["b"] if t.startswith("37Cl line")]
+    ctx, pair, K, J = _cl3_pair(4.0)                    # 0.9 x seen < 0.5 x J's 4 x: the lower side, not counted
+    LN.q1_isotopes(ctx, pair, [K, J], 3)
+    assert not [t for t in J["b"] if t.startswith("37Cl line")]
+
+
 def test_b_line_closer_to_another_readings_m0_is_a_neighbour():
     m0, rows = _own_lines(CL, CLA, gate=1e3)
     ctx = _ctx(_t(rows + _edges()), gate=1e3)
@@ -561,3 +611,55 @@ def test_a_missing_line_in_a_bright_peaks_ringing_zone_is_untestable():
     r_ring = _rec(LN.eval_candidate(_ctx(_t(rows + big + _edges())), cand, _obs(m0), ""), "13C")
     assert r_alone["n_abs"] == 3
     assert (r_ring["n_abs"], r_ring["n_test"]) == (0, 0)
+
+
+def test_a_line_merged_from_many_small_components_spans_its_largest_one():
+    """A merged line none of whose components reaches SPAN_SHARE of it (here the M+6 line of a silicon- and
+    sulfur-rich candidate: 33 components, the largest ~9.7 %) spans its largest component instead of failing on an
+    empty selection; every other line keeps the SPAN_SHARE threshold."""
+    from peaky.batch import iso_checks as IC
+    cc = {"C": 26, "H": 58, "O": 19, "S": 1, "Si": 4, "N": 1}
+    fw = 0.0138305086073004
+    fs, cen, rel = IC._lines(IC.fine_structure(cc), fw)
+    line = fs["line"].to_numpy()
+    frel = fs["rel"].to_numpy(float)
+    shift = fs["shift"].to_numpy(float)
+    an = int(np.argmin(np.abs(cen)))
+    thin = [li for li in range(len(cen)) if li != an and rel[li] / rel[an] >= LN.MIN_LINE_RATIO
+            and frel[line == li].max() < LN.SPAN_SHARE * rel[li]]
+    assert thin, "the fixture formula must carry a line with no component at SPAN_SHARE"
+    LN._LINES.clear()
+    out = LN.cand_lines(cc, fw, 0.0, 0.98)
+    by_d = {round(L["d"], 9): L for L in out}
+    for li in range(len(cen)):
+        if li == an or rel[li] / rel[an] < LN.MIN_LINE_RATIO:
+            continue
+        L = by_d[round(float(cen[li] - cen[an]), 9)]
+        g, sh = frel[line == li], shift[line == li]
+        if li in thin:
+            top = float(sh[int(np.argmax(g))] - cen[an])
+            assert L["span"] == (top, top)
+        else:
+            sig = sh[g >= LN.SPAN_SHARE * rel[li]]
+            assert L["span"] == (float(sig.min() - cen[an]), float(sig.max() - cen[an]))
+
+
+def test_a_thin_line_spans_only_its_largest_component_even_with_a_close_runner_up(monkeypatch):
+    """The largest component alone, not every component near it: a synthetic M+2 line of 12 components, the top
+    two 9.5 % and 9.0 % of the line (within 10 % of each other), spans exactly the top one."""
+    import pandas as pd
+    shares = [0.095, 0.090] + [0.0815] * 10           # sums to 1.0; none reaches SPAN_SHARE
+    shifts = [2.0040, 2.0010] + [2.0012 + 0.0002 * k for k in range(10)]
+    order = np.argsort(shifts, kind="mergesort")
+    w = 0.02                                          # every gap < fwhm: one merged line
+    fs = pd.DataFrame({"shift": [0.0] + [shifts[i] for i in order],
+                       "rel": [1.0] + [0.01 * shares[i] for i in order],
+                       "tags": [{}] + [{"34S": 1} if i == 0 else {"18O": 1} for i in order]})
+    monkeypatch.setattr(LN, "_fine_structure", lambda cc: fs)
+    LN._LINES.clear()
+    try:
+        out = LN.cand_lines({"C": 5, "O": 3, "S": 1}, w, 0.0, 0.98)
+    finally:
+        LN._LINES.clear()
+    (L,) = [x for x in out if x["mode"] == "full"]
+    assert L["span"] == (2.0040, 2.0040)

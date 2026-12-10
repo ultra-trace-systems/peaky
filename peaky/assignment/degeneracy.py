@@ -42,7 +42,7 @@ The enumeration is analytic and per peak (no grid): for every heteroatom
 combination the neutral mass is linear in the carbon count and the DBE, so the
 formulas inside a sub-mDa window are solved for directly.
 
-Policy (user decision 2026-06-13, revised same day): this module is MEASUREMENT
+Policy (set 2026-06-13, revised the same day): this module is MEASUREMENT
 ONLY -- it never sets a tier itself; it stamps ``degeneracy_density`` +
 ``degeneracy_note`` (the competing tie set) so a reader can see exactly how
 identifiable each mass really is. The VERDICT lives in tiers.py, which reads
@@ -76,7 +76,7 @@ from peaky.assignment import ledger as L
 from peaky.assignment import masscal as MC
 from peaky.assignment import tiers as T
 
-__version__ = "0.2.1"   # an isotope-gated family opens no element space
+__version__ = "0.2.3"   # opened_families names a declared family with run channels (contexts.family_run_channels) only through a committed row of it; 0.2.2 EnumerationSpace(hc0_sets=) fixed at construction, read by admits and _space_reason (the VK exemption); 0.2.1 an isotope-gated family opens no element space
 
 K_SIGMA = 3.0        # calibrated half-window, in sigma
 MAX_ALTS = 6         # competitors listed in the note
@@ -124,8 +124,11 @@ def opened_families(profile, reagent=None, evidence=None, ledger=None) -> tuple[
     """The contaminant families a file could commit from: the context's declared
     pass-3 families, the reagent's organohalogen family, the families pass 3 opened
     on GKA evidence (``evidence``: series_detect's table, carried by the run), and
-    any family a committed row names (``contaminant:<family>``)."""
-    fams = list(getattr(profile, "pass3_families", ()) or ())
+    any family a committed row names (``contaminant:<family>``). A declared
+    family that names run channels (``contexts.family_run_channels``: pass 3 runs
+    it only on some runs of its context) counts only through a committed row of
+    it: a run where it cannot run, or committed nothing, names it nowhere."""
+    fams = [f for f in (getattr(profile, "pass3_families", ()) or ()) if not X.family_run_channels(f)]
     if reagent in REAGENT_FAMILY:
         fams.append(REAGENT_FAMILY[reagent])
     if evidence is not None and len(evidence):
@@ -164,6 +167,45 @@ def space_profiles(context, families=()) -> list:
             if all(prof != p for p in out):
                 out.append(prof)
     return out
+
+
+def run_budget_check(profile, families=(), curated=frozenset()):
+    """The run's ELEMENT BUDGET as a predicate: ``check(formula) -> (keep,
+    reason)``, keep when a curated list names the formula (``curated``) or it
+    passes ``contexts.element_budget`` under any of the run's element spaces
+    (`space_profiles`: the context plus one per family in ``families`` that
+    lifts a zero cap). The reason is the context profile's own refusal.
+
+    What a proposer outside the per-peak grid asks before it stores a formula
+    or walks a series from one: on a context whose budget is hard
+    (``ContextProfile.hard_element_budget``) passes 4, 6 and 7 and the
+    element-evidence stage, and on a TOF-class run the series anchors of
+    passes 4 and 6 (a TOF can confirm no S / Si line and its Cl / Br lines only
+    on their own M+2, so an off-budget anchor is a mass fit to extrapolate
+    from). Memoised per formula (one run's predicate; build a new one per
+    file, since ``curated`` and the families may differ)."""
+    spaces = space_profiles(profile, tuple(families or ()))
+    curated = frozenset(curated or ())
+    memo: dict = {}
+
+    def check(formula) -> tuple[bool, str | None]:
+        if not isinstance(formula, str) or not formula:
+            return False, "no formula"
+        got = memo.get(formula)
+        if got is None:
+            if formula in curated:
+                got = (True, None)
+            else:
+                got = X.element_budget(formula, spaces[0])
+                for prof in spaces[1:]:
+                    if got[0]:
+                        break
+                    if X.element_budget(formula, prof)[0]:
+                        got = (True, None)
+            memo[formula] = got
+        return got
+
+    return check
 
 
 def _uncapped(profile, el: str) -> bool:
@@ -254,9 +296,10 @@ def _formula(cb: dict, i: int, c: int, h: int) -> str:
     return C.format_formula(cnt)
 
 
-def _space_reason(neutral: str, profiles: list, curated) -> str | None:
+def _space_reason(neutral: str, profiles: list, curated, *, hc0_sets=frozenset()) -> str | None:
     """None when the enumeration of these spaces proposes ``neutral`` (at some
-    mass); else why not, in words."""
+    mass); else why not, in words. ``hc0_sets``: the halogen sets the context
+    filter exempts from its (H+X)/C upper bound (contexts.filter_by_profile)."""
     if neutral in curated:
         return None
     cnt = C.parse_formula(str(neutral))
@@ -288,7 +331,7 @@ def _space_reason(neutral: str, profiles: list, curated) -> str | None:
                     why = f"{el}{cnt[el]} over the {prof.label} element budget ({el}<={caps[el]})"
                     break
         if why is None:
-            keep, w = X.filter_by_profile(str(neutral), prof)
+            keep, w = X.filter_by_profile(str(neutral), prof, hc0_sets=hc0_sets)
             if keep:
                 return None
             why = f"context filter: {w}"
@@ -315,7 +358,8 @@ def _ledger_adducts(m0: pd.DataFrame) -> list[str]:
     ad = m0["adduct"].dropna().astype(str)
     meth = m0["method"].fillna("").astype(str) if "method" in m0.columns else pd.Series("", index=m0.index)
     ad = ad[~meth.loc[ad.index].str.startswith("ion_only:")]
-    return list(dict.fromkeys(a for a in ad if a in C.ADDUCT_SHIFTS))
+    # an acid-cluster channel (Y [M+HNO3+NO3]-) is a decomposition alias of its base channel, not a channel
+    return list(dict.fromkeys(a for a in ad if a in C.ADDUCT_SHIFTS and a not in C.ACID_CLUSTER_CHANNELS))
 
 
 # ---------------------------------------------------------------------------
@@ -333,12 +377,21 @@ class EnumerationSpace:
     profile per opened family, ``space_profiles``) with each profile's
     heteroatom combinations, and the curated formulas by mass. ``accept_kinds``
     admits context-filter failures of those kinds (``filter_kind``; empty = the
-    filter decides). Memoises its filter verdicts and canonical ion keys."""
+    filter decides). Memoises its filter verdicts and canonical ion keys.
 
-    def __init__(self, profiles: list, curated=frozenset(), *, accept_kinds=frozenset()):
+    ``hc0_sets`` (a set of (n_Br, n_Cl)): the halogen sets the context filter
+    exempts from its (H+X)/C upper bound (contexts.filter_by_profile). It is
+    fixed at construction, before the spaces are built, and the memos are keyed
+    under it: a space with other sets is a FRESH space, never this one with its
+    attribute changed (a shared space's memo would then answer for the wrong
+    sets)."""
+
+    def __init__(self, profiles: list, curated=frozenset(), *, accept_kinds=frozenset(),
+                 hc0_sets=frozenset()):
         self.profiles = list(profiles)
         self.curated = frozenset(str(f) for f in (curated or ()))
         self.accept_kinds = frozenset(accept_kinds)
+        self.hc0_sets = frozenset((int(b), int(c)) for b, c in (hc0_sets or ()))
         self._build_spaces()
         self.cur_m, self.cur_f = _curated_masses(self.curated)
         self._ok: dict = {}
@@ -357,7 +410,8 @@ class EnumerationSpace:
         accepted kind)."""
         ok = self._ok.get((si, neutral))
         if ok is None:
-            keep, why = X.filter_by_profile(neutral, self.spaces[si][0])
+            keep, why = X.filter_by_profile(neutral, self.spaces[si][0],
+                                            hc0_sets=getattr(self, "hc0_sets", frozenset()))
             ok = bool(keep) or bool(self.accept_kinds and why and filter_kind(why) in self.accept_kinds)
             self._ok[(si, neutral)] = ok
         return ok

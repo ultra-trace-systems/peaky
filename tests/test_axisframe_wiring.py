@@ -112,6 +112,10 @@ def _same_outputs(a: Path, b: Path, *, ignore_frame: bool):
     sb = json.loads((b / "batch_summary.json").read_text())
     for s in (sa, sb):
         s.pop("elapsed_s", None)
+        # the coverage rule's cost estimate is wall-clock derived, like elapsed_s
+        ((s.get("selection") or {}).get("rule") or {}).get("estimate", {}).pop("wall", None)
+        # ... and so is the targeted picks' per-file wall time (assignment/targeted.py)
+        ((s.get("selection") or {}).get("targeted") or {}).pop("wall", None)
         if ignore_frame:
             (s.get("mass_axis") or {}).pop("frame", None)
     assert json.dumps(sa) == json.dumps(sb), [k for k in sa if json.dumps(sa[k]) != json.dumps(sb.get(k))]
@@ -555,7 +559,8 @@ def test_measure_axis_records_the_build_record_and_honours_a_hold(refs, batch):
     assert not AB._documents_served(unserved) and AB._documents_served(served) and not AB._documents_served(None)
     docs, frame, axis, ts, truth = batch
     on_tof = AB.measure_axis(ts_ref, "NO3", "tof", log=_quiet, frame=frame)[1]
-    assert "lock-model path" in on_tof["frame"]["held"] and not on_tof["applied"]
+    assert "lock-model path" in on_tof["frame"]["held"]
+    assert not on_tof["applied"] or on_tof["wave"]["kind"] == "tof_axis"                 # a TOF: its own axis only
     out, info, _ = AB.measure_axis(ts, "NO3", "orbitrap", hold="because", log=_quiet, frame=frame)
     assert out is ts and not info["applied"] and info["held"] == "because"
     assert info["frame"]["held"] == "because" and "fits" not in info["frame"]
@@ -1182,7 +1187,9 @@ def test_the_pipelines_hand_the_flags_to_the_run_as_explicit_kwargs(refs, tmp_pa
     # the kwargs are the run's own, never assign_kw's: run() names them
     params = inspect.signature(AB.run).parameters
     assert params["axis_fingerprints"].default == "auto" and params["axis_fingerprint_dir"].default is None
-    assert "P.registry_extras(), axis_args)" in inspect.getsource(AB.run)
+    src = inspect.getsource(AB.run)
+    assert "P.registry_extras(), axis_args, batch_snr_args, _HC.state())" in src
+    assert "_HC.state()" in src.split("initargs=", 1)[1].split(")) as ex", 1)[0]    # the HC0 worker state ships too
     ts = _orbi_batch(np.random.default_rng(43), refs).assign(sample_batch_name="only batch")
     seen = {}
 

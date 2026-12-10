@@ -22,13 +22,27 @@ import numpy as np
 import pandas as pd
 
 from peaky.io import io_mascope as IO
+from peaky.io import replay as RP
 from peaky import paths as PT
 from peaky.chem import profiles as P
 from peaky.batch import sampling as SS
 from peaky.batch import episode_evidence as EE
+from peaky.batch import slices as SL
 from peaky.batch import timeseries as TS
+from peaky.batch import topup as TU
+from peaky.batch import halclusters as HC
+from peaky.batch import iso_checks as IC
 
-__version__ = "0.3.2"  # the manifest switches record the episode evidence's mode (--episode-evidence);
+__version__ = "0.7.4"  # 0.7.4: the pool area store is taken whenever the series has areas and P is on (no roster column: a pooled series carries none) with its fingerprint deferred to the run (GateArea.defer_fingerprint; the run seals it for an Orbitrap-class batch, releases it otherwise); 0.7.3: run_batch and run_pooled_batches refuse a bad halogen-cluster switch value at their start (halclusters.check_switches); 0.7.2: the pooled run keeps a float32 area store for the isotopologue gate (P; gate_area=) and both entry points stamp the HC0 sidecar's run key after record_run (S6); 0.7.1: the pooled episode stage is off by default (episodes = sampling.EPISODE_POOL_DEFAULT; run_batch keeps EPISODE_DEFAULT); 0.7.0: the evidence top-up stage (evidence_topup: pool on, batch off; topup picks in the selection table); 0.6.0: the pooled run's episode stage (episodes / k_episode_max / k_episode_group_max / episode_scope; assign_batch episode_groups=); 0.5.5: the pooled series holds its group / name columns as categories; 0.5.4: the pooled run cuts its series to the columns read after the selection (pool_series_columns), freeing the loader's other columns before the assignment
+#                        0.5.3 merged: tier_calibration_force 0.5.2 + heap trim 0.5.2 (the heap trimmed after the series read and between the report phases)
+#                        0.5.1 merged: 0.4.1 + replay 0.5.0
+                       # replay 0.5.0: run_batch keeps its arguments and binds the record dir when recording (peaky/io/replay.py)
+                       # 0.4.1: `targeted` (the extra picks run targeted, assignment/targeted.py) to run_batch / pool
+                       # TOF 0.3.3 (merged): + the hard element budget switch
+                       # 0.4.0: bright_sn replaces residual_min_x_edge / episode_min_x_edge (the coverage rule's S/N);
+                       #   residual_k_max None; the slice knobs reach assign_batch.run (wired into the selection)
+                       # 0.3.3: the pooled run's trimmed time series keeps the server's signal_to_noise (TS_COLS);
+                       # 0.3.2: the manifest switches record the episode evidence's mode (--episode-evidence);
                        # 0.3.1: the manifest counts record context_flags and the isotopologue gate;
                        # 0.3.0: presence set-cover sample selection (one selector, batch + pool)
 
@@ -41,6 +55,13 @@ __version__ = "0.3.2"  # the manifest switches record the episode evidence's mod
 CONTENT_EPOCH = 315532800
 
 STAGES = ("matrix", "assign", "cluster", "validate")
+
+# The columns a pooled run keeps of its time series before handing it to the
+# assignment (the worker-side parquet stays small; each file's own peaks are
+# fetched per file). `signal_to_noise` is the server's S/N, the brightness the
+# selection reads (sampling.brightness): dropping it would silently turn the
+# brightness of a pooled run into the legacy edge multiple.
+TS_COLS = ("sample_item_id", "mz", "height", "datetime_utc", "signal_to_noise")
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +381,7 @@ def generate_report(ctx: RunContext, ts, *, subject: str | None = None,
     from peaky.reporting import analyte_viz as V
     from peaky.batch import clustering as CLU
     from peaky.reporting import pdf_report as R
+    from peaky.batch.assign_batch import _release_heap     # freed memory back between the phases
 
     # `report_ts_path`: the parquet the PDF's coverage / batch-max tables read
     # instead of ctx.ts_path (`_report_ts_path`: the corrected series of a run that
@@ -386,11 +408,13 @@ def generate_report(ctx: RunContext, ts, *, subject: str | None = None,
         log("[phase] cluster")
         out["cluster"] = CLU.cluster_batch(ctx.out_dir, ts, ctx.profile,
                                            tag=ctx.tag, label=ctx.label, log=log)
+        _release_heap()
     if do_vk:
         log("[phase] vankrevelen")
         out["vk"] = V.van_krevelen_batch(ctx.out_dir, ts, ctx.profile, tag=ctx.tag,
                                          label=ctx.label, batch_name=ctx.batch_name,
                                          subject=subject, log=log)
+        _release_heap()
     if do_report:
         log("[phase] report")
         out["report_pdf"] = R.build(ctx.out_dir, tag=ctx.tag, label=ctx.label,
@@ -410,25 +434,36 @@ def generate_report(ctx: RunContext, ts, *, subject: str | None = None,
 
 def _switch_record(summ: dict) -> dict:
     """The provenance counts of the run's switches that live outside PassConfig:
-    the context profile's run-level switches (`context_flags`), whether the
+    the context profile's run-level switches (`context_flags`), whether its
+    element budget is hard (`hard_element_budget`, present only when it is), whether the
     merged-ledger isotopologue gate ran or why not (`isotopologue_gate`), and the
     episode evidence's mode (`episode_evidence`: --episode-evidence; it changes the
     merged ledger, so two runs differing only in it must say so)."""
     gate = ((summ or {}).get("merge_gates") or {}).get("isotopologue") or {}
-    return {"context_flags": (summ or {}).get("context_flags"),
-            "isotopologue_gate": {"ran": bool(gate.get("ran", False)), "skipped": gate.get("skipped")},
-            "episode_evidence": (summ or {}).get("episode_evidence_mode")}
+    out = {"context_flags": (summ or {}).get("context_flags"),
+           "isotopologue_gate": {"ran": bool(gate.get("ran", False)), "skipped": gate.get("skipped")},
+           "episode_evidence": (summ or {}).get("episode_evidence_mode")}
+    if (summ or {}).get("hard_element_budget"):
+        # the context's hard element budget (only when set: a run on an ordinary
+        # budget records what it always did)
+        out["hard_element_budget"] = True
+    strict = ((summ or {}).get("evidence_levels") or {}).get("cross_set_strict")
+    if isinstance(strict, dict) and strict.get("on"):
+        # --cross-set-strict and its scope (only when on: a run without it records what it always did)
+        out["cross_set_strict"] = {"on": True, "scope": strict.get("scope") or "row"}
+    return out
 
 
+@RP.capture_args
 def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
               base_out: str, ts=None, when=None, subject: str | None = None,
               amine_r_min: float = 0.6, do_report=True, config: str | None = None,
               k_min: int = SS.K_MIN, k_max: int = SS.K_MAX,
               min_gain: float = SS.MIN_GAIN, residual: bool = SS.RESIDUAL_DEFAULT,
-              residual_min_x_edge: float = SS.RESIDUAL_MIN_X_EDGE,
+              bright_sn: float = SS.BRIGHT_SN, targeted: bool = SS.TARGETED_DEFAULT,
               residual_min_cps: float | None = None,
-              residual_k_max: int = SS.RESIDUAL_K_MAX,
-              episodes: bool = SS.EPISODE_DEFAULT, episode_min_x_edge: float = SS.EPISODE_MIN_X_EDGE,
+              residual_k_max: int | None = SS.RESIDUAL_K_MAX,
+              episodes: bool = SS.EPISODE_DEFAULT,
               k_episode_max: int | None = SS.K_EPISODE_MAX, episode_evidence: str = EE.MODE,
               occurrence_min: float | None = None,
               height_cutoff_x_edge: float | None = None,
@@ -438,6 +473,10 @@ def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
               mass_axis: str = "auto", lists=None,
               axis_fingerprints: str = "auto", axis_fingerprint_dir: str | None = None,
               tier_calibration: str | None = None, tier_calibration_lent: bool = False,
+              tier_calibration_force: bool = False,
+              slice_above: float = SL.SLICE_ABOVE_MIN, slice_min: float = SL.SLICE_MIN,
+              refresh_slice_cache: bool = False,
+              evidence_topup: bool = TU.BATCH_DEFAULT, evidence_topup_tof: bool = False,
               n_jobs: int | None = None, log=print, **assign_kw) -> dict:
     """Full batch pipeline in ONE call: sample-subset ASSIGN (live match_compounds)
     -> merge -> cluster figures -> Van Krevelen -> PDF report, into one versioned run
@@ -451,16 +490,19 @@ def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
     The assigned subset is the greedy presence set-cover over the batch's m/z bins
     (sampling.select_cover_samples): `k_min`/`k_max`/`min_gain` tune the stop rule;
     the achieved coverage + stop reason land in batch_summary.json['selection'].
+    THE COVERAGE RULE (sampling module note): every unit at S/N >= `bright_sn` (5) in
+    any spectrum is held in an assigned spectrum where it is bright, or named with
+    its reason (batch_summary.json['selection']['rule'], tables/rule_not_held.csv).
     With `residual` (the default) a second, targeted selection follows the cover's
-    merge: the bins in no assigned file, unexplained by the stamp and bright
-    somewhere (`residual_min_x_edge` x that sample's noise edge, or
-    `residual_min_cps`) are assigned where they peak, at most `residual_k_max`
-    extra files (sampling.residual_universe / select_residual_cover); the block
-    lands in batch_summary.json['selection']['residual'].
+    merge: the bright units held by no assigned file, unexplained by the stamp and
+    not confirmed sidelobes (and >= `residual_min_cps` at their maximum, when given)
+    are each assigned where they are bright (sampling.residual_universe /
+    select_residual_cover; `residual_k_max` = an optional safety cap, none by
+    default); the block lands in batch_summary.json['selection']['residual'].
     With `episodes` (the default) the episode stage runs right after the cover
     (sampling.episode_universe / select_episode_samples): every short bright
-    episode gets its peak file and up to two neighbours, and every episodic bin
-    peaking at >= `episode_min_x_edge` (5) x its sample's noise edge its own peak
+    episode gets its peak file and up to two neighbours, and every episodic unit
+    peaking at S/N >= `bright_sn` its own peak
     spectrum (no budget; `k_episode_max` = an optional safety cap); the
     record lands in
     batch_summary.json['selection']['episodes'] and tables/episodes.csv.
@@ -494,14 +536,26 @@ def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
     neither its own core nor the batch's pooled core calibrates, as 'campaign' or
     'lent' (`tier_calibration_lent`: across reagents too), its sha256 in the
     manifest (`input.tier_calibration`; assignment/calfile.py).
+    `tier_calibration_force` (`--tier-calibration-force`): a same-reagent lent
+    window is lent even when the transfer check refuses, the refusal recorded as
+    overridden (calfile.choose; never across reagents).
+    `slice_above` / `slice_min` (minutes; `--slice-above` / `--slice-min`, 0 =
+    off) are the long-file time-slice knobs (batch/slices.py), and
+    `refresh_slice_cache` (`--refresh-slice-cache`) asks the slice fetcher to
+    discard its per-sample caches: a file longer than `slice_above` joins the
+    coverage rule as `slice_min` slices beside its average (assign_batch.run);
+    recorded in the run manifest (`extra.slicing`) and in
+    batch_summary.json['selection']['slices'].
     Returns {ctx, assign, cluster, vk, report_pdf}."""
     from peaky.batch import assign_batch as AB
 
+    HC.check_switches()                       # a bad halogen-cluster switch value stops here, before any work
+    slicing = SL.config_record(slice_above, slice_min, refresh_cache=refresh_slice_cache)     # a bad value stops here, before any work
     cfg = gate_config(assign_kw.pop("cfg", None), occurrence_min=occurrence_min,
                       height_cutoff_x_edge=height_cutoff_x_edge,
                       height_cutoff_cps=height_cutoff_cps)
     tof_flag_config(cfg, tof_flag_mz)
-    tier_calibration_config(cfg, tier_calibration, tier_calibration_lent, log=log)
+    tier_calibration_config(cfg, tier_calibration, tier_calibration_lent, force=tier_calibration_force, log=log)
     assign_kw["cfg"] = cfg
 
     t_start = time.time()          # whole-pipeline wall clock -> returned elapsed_s
@@ -526,6 +580,7 @@ def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
     # a series fed back from a run that corrected its axis goes back to the
     # server's axis first (assign_batch.restore_axis), before anything trims it
     ts = AB.restore_axis(ts, log=log)
+    AB._release_heap()      # the reader's and the collapse's freed buffers back to the system (no frame changes)
     prof = P.resolve(reagent, ts, config=config)
     # One height-gate multiple for the whole run, stamped on the SAME cfg the
     # gate knobs above went onto -- the one the assignment and the provenance
@@ -544,21 +599,25 @@ def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
     if ts_src:
         ctx.ts_path = ts_src     # reference the caller's parquet; don't re-copy it into the run dir
     log(f"[batch] {ctx.run_id} -> {ctx.out_dir}")
+    RP.bind_run_dir(ctx.out_dir, log=log)     # recording (off by default) lands in <run dir>/replay/
 
     log("[phase] assign")
     try:
         res = AB.run(batch=rb.id, dataset=dataset, reagent=prof.name,
                      out_dir=ctx.out_dir, ts_peaks=ts, amine_r_min=amine_r_min,
                      k_min=k_min, k_max=k_max, min_gain=min_gain,
-                     residual=residual, residual_min_x_edge=residual_min_x_edge,
+                     residual=residual, bright_sn=bright_sn, targeted=targeted,
                      residual_min_cps=residual_min_cps, residual_k_max=residual_k_max,
-                     episodes=episodes, episode_min_x_edge=episode_min_x_edge,
+                     episodes=episodes,
                      k_episode_max=k_episode_max, episode_evidence=episode_evidence,
+                     slice_above=slice_above, slice_min=slice_min, refresh_slice_cache=refresh_slice_cache,
+                     evidence_topup=evidence_topup, evidence_topup_tof=evidence_topup_tof,
                      mass_axis=mass_axis, lists=lists, axis_fingerprints=axis_fingerprints,
                      axis_fingerprint_dir=axis_fingerprint_dir, n_jobs=n_jobs, log=log, **assign_kw)
     finally:
         # never outlive the run, a failed one included; this run's samples only
         IO.clear_axis_correction(ts["sample_item_id"].astype(str).unique())
+        IO.clear_batch_snr_verdict(ts["sample_item_id"].astype(str).unique())
     gen = generate_report(ctx, _report_ts(ctx, ts, res), subject=subject,
                           do_report=do_report, log=log,
                           report_ts_path=_report_ts_path(ctx, res, log=log) if do_report else None)
@@ -610,8 +669,11 @@ def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
                 "tof_flag": summ.get("tof_flag")},
         # Keyed by sample: a batch run describes many, and what publishes into
         # Mascope is one sample's run, which has to say what scored it.
-        extra={"pattern_scoring": summ.get("pattern_scoring") or {}},
+        # the long-file slicing knobs as given (assign_batch.run reads them: the coverage rule's slices)
+        extra={"pattern_scoring": summ.get("pattern_scoring") or {}, "slicing": slicing},
         created_utc=ctx.when.isoformat(), log=log)
+    # S6: the HC0 sidecar takes the run's key now that the manifest exists (no sidecar: a no-op)
+    HC.stamp_run_key(ctx.out_dir, log=log)
     elapsed = round(time.time() - t_start, 1)
     log(f"[batch] pipeline finished in {elapsed:.1f}s "
         f"(assign {summ.get('elapsed_s', '?')}s)")
@@ -646,22 +708,31 @@ def gate_config(cfg=None, *, occurrence_min=None, height_cutoff_x_edge=None,
     return cfg
 
 
-def tier_calibration_config(cfg, path=None, lent: bool = False, *, log=print):
+def tier_calibration_config(cfg, path=None, lent: bool = False, *, force: bool = False, log=print):
     """Put the calibration json at `path` (`--tier-calibration`, assignment/calfile.py;
     loaded and checked, its sha256 recorded) on the run's PassConfig, and the
-    explicit cross-reagent lending switch (`--tier-calibration-lent`). None leaves
-    the config as it is; `lent` without a path is refused. Returns cfg."""
+    explicit cross-reagent lending switch (`--tier-calibration-lent`). `force`
+    (`--tier-calibration-force`, the forced same-reagent lend, calfile.choose) is
+    carried as the loaded record's private `_force` key -- like its `_sha256` and
+    `_path`, never written to a json, and absent without the flag, so a run without
+    it hands every stage the config it had. None leaves the config as it is; `lent`
+    or `force` without a path is refused. Returns cfg."""
     if path is None:
         if lent:
             raise ValueError("--tier-calibration-lent needs --tier-calibration PATH")
+        if force:
+            raise ValueError("--tier-calibration-force needs --tier-calibration PATH")
         return cfg
     from peaky.assignment import calfile as CF
     rec = CF.load(path)
+    if force:
+        rec["_force"] = True
     cfg.tier_calibration = rec
     cfg.tier_calibration_lent = bool(lent)
     log(f"[batch] tier calibration file {rec['_path']} (sha256 {rec['_sha256'][:12]}; {rec.get('source')}, "
         f"reagent {rec.get('reagent')}, scan range {rec.get('scan_range')}, usable {rec.get('usable')})"
-        + ("; cross-reagent lending allowed" if lent else ""))
+        + ("; cross-reagent lending allowed" if lent else "")
+        + (f"; forced same-reagent lend ({CF.FORCE_FLAG})" if force else ""))
     return cfg
 
 
@@ -685,12 +756,29 @@ def pool_name(batches_regex: str) -> str:
 
 def _with_residual_picks(prov: pd.DataFrame, res, ts: pd.DataFrame,
                          group_by: str) -> pd.DataFrame:
-    """The pooled selection table plus the residual stage's picks (assign_batch.run
-    returns them as `residual_samples`, role 'residual'), numbered after the cover
-    picks and labelled with their group -- the same rows `assign_batch.run` appends
-    to tables/selected_samples.csv on the single-batch path. Unchanged when the
-    stage picked nothing (or was off)."""
-    rsel = res.get("residual_samples") if isinstance(res, dict) else None
+    """The pooled selection table plus the episode stage's picks (assign_batch.run
+    returns them as `episode_samples`, role 'episode'), then the residual stage's
+    (`residual_samples`, role 'residual') and the evidence top-up's (`topup_samples`, role
+    'topup', with `topup_lines`; a re-run file keeps its row and gains its `topup_lines`),
+    each numbered on after the rows before it
+    and labelled with their group -- the same rows `assign_batch.run` appends to
+    tables/selected_samples.csv on the single-batch path. Unchanged when the stages
+    picked nothing (or were off)."""
+    for key in ("episode_samples", "residual_samples", "topup_samples"):
+        prov = _with_stage_picks(prov, res.get(key) if isinstance(res, dict) else None, ts, group_by)
+    reruns = (res.get("topup_reruns") or {}) if isinstance(res, dict) else {}
+    if reruns:
+        # an evidence top-up re-run keeps its row (its role) and names the lines it was re-run for
+        prov = prov.copy()
+        prov["topup_lines"] = [reruns.get(str(s_), v) for s_, v in
+                               zip(prov["sample_item_id"],
+                                   prov["topup_lines"] if "topup_lines" in prov.columns else [np.nan] * len(prov))]
+    return prov
+
+
+def _with_stage_picks(prov: pd.DataFrame, rsel, ts: pd.DataFrame, group_by: str) -> pd.DataFrame:
+    """`prov` plus one stage's picks `rsel` (numbered on, with their group and name); `prov`
+    itself when there are none."""
     if rsel is None or not len(rsel):
         return prov
     rsel = rsel.copy()
@@ -703,6 +791,79 @@ def _with_residual_picks(prov: pd.DataFrame, res, ts: pd.DataFrame,
         rsel["sample_item_name"] = by_sample["sample_item_name"].reindex(
             rsel["sample_item_id"]).to_numpy()
     return pd.concat([prov, rsel], ignore_index=True)
+
+
+def pool_series_columns(ts_cols, group_by: str, columns) -> list:
+    """The columns of the pooled table that `run_pooled_batches` reads after its selection: the TS
+    columns (the assignment, the reports' series, the per-group slices, the run's sample ids), the
+    group column (the per-group reports, the residual picks' groups) and `sample_item_name` when the
+    table has it (the residual picks' names, `_with_residual_picks`), in that order."""
+    cols = set(columns)
+    keep = [c for c in ts_cols if c in cols] + [group_by]
+    if "sample_item_name" in cols:
+        keep.append("sample_item_name")
+    return list(dict.fromkeys(keep))
+
+
+def pool_topup_line(rec: dict) -> str:
+    """The pooled run's one log line for the evidence top-up (batch_summary selection.evidence_topup)."""
+    if rec.get("skipped"):
+        return f"[pool] evidence top-up: skipped ({rec['skipped']})"
+    return (f"[pool] evidence top-up: {rec.get('n_short', 0)} short line(s), {rec.get('n_short_with_candidate', 0)} "
+            f"with a pool file; {rec.get('n_files_new', 0)} new + {rec.get('n_files_rerun', 0)} re-run file(s), "
+            f"{rec.get('n_line_reads', 0)} line reads over {len(rec.get('rounds') or [])} round(s); "
+            f"{rec.get('n_reached', 0)} reached {rec.get('nmin')} testable files, {rec.get('n_exhausted', 0)} exhausted, "
+            f"{rec.get('n_memory_guard', 0)} held by the memory guard, {rec.get('n_no_progress', 0)} stalled (no "
+            f"progress), {rec.get('n_cap', 0)} at the loop backstop, {rec.get('n_unnamed', 0)} unnamed "
+            f"(stop={rec.get('stop_reason')})")
+
+
+#: rows above which a pool-wide episode pass ('pool' / 'both' scope) is called out as a memory risk:
+#: that pass runs one `episode_universe` over EVERY pool row (sampling.pool_episode_universe), about 5x
+#: the 'group' scope's peak in a synthetic 200k-row test (~0.7 kB per pool row against ~0.15 kB)
+POOL_SCOPE_ROWS_WARN = 2_000_000
+
+
+def pool_episode_scope_note(n_rows: int, scope: str, *, episodes: bool = True) -> str | None:
+    """The run log's memory warning for a pool-wide episode pass: None for scope 'group' (the
+    default), the stage off, or a pool of at most POOL_SCOPE_ROWS_WARN rows; else one line naming
+    the rows and the rough peak the pass adds (~0.7 kB per row, synthetic measure)."""
+    if not episodes or scope not in ("pool", "both") or int(n_rows) <= POOL_SCOPE_ROWS_WARN:
+        return None
+    return (f"[pool] WARNING: --episode-scope {scope} runs one episode universe over all {int(n_rows):,} pool rows "
+            f"(roughly {int(n_rows) * 0.7e3 / 1e9:.1f} GB extra at its peak, about 5x the 'group' scope); "
+            "use 'group' on a pool this size unless an episode crosses groups")
+
+
+def pool_sample_groups(ts: pd.DataFrame, group_by: str) -> dict:
+    """{sample id (str) -> its group (str)} over the pooled table: the group of the sample's first
+    row, `sampling.UNGROUPED` where it has none (the pooled episode stage's `episode_groups`)."""
+    first = ts.groupby("sample_item_id", observed=True, sort=True)[group_by].first()
+    return {str(k): (SS.UNGROUPED if pd.isna(v) else str(v)) for k, v in first.items()}
+
+
+def _slim_pool_series(ts: pd.DataFrame, ts_cols, group_by: str) -> pd.DataFrame:
+    """The pooled table cut to `pool_series_columns`, the kept columns COPIED with their dtypes, index
+    and attrs, so no block of the loader's frame stays referenced and its other columns are freed
+    with it. The frame itself when it holds nothing else. The two label columns outside the TS
+    columns (the group column, sample_item_name) are held as categories when they are string
+    columns (`_compact_labels`): the run reads them only as text, per sample or per group."""
+    keep = pool_series_columns(ts_cols, group_by, ts.columns)
+    if len(keep) == ts.shape[1]:
+        return ts
+    return _compact_labels(ts[keep].copy(deep=True), [c for c in keep if c not in set(ts_cols)])
+
+
+def _compact_labels(ts: pd.DataFrame, cols) -> pd.DataFrame:
+    """`ts` with each of `cols` that is a string column re-held as a categorical of the same strings
+    (a small int code per row instead of the string). Its two readers after the selection read the
+    same values from it: `astype(str)` (missing stays missing, 'nan' stays the string 'nan') and
+    `to_numpy()` (the strings, missing as NaN) -- the per-group report slices and the residual
+    picks' group and name (`_with_residual_picks`). A column of any other dtype is left as it is."""
+    for c in cols:
+        if c in ts.columns and isinstance(ts[c].dtype, pd.StringDtype) and ts[c].dtype.na_value is np.nan:
+            ts[c] = ts[c].astype("category")
+    return ts
 
 
 def _write_selected_samples(run_dir: str, prov) -> None:
@@ -738,9 +899,16 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
                        config: str | None = None, k_min: int = SS.K_MIN,
                        k_max: int = SS.K_MAX, min_gain: float = SS.MIN_GAIN,
                        residual: bool = SS.RESIDUAL_DEFAULT,
-                       residual_min_x_edge: float = SS.RESIDUAL_MIN_X_EDGE,
+                       bright_sn: float = SS.BRIGHT_SN, targeted: bool = SS.TARGETED_DEFAULT,
                        residual_min_cps: float | None = None,
-                       residual_k_max: int = SS.RESIDUAL_K_MAX,
+                       residual_k_max: int | None = SS.RESIDUAL_K_MAX,
+                       episodes: bool = SS.EPISODE_POOL_DEFAULT,
+                       k_episode_max: int | None = SS.K_EPISODE_MAX,
+                       k_episode_group_max: int | None = SS.K_EPISODE_GROUP_MAX,
+                       episode_scope: str = SS.POOL_EPISODE_SCOPE,
+                       episode_evidence: str = EE.MODE,
+                       episode_full_search: bool = False,
+                       evidence_topup: bool = TU.POOL_DEFAULT, evidence_topup_tof: bool = False,
                        occurrence_min: float | None = None,
                        height_cutoff_x_edge: float | None = None,
                        height_cutoff_cps: float | None = None,
@@ -749,6 +917,7 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
                        mass_axis: str = "auto",
                        axis_fingerprints: str = "auto", axis_fingerprint_dir: str | None = None,
                        tier_calibration: str | None = None, tier_calibration_lent: bool = False,
+                       tier_calibration_force: bool = False,
                        n_jobs: int | None = None, log=print, **assign_kw) -> dict:
     """Pool the batches matching `batches` (a regex over batch names) into ONE
     unified ledger, then emit a whole-pool report plus one report per group.
@@ -770,6 +939,22 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
     batches is measured but not corrected, so its fingerprints are not read; a
     one-batch pool behaves like a batch).
 
+    THE POOLED EPISODE STAGE (sampling module note; `episodes`, OFF by default --
+    `sampling.EPISODE_POOL_DEFAULT`, unlike `run_batch`'s `EPISODE_DEFAULT`; `episodes=True`
+    / `peaky pool --episodes` turns it on): right after the cover, each group's short bright episodes (the
+    group's own universe, as its batch's; `episode_scope` 'group', the default --
+    'pool' / 'both' add the whole pool's own) get their peak files and neighbours,
+    assigned, targeted and flagged as a batch's episode picks are;
+    `k_episode_group_max` caps the files added per group and `k_episode_max` the
+    pool's total (both None by default: each group as its batch). The picks are
+    listed in tables/selected_samples.csv (role 'episode', with their group), the
+    record is batch_summary.json['selection']['episodes'] (`by_group`: the per-group
+    counts) and tables/episodes.csv. `episodes=False` (the default) gives the pool
+    without the stage, byte for byte. The picks are targeted as a batch's are (the units each
+    newly holds plus its episodes' units); `episode_full_search=True` assigns them in
+    full instead (a line the cover already holds -- not episodic, not newly held --
+    is then read in the episode files too, at a full file's cost each).
+
     `group_by` is the column that splits the pool (default `sample_batch_name`: one
     group per matched batch). Per-group reports share the unified `merged_ledger.csv`
     + `per_file/` (copied in) and re-cluster on that group's TS slice only.
@@ -778,12 +963,13 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
     """
     from peaky.batch import assign_batch as AB
 
+    HC.check_switches()                       # a bad halogen-cluster switch value stops here, before any work
     t_start = time.time()                        # whole-pipeline wall clock
     cfg = gate_config(assign_kw.pop("cfg", None), occurrence_min=occurrence_min,
                       height_cutoff_x_edge=height_cutoff_x_edge,
                       height_cutoff_cps=height_cutoff_cps)
     tof_flag_config(cfg, tof_flag_mz)
-    tier_calibration_config(cfg, tier_calibration, tier_calibration_lent, log=log)
+    tier_calibration_config(cfg, tier_calibration, tier_calibration_lent, force=tier_calibration_force, log=log)
     assign_kw["cfg"] = cfg
     when = when or datetime.now(timezone.utc)     # ONE stamp: pool + every group ctx agree
     if isinstance(ts, str):
@@ -796,6 +982,12 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
     # a series fed back from a run that corrected its axis goes back to the
     # server's axis first (assign_batch.restore_axis), before anything trims it
     ts = AB.restore_axis(ts, log=log)
+    # P (L0): the pool isotopologue gate's float32 area store, taken here -- the slim series below
+    # carries no `area` (TS_COLS) -- whenever the series has areas and PEAKY_POOL_GATE_AREA is on. No
+    # roster column decides it (a pooled series carries no `instrument_type`): the run keeps it only
+    # for a batch it MEASURES Orbitrap-class and releases it at its class step otherwise (assign_batch.run)
+    gate_area = IC.pool_gate_area(ts, log=log)
+    AB._release_heap()      # the reader's and the collapse's freed buffers back to the system (no frame changes)
     # the reagent on the FULL pooled table, as run_batch does: auto-detect reads
     # the server's ionization_mechanism column, which the ts_cols trim below drops
     prof = P.resolve(reagent, ts, config=config)
@@ -829,8 +1021,7 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
 
     # trim to the TS columns so the worker-side parquet stays small (A.run fetches
     # each sample's assignment peaks itself; ts only drives selection/cluster/amine).
-    ts_cols = [c for c in ("sample_item_id", "mz", "height", "datetime_utc")
-               if c in ts.columns]
+    ts_cols = [c for c in TS_COLS if c in ts.columns]
     # same one-multiple-per-run rule as run_batch, onto the same cfg (see there)
     P.apply_height_cutoff_x_edge(cfg, prof)
     P.apply_ion_only_channels(cfg, prof)
@@ -852,24 +1043,54 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
                  else len(groups))
     hold = (f"a pool of {n_batches} batches may sit on {n_batches} axes: measured as one, "
             "not corrected (correct each with `peaky batch`)") if n_batches > 1 else None
+    # every later reader of the pooled table reads these columns only: the loader's other
+    # columns (most of its bytes) are not held through the assignment and the reports
+    ts = _slim_pool_series(ts, ts_cols, group_by)
+    if gate_area is not None:
+        # P (L1): the store is read only against the frame it was cut for (index + sample id); the
+        # fingerprint of that frame is taken by the run once it has measured an Orbitrap class (seal)
+        gate_area.defer_fingerprint(ts)
+    AB._release_heap()
+    # the pooled episode stage reads each sample's group (assign_batch.run, episode_groups=);
+    # off, nothing of it reaches the assignment and the pool is the pool without the stage
+    ep_kw = ({"episode_groups": pool_sample_groups(ts, group_by), "k_episode_max": k_episode_max,
+              "k_episode_group_max": k_episode_group_max, "episode_scope": episode_scope,
+              **({"episode_targeted": False} if episode_full_search else {})}
+             if episodes else {})
+    _scope_note = pool_episode_scope_note(len(ts), episode_scope, episodes=episodes)
+    if _scope_note:
+        log(_scope_note)
     try:
         res = AB.run(peaks=ts[ts_cols], ts_peaks=ts[ts_cols], reagent=prof.name,
                      batch=pool_label, dataset=dataset, sample_ids=union,
-                     selection_meta=selection,
-                     residual=residual, residual_min_x_edge=residual_min_x_edge,
+                     selection_meta=selection, episodes=episodes, episode_evidence=episode_evidence,
+                     **ep_kw, evidence_topup=evidence_topup, evidence_topup_tof=evidence_topup_tof,
+                     residual=residual, bright_sn=bright_sn, targeted=targeted,
                      residual_min_cps=residual_min_cps, residual_k_max=residual_k_max,
                      out_dir=ctx.out_dir, amine_r_min=amine_r_min, mass_axis=mass_axis,
                      mass_axis_hold=hold, axis_fingerprints=axis_fingerprints,
-                     axis_fingerprint_dir=axis_fingerprint_dir, n_jobs=n_jobs, log=log, **assign_kw)
+                     axis_fingerprint_dir=axis_fingerprint_dir, n_jobs=n_jobs, log=log,
+                     **({"gate_area": gate_area} if gate_area is not None else {}), **assign_kw)
     finally:
         # never outlive the run, a failed one included; this run's samples only
         IO.clear_axis_correction(ts["sample_item_id"].astype(str).unique())
+        IO.clear_batch_snr_verdict(ts["sample_item_id"].astype(str).unique())
+    gate_area = None
     # the report's selected-samples section reads tables/selected_samples.csv;
     # the sample_ids= path skips AB.run's own writer, so emit it from the union prov
     # -- plus the residual stage's picks, which AB.run hands back (the pooled table
     # carries the group column, so they can be labelled and listed per group too).
     prov = _with_residual_picks(prov, res, ts, group_by)
     _write_selected_samples(ctx.out_dir, prov)
+    _ep = ((res.get("summary") or {}).get("selection") or {}).get("episodes") if isinstance(res, dict) else None
+    if episodes and isinstance(_ep, dict):
+        log(f"[pool] episode stage: {_ep.get('k', 0)} file(s) added over {_ep.get('n_episodes', 0)} episode(s) "
+            f"(cap {_ep.get('k_max')} total, {_ep.get('k_group_max')} per group; stop={_ep.get('stop_reason')}); "
+            "per group: " + "; ".join(f"{g}: {r.get('k', 0)} added, {r.get('n_episodes', 0)} episode(s)"
+                                      for g, r in (_ep.get("by_group") or {}).items()))
+    _tu = ((res.get("summary") or {}).get("selection") or {}).get("evidence_topup") if isinstance(res, dict) else None
+    if evidence_topup and isinstance(_tu, dict):
+        log(pool_topup_line(_tu))
     gen = generate_report(ctx, _report_ts(ctx, ts[ts_cols], res), subject=subject,
                           do_report=do_report, log=log,
                           report_ts_path=_report_ts_path(ctx, res, log=log) if do_report else None)
@@ -919,6 +1140,7 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
                 "tof_flag": summ.get("tof_flag")},
         extra={"pattern_scoring": summ.get("pattern_scoring") or {}},
         created_utc=ctx.when.isoformat(), log=log)
+    HC.stamp_run_key(ctx.out_dir, log=log)       # S6, as in run_batch
     elapsed = round(time.time() - t_start, 1)
     log(f"[pool] pipeline finished in {elapsed:.1f}s "
         f"(assign {summ.get('elapsed_s', '?')}s)")

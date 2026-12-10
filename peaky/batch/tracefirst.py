@@ -73,7 +73,8 @@ from peaky.chem import resolution as _RES
 from peaky.chem.resolution import (  # noqa: F401 -- re-exported: the width model now lives in chem.resolution
     FIT_FLOOR_HWHM, Resolution, classify_pair, d_crit_hwhm, dedup_ppm, hwhm)
 
-__version__ = "0.1.0"
+__version__ = "0.2.1"  # merged: 0.1.1 + replay 0.2.0: the profile windows are read
+#                        through io_mascope.fetch_spectrum (recorded / replayed)
 
 SEED_OCC = 0.05          # a peak seeds a trace when it recurs in >= this share of spectra
 MIN_MEMBERS = 10
@@ -219,8 +220,7 @@ def measure_resolution(client, sample_id: str, peaks: pd.DataFrame | None = None
     """
     from peaky.io import io_mascope as IO
     fetch_peaks = fetch_peaks or IO.fetch_peaks
-    get_spectrum = get_spectrum or (lambda sid, lo, hi: client.samples.get_spectrum(
-        sid, mz_min=lo, mz_max=hi))
+    get_spectrum = get_spectrum or (lambda sid, lo, hi: IO.fetch_spectrum(client, sid, lo, hi))
     try:
         pk = peaks if peaks is not None else fetch_peaks(client, sample_id)
     except Exception as exc:                     # a measurement may fail; a run may not
@@ -265,8 +265,16 @@ def measure_resolution(client, sample_id: str, peaks: pd.DataFrame | None = None
             f"(need {min_peaks}); pass --resolving-power instead")
         return None
     a_mz = np.array([r[0] for r in rows]); a_f = np.array([r[1] for r in rows])
-    exponent, intercept = np.polyfit(np.log(a_mz), np.log(a_f), 1)
-    exponent = float(np.clip(exponent, 0.5, 2.5))
+    fitted, intercept = np.polyfit(np.log(a_mz), np.log(a_f), 1)
+    exponent = float(np.clip(fitted, 0.5, 2.5))
+    if exponent != fitted:
+        # a slope outside the physical range (undersampled low-mass profiles flatten it) is held at the
+        # bound, and the scale is refitted AT that slope: the unclipped fit's intercept belongs to the
+        # unclipped slope and, paired with the bound, puts the model far from every measured peak
+        # (a TOF measured at R ~ 4 100 per peak read R(200) = 323)
+        intercept = float(np.mean(np.log(a_f) - exponent * np.log(a_mz)))
+        log(f"[resolution] fitted exponent {fitted:.2f} is outside 0.5-2.5; held at {exponent:.1f} "
+            f"and the width scale refitted at that slope")
     coef = float(np.exp(intercept))
     per_r = a_mz / a_f
     res = Resolution(coef=coef, exponent=exponent, n_peaks=len(rows),

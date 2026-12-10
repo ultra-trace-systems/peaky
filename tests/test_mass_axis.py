@@ -139,13 +139,14 @@ def test_a_flat_orbitrap_offset_is_removed_at_every_m_z(refs):
     assert info["n_corrected"] == info["n_peaks"] and info["frac_outside"] == 0.0
 
 
-def test_a_tof_is_measured_and_never_corrected(refs):
+def test_a_tof_is_corrected_by_its_tof_axis_never_by_the_massqc_wave(refs):
     rng = np.random.default_rng(34)
     lo, hi = np.sqrt(46.0), np.sqrt(308.0)
     ts = _batch(rng, refs, offset=lambda mz: 1.0 + 10.0 * (np.sqrt(mz) - lo) / (hi - lo), sigma=0.8)
     out, info, table = AB.measure_axis(ts, "NO3", "tof", log=_quiet)
-    assert info["verdict"] == "axis_trend" and not info["applied"] and "TOF" in info["held"]
-    assert out is ts and table is not None and info["qc"]["rules"]["name"] == "legacy"
+    assert info["verdict"] == "axis_trend" and info["qc"]["rules"]["name"] == "legacy" and table is not None
+    assert info["applied"] and info["wave"]["kind"] == "tof_axis" and out is not ts     # batch.tofaxis, not the wave
+    assert info["tof_axis"]["a"] == 0 and info["tof_axis"]["applied"]["kind"] == "tof_axis"
 
 
 def test_a_hold_measures_without_correcting(refs):
@@ -277,7 +278,9 @@ def test_the_pool_hands_the_correction_to_its_workers():
     """The worker pool's initargs carry the correction: a source-level guard on
     the one line that ships it (a spawned worker shares no memory)."""
     import inspect
-    assert "P.registry_extras(), axis_args)" in inspect.getsource(AB.run)
+    src = inspect.getsource(AB.run)
+    assert "P.registry_extras(), axis_args, batch_snr_args, _HC.state())" in src
+    assert "_HC.state()" in src.split("initargs=", 1)[1].split(")) as ex", 1)[0]    # the HC0 worker state ships too
 
 
 # --- a whole batch, offline -------------------------------------------------------------
@@ -374,6 +377,9 @@ def test_run_refuses_an_unknown_mode_before_any_server_call(tmp_path, monkeypatc
 
 # --- the pipeline ---------------------------------------------------------------------------
 
+_BV = {"source": "server", "spearman": 0.8, "n_samples": 5}     # a batch S/N verdict a stubbed run registers
+
+
 def _stub_pipeline(monkeypatch, ts, *, raise_in_run=False):
     from peaky import pipeline as PL
     seen = {}
@@ -381,6 +387,7 @@ def _stub_pipeline(monkeypatch, ts, *, raise_in_run=False):
     def fake_run(**kw):
         seen.update(kw)
         IO.set_axis_correction(ts["sample_item_id"].unique(), _const())
+        IO.set_batch_snr_verdict(ts["sample_item_id"].unique(), _BV)
         if raise_in_run:
             raise RuntimeError("assign failed")
         return {"summary": {"mass_axis": {"applied": False}}, "ts_peaks": None}
@@ -403,6 +410,26 @@ def test_the_pipeline_passes_the_mode_and_clears_its_samples_even_on_failure(ref
     assert seen["mass_axis"] == "off"
     assert all(IO.axis_correction(s) is None for s in ts["sample_item_id"].unique())
     assert IO.axis_correction("someone-else") is not None          # another run's, kept
+
+
+def test_the_pipeline_clears_the_batch_snr_verdict_even_on_failure(refs, tmp_path, monkeypatch):
+    # run_batch's finally clears the batch S/N verdict of its samples (only), returned or raised
+    ts = _orbi_batch(np.random.default_rng(46), refs)
+    IO.set_batch_snr_verdict(["someone-else"], _BV)
+    try:
+        for raise_in_run in (True, False):
+            PL, _seen = _stub_pipeline(monkeypatch, ts, raise_in_run=raise_in_run)
+            kw = dict(batch="axis batch", reagent="NO3", base_out=str(tmp_path / str(raise_in_run)), ts=ts,
+                      mass_axis="off", do_report=False, log=_quiet)
+            if raise_in_run:
+                with pytest.raises(RuntimeError, match="assign failed"):
+                    PL.run_batch(**kw)
+            else:
+                PL.run_batch(**kw)
+            assert all(IO.batch_snr_verdict(s) is None for s in ts["sample_item_id"].unique())
+            assert IO.batch_snr_verdict("someone-else") == _BV
+    finally:
+        IO.clear_batch_snr_verdict()
 
 
 def test_the_pipeline_restores_a_fed_back_series_before_the_run(refs, tmp_path, monkeypatch):
@@ -563,7 +590,9 @@ def test_a_tof_stays_a_tof_whatever_resolving_power_it_is_given(refs, tmp_path):
     res, _ = _run_offline(ts, tmp_path, roster="tof")
     ax = res["summary"]["mass_axis"]
     assert ax["instrument"] == "tof" and ax["verdict"] == "axis_trend"
-    assert not ax["applied"] and "TOF" in ax["held"]
+    # the TOF path: its own TOF axis (batch.tofaxis), never the Orbitrap's lock model or wave. (The old "held"
+    # read a series of a few spectra whose reference ions had no measured spread: no TOF axis was fitted at all.)
+    assert ax["tof_axis"]["fitted"] and (not ax["applied"] or ax["wave"]["kind"] == "tof_axis")
 
 
 def test_the_run_honours_its_hold(refs, tmp_path):
@@ -629,6 +658,7 @@ def _pool(monkeypatch, tmp_path, ts, *, result=None, group_by="sample_batch_name
 
     def fake_run(**kw):
         seen.update(kw)
+        IO.set_batch_snr_verdict(ts["sample_item_id"].unique(), _BV)
         if result is None:
             raise RuntimeError("assign failed")
         return result
@@ -673,6 +703,19 @@ def test_a_failed_pool_clears_its_samples_only(refs, tmp_path, monkeypatch):
     _pool(monkeypatch, tmp_path, ts)
     assert all(IO.axis_correction(s) is None for s in ids)
     assert IO.axis_correction("another-run") is not None
+
+
+def test_a_failed_pool_clears_its_batch_snr_verdict_only(refs, tmp_path, monkeypatch):
+    # the pooled path's finally clears the verdict a failed run left on its samples
+    ts = _orbi_batch(np.random.default_rng(62), refs).assign(sample_batch_name="only batch")
+    ids = sorted(ts["sample_item_id"].unique())
+    IO.set_batch_snr_verdict(["another-run"], _BV)
+    try:
+        _pool(monkeypatch, tmp_path, ts)
+        assert all(IO.batch_snr_verdict(s) is None for s in ids)
+        assert IO.batch_snr_verdict("another-run") == _BV
+    finally:
+        IO.clear_batch_snr_verdict()
 
 
 def test_the_report_series_never_rewrites_a_given_input(tmp_path, refs):

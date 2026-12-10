@@ -13,7 +13,9 @@ series, never run per file, are never an axis, never in `cross`. A fifth, the
 merged-ledger isotopologue gate (`satellite_rows`, before the stamp; Orbitrap-
 class), removes a merged row whose line is another merged ion's isotopologue at
 its expected area ratio, and hands the stripped pair here as a veto (check 'SAT',
-`veto_rows`).
+`veto_rows`). A sixth, the non-analyte withdrawal (batch/r3.py after_merge, the isotope-line withdrawal: a merged
+reading that is another trace's isotope line, tables/r3_withdrawals.csv), is handed
+here the same way (check 'WD', `withdrawal_veto_rows`).
 
 The instrument class is batch-generic: Orbitrap-class when the batch's peak-width
 model resolves >= ORBITRAP_R200 at m/z 200 (`batch_summary.resolution.r_at_200`),
@@ -220,7 +222,9 @@ series (the runs equal the replay row for row):
 """
 from __future__ import annotations
 
+import hashlib
 import math
+import os
 import re
 import warnings
 from itertools import product
@@ -228,11 +232,16 @@ from itertools import product
 import numpy as np
 import pandas as pd
 
+from peaky.assignment.levels import scale as _SC
 from peaky.chem import chemistry as C
 from peaky.chem import isotopes as ISO
 
 CHECKS = ("C", "REQ", "HIGH", "H")
-CHECK_NAME = {"C": "rule C", "REQ": "REQ", "HIGH": "HIGH", "H": "rule H", "SAT": "isotopologue"}
+CHECK_NAME = {"C": "rule C", "REQ": "REQ", "HIGH": "HIGH", "H": "rule H", "SAT": "isotopologue",
+              "WD": "withdrawn isotope line"}
+#: the vetoes handed in from the merged ledger, never tested here: the isotopologue gate's strips ('SAT',
+#: `veto_rows`) and the non-analyte withdrawals ('WD', `withdrawal_veto_rows`)
+HANDED_CHECKS = ("SAT", "WD")
 #: the checks that refute (a veto); rule H writes a positive fact instead
 VETO_CHECKS = ("C", "REQ", "HIGH")
 #: Orbitrap-class: the batch's width model resolves at least this at m/z 200
@@ -439,51 +448,157 @@ def _scale(mass_scale) -> tuple[float, float]:
     return sigma, stamp
 
 
+def _lean_codes(sid: pd.Series, keep: np.ndarray, sids=None) -> tuple[np.ndarray, np.ndarray]:
+    """(sorted sample ids, int64 code per kept row) without one string per row: the column's
+    codes (`cat.codes`, else `pd.factorize`) and its distinct values only, as strings. `sids`
+    given: the codes are positions in it (a kept row's id missing from it raises)."""
+    if isinstance(sid.dtype, pd.CategoricalDtype):
+        fc = np.asarray(sid.cat.codes.to_numpy(), dtype=np.int64)
+        fu = np.asarray(sid.cat.categories, dtype=object)
+    else:
+        fc, fu = pd.factorize(sid, sort=False)
+        fc = np.asarray(fc, dtype=np.int64)
+        fu = np.asarray(fu, dtype=object)
+    fc = fc[keep]
+    if len(fc) and int(fc.min()) < 0:
+        raise ValueError("a kept series row has no sample_item_id")
+    names = np.array([str(u) for u in fu], dtype=object)
+    if sids is None:
+        present = np.zeros(len(fu), bool)
+        present[np.unique(fc)] = True
+        out = np.array(sorted(names[present]))
+    else:
+        out = np.asarray(sids)
+    pos = {s_: i for i, s_ in enumerate(out)}
+    of = np.array([pos.get(u, -1) for u in names], dtype=np.int64)
+    code = of[fc] if len(fc) else np.zeros(0, np.int64)
+    if len(code) and int(code.min()) < 0:
+        raise ValueError("a gate-frame row's sample id is not among the series' spectra")
+    return out, code
+
+
 class _Series:
     """The stamped batch time series, one array per column, sorted by (spectrum,
-    m/z), with each spectrum's noise edge (its 1st-percentile height)."""
+    m/z), with each spectrum's noise edge (its 1st-percentile height).
 
-    def __init__(self, ts: pd.DataFrame):
-        t = ts.copy()
-        t["mz"] = pd.to_numeric(t["mz"], errors="coerce")
-        t["height"] = pd.to_numeric(t["height"], errors="coerce")
-        t["area"] = pd.to_numeric(t["area"], errors="coerce") if "area" in t.columns else t["height"]
-        t = t[np.isfinite(t["mz"]) & (t["height"] > 0) & (t["area"] > 0)]
+    Built from the columns it reads, never from a copy of the whole series: the
+    numeric columns as arrays, the text columns as codes into their distinct
+    strings (`colcodes`), the (spectrum, m/z) order by one stable lexsort (the
+    order a mergesort on [code, mz] gives), and the M0 groups as small frames of
+    the columns the rules read from them. A large batch's series is millions of
+    rows; nothing here holds or sorts a copy of it."""
+
+    #: the columns an M0 group carries (every g[...] the rules read)
+    M0_COLS = ("code", "mz", "height", "area", "signal_to_noise", "ion_formula")
+
+    def __init__(self, ts: pd.DataFrame, *, lean: bool = False, sids=None):
+        """`lean` (the pool isotopologue gate's frame, `gate_frame`): the sample ids are read as
+        codes (`cat.codes` / `pd.factorize`, int64), never as one string per row, and the
+        per-spectrum noise edge is not measured (a frame holds only the rows around the gate's
+        reads; the gate reads no edge). `sids`: the spectra of the series the frame was cut from
+        (`gate_frame`'s second value), so every code and every array position is the full
+        series' (a spectrum with no row in the frame keeps its code)."""
+        from peaky.batch import colcodes as CC
+        if ts.attrs:
+            # no attrs: pandas deep-copies them into every column read below (a batch series' run
+            # record is megabytes; read by nothing). A shallow copy: no column is copied
+            ts = ts.copy(deep=False)
+            ts.attrs = {}
+        cols = ts.columns
+        mz = pd.to_numeric(ts["mz"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        h = pd.to_numeric(ts["height"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        a = (pd.to_numeric(ts["area"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+             if "area" in cols else h)
+        keep = np.flatnonzero(np.isfinite(mz) & (h > 0) & (a > 0))
+        if lean:
+            self.sids, code = _lean_codes(ts["sample_item_id"], keep, sids)
+        else:
+            sid = ts["sample_item_id"].iloc[keep].astype(str)
+            self.sids = np.array(sorted(sid.unique()))
+            pos = {s_: i for i, s_ in enumerate(self.sids)}
+            if sid.isna().any():
+                sid.map(pos).astype(int)      # a missing sample id raises here, as the frame build did
+            fc, fu = pd.factorize(sid)
+            code = np.array([pos[u] for u in fu], dtype=np.int64)[fc] if len(fu) else np.zeros(0, np.int64)
+            del sid, fc, fu
+        mz, h, a = mz[keep], h[keep], a[keep]
+        o = np.lexsort((mz, code))        # stable: ties keep the series' order
+        rows = keep[o]
+        del keep
+        self.code = code[o]
+        self.mz = mz[o]
+        self.h = h[o]
+        self.a = self.h if "area" not in cols else a[o]
+        del code, mz, h, a
+        nr = len(rows)
+        # a column the frame does not carry reads as one constant per row: a read-only broadcast view, never
+        # an array per row (the gate's frame carries none of them: 8 bytes a row each)
+        self.snr = (pd.to_numeric(ts["signal_to_noise"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)[rows]
+                    if "signal_to_noise" in cols else np.broadcast_to(np.float64(np.nan), (nr,)))
+        txt = {}
         for c in ("role", "neutral_formula", "adduct", "iso_label", "ion_formula"):
-            t[c] = t[c].astype(object).where(t[c].notna(), "").astype(str) if c in t.columns else ""
-        self.sids = np.array(sorted(t["sample_item_id"].astype(str).unique()))
-        code = {s: i for i, s in enumerate(self.sids)}
-        t["code"] = t["sample_item_id"].astype(str).map(code).astype(int)
-        t = t.sort_values(["code", "mz"], kind="mergesort").reset_index(drop=True)
-        self.t = t
-        self.code = t["code"].to_numpy()
-        self.mz = t["mz"].to_numpy(float)
-        self.h = t["height"].to_numpy(float)
-        self.a = t["area"].to_numpy(float)
-        if "signal_to_noise" not in t.columns:
-            t["signal_to_noise"] = np.nan
-        t["signal_to_noise"] = pd.to_numeric(t["signal_to_noise"], errors="coerce")
-        self.snr = t["signal_to_noise"].to_numpy(float)
-        self.role = t["role"].to_numpy()
+            if c in cols:
+                k, v = CC.text_codes(ts[c])
+                txt[c] = (k[rows], v)
+            else:
+                txt[c] = (np.broadcast_to(np.int64(0), (nr,)), np.array([""], dtype=object))
+
+        def _text(c):
+            k, v = txt[c]
+            return v[k] if c in cols else np.broadcast_to(v[:1], (nr,))
+        self.role = _text("role")
         #: a stamped artifact (a side lobe or ringing a per-file stage marked): no line
         self.artifact = self.role == "artifact"
-        self.nf = t["neutral_formula"].to_numpy()
-        self.ad = t["adduct"].to_numpy()
-        self.label = t["iso_label"].to_numpy()
+        self.nf = _text("neutral_formula")
+        self.ad = _text("adduct")
+        self.label = _text("iso_label")
         self.key = self.code * 1e4 + self.mz
         self.n = len(self.sids)
-        edge = t.groupby("code")["height"].apply(lambda h: float(np.percentile(h.to_numpy(float), 1.0)))
-        self.edge = edge.reindex(range(self.n)).to_numpy(float)
+        # each spectrum's 1st-percentile height (the rows of a code are contiguous); not measured on
+        # a lean frame (NaN: the frame holds only the rows around the gate's reads)
+        edge = np.full(self.n, np.nan)
+        if len(self.code) and not lean:
+            starts = np.flatnonzero(np.r_[True, self.code[1:] != self.code[:-1]])
+            ends = np.r_[starts[1:], len(self.code)]
+            for s0, e0 in zip(starts, ends):
+                edge[self.code[s0]] = float(np.percentile(self.h[s0:e0], 1.0))
+        self.edge = edge
         self.scan_start = float(self.mz.min()) if len(self.mz) else float("nan")
-        # the brightest M0 stamp of each (neutral, adduct) per spectrum
-        m0 = t[(t["role"] == "M0") & (t["neutral_formula"] != "") & (t["adduct"] != "")]
-        m0 = m0.sort_values("height", ascending=False, kind="mergesort").drop_duplicates(
-            ["neutral_formula", "adduct", "code"])
-        m0 = m0.sort_values(["neutral_formula", "adduct", "code"], kind="mergesort")
-        self.m0 = {k: g for k, g in m0.groupby(["neutral_formula", "adduct"], sort=False)}
-        # pair ids of every stamped row (the slot guards)
-        pk = pd.Series(list(zip(self.nf, self.ad)))
-        self.pair_code, self.pair_index = pd.factorize(pk)
+        # the brightest M0 stamp of each (neutral, adduct) per spectrum: sorted and de-duplicated on
+        # codes whose order is the strings' order (equal strings, equal codes), the text read once per
+        # kept row
+        nfk, nfv = txt["neutral_formula"]
+        adk, adv = txt["adduct"]
+        ifk, ifv = txt["ion_formula"]
+        nfr = np.argsort(np.argsort(nfv.astype(object), kind="stable"), kind="stable")
+        adr = np.argsort(np.argsort(adv.astype(object), kind="stable"), kind="stable")
+        is_m0 = (self.role == "M0") & (self.nf != "") & (self.ad != "")
+        j = np.flatnonzero(is_m0)
+        m0 = pd.DataFrame({"code": self.code[j], "mz": self.mz[j], "height": self.h[j], "area": self.a[j],
+                           "signal_to_noise": self.snr[j], "_ion": ifk[j],
+                           "_nf": nfr[nfk[j]], "_ad": adr[adk[j]]},
+                          index=pd.RangeIndex(len(self.code))[is_m0])
+        del j
+        m0 = m0.sort_values("height", ascending=False, kind="mergesort").drop_duplicates(["_nf", "_ad", "code"])
+        m0 = m0.sort_values(["_nf", "_ad", "code"], kind="mergesort")
+        m0["ion_formula"] = pd.Series(ifv[m0["_ion"].to_numpy()], index=m0.index, dtype=object).astype(str)
+        nf_of = np.empty(len(nfv), dtype=object)
+        nf_of[nfr] = nfv
+        ad_of = np.empty(len(adv), dtype=object)
+        ad_of[adr] = adv
+        self.m0 = {(nf_of[k[0]], ad_of[k[1]]): g[list(self.M0_COLS)]
+                   for k, g in m0.groupby(["_nf", "_ad"], sort=False)}
+        del m0
+        # pair ids of every stamped row (the slot guards), in first-appearance order
+        if "neutral_formula" in cols or "adduct" in cols:
+            pk = nfk * np.int64(len(adv)) + adk
+            self.pair_code, first = pd.factorize(pk)
+            self.pair_code = self.pair_code.astype(np.int64, copy=False)
+            uk = np.asarray(first, dtype=np.int64)
+        else:                                 # one pair ("", "") on every row (factorize's codes), read-only
+            self.pair_code = np.broadcast_to(np.int64(0), (nr,))
+            uk = np.zeros(1 if nr else 0, dtype=np.int64)
+        self.pair_index = pd.factorize(pd.Series(list(zip(nfv[uk // len(adv)], adv[uk % len(adv)]))))[1]
 
     def window(self, codes, targets, ppm):
         """(lo, hi) index ranges of the peaks within +-ppm of each (spectrum, target)."""
@@ -1645,6 +1760,29 @@ def veto(table: pd.DataFrame | None) -> dict:
     return out
 
 
+#: the check of each veto-note piece name (`veto` writes CHECK_NAME[check] at the head of each piece)
+_NAME_CHECK = {v: k for k, v in CHECK_NAME.items() if k in (*VETO_CHECKS, *HANDED_CHECKS)}
+_VETO_PIECE = re.compile(r"(?:^|(?<=; ))(" + "|".join(re.escape(n) for n in _NAME_CHECK) + r")(?::\s?|(?=;|$))")
+
+
+def veto_checks(note) -> list[tuple[str, str]]:
+    """The pieces of a `veto` note as [(check, note)] in their order: 'rule C: x; REQ: y' -> [('C', 'x'), ('REQ',
+    'y')] (a bare piece name has an empty note; 'isotopologue' is the merged-ledger gate's 'SAT', 'withdrawn isotope
+    line' the non-analyte rules' 'WD'). A piece starts
+    only where a check name follows '; ' (a note's own semicolons stay in it). The 5b reason fields read it
+    (levels.decide.why_codes_of)."""
+    s = "" if note is None or (not isinstance(note, str) and pd.isna(note)) else str(note)
+    ms = list(_VETO_PIECE.finditer(s))
+    out = []
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(s)
+        text = s[m.end():end]
+        if text.endswith("; "):
+            text = text[:-2]
+        out.append((_NAME_CHECK[m.group(1)], text.strip()))
+    return out
+
+
 #: the element-signature lines (the element_evidence removal): a REQ veto on one of these -- the line the
 #: element's own heavy isotope makes, absent at its exact position in the
 #: spectra that would show it -- removes the reading from the merged ledger
@@ -1772,8 +1910,9 @@ def summary(table: pd.DataFrame | None, resolution=None, klass: str | None = Non
     klass = batch_class(resolution, klass)
     if table is None or not len(table):
         return {"instrument": klass, "tested": 0, "vetoed_pairs": 0, "locked_pairs": 0}
-    n_sat = int((table["check"].astype(str) == "SAT").sum()) if "check" in table.columns else 0
-    out = {"instrument": klass, "tested": int(len(table)) - n_sat, "vetoed_pairs": len(veto(table)),
+    chk = table["check"].astype(str) if "check" in table.columns else pd.Series([], dtype=str)
+    n_sat, n_wd = int((chk == "SAT").sum()), int((chk == "WD").sum())
+    out = {"instrument": klass, "tested": int(len(table)) - n_sat - n_wd, "vetoed_pairs": len(veto(table)),
            "locked_pairs": len(lock(table))}
     for c in CHECKS:
         t = table[table["check"] == c]
@@ -1784,6 +1923,9 @@ def summary(table: pd.DataFrame | None, resolution=None, klass: str | None = Non
     if n_sat:
         # the merged-ledger isotopologue gate's vetoes (`satellite_rows` / `veto_rows`)
         out["SAT"] = {"vetoed": n_sat}
+    if n_wd:
+        # the non-analyte withdrawals (`withdrawal_veto_rows`)
+        out["WD"] = {"vetoed": n_wd}
     return out
 
 
@@ -2032,10 +2174,13 @@ def _sibling_channel(adduct, prof) -> bool:
     return bool((lab and lab != a and lab in adds) or (a in set(EV.LABEL_FOLD.values()) and a in adds))
 
 
-def _parent_lines(counts: dict, fwhm: float) -> list:
+def _parent_lines(counts: dict, fwhm: float, *, main: bool = False) -> list:
     """[(shift, expected, tags)] of the ion's observable lines SAT_SHIFT_MIN..MAX Da
     above its all-light line with expected ratio >= SAT_E_MIN (`fine_structure`,
-    components closer than one FWHM merged; the tags of each line's main component)."""
+    components closer than one FWHM merged; the tags of each line's main component).
+    `main=True` (a4): [(shift, expected, tags, main_shift)], the line's main component's
+    own shift beside the blend centroid (an M+4 blend can centre more than the gate's
+    window away from the component that carries it)."""
     fs, cen, rel = _lines(fine_structure(counts), fwhm)
     mono = int(np.argmin(np.abs(cen)))
     r0 = float(rel[mono])
@@ -2045,7 +2190,8 @@ def _parent_lines(counts: dict, fwhm: float) -> list:
         if not (SAT_SHIFT_MIN <= sh <= SAT_SHIFT_MAX) or e < SAT_E_MIN:
             continue
         g = fs[fs["line"] == ln]
-        out.append((sh, e, dict(g.loc[g["rel"].idxmax(), "tags"])))
+        top = g.loc[g["rel"].idxmax()]
+        out.append((sh, e, dict(top["tags"]), float(top["shift"])) if main else (sh, e, dict(top["tags"])))
     return out
 
 
@@ -2074,9 +2220,22 @@ def _role_votes(per_file: dict | None, r_mz: float, p_mz: float, ppm: float) -> 
     return m0, iso, other
 
 
+def _reagent_parent_lines(reagents: pd.DataFrame | None) -> list:
+    """[(ion formula, median m/z)] of the per-file reagent ions the gate takes as parents (one per
+    ion formula; a reagent's heavy lines are no parents of their own), in formula order."""
+    if reagents is None or not len(reagents) or not {"mz", "ion_formula"} <= set(reagents.columns):
+        return []
+    rg = reagents.assign(__mz=pd.to_numeric(reagents["mz"], errors="coerce"),
+                         __f=reagents["ion_formula"].map(_txt_of))
+    if "iso_label" in rg.columns:
+        rg = rg[rg["iso_label"].map(_txt_of) == ""]
+    rg = rg[(rg["__f"] != "") & np.isfinite(rg["__mz"])]
+    return [(f, float(g["__mz"].median())) for f, g in rg.groupby("__f", sort=True)]
+
+
 def satellite_rows(merged: pd.DataFrame, ts: pd.DataFrame | None, *, resolution=None, mass_scale=None,
                    klass="auto", prof=None, reagents: pd.DataFrame | None = None, per_file: dict | None = None,
-                   exempt=frozenset(), log=print):
+                   exempt=frozenset(), lean: bool = False, sids=None, log=print):
     """(kept, table, summary): the merged rows whose line is another merged ion's
     isotopologue leave the merged ledger (the merged-row gate after the trace
     reconciliation and before the stamp, so the stamp gives the line to the parent).
@@ -2135,7 +2294,7 @@ def satellite_rows(merged: pd.DataFrame, ts: pd.DataFrame | None, *, resolution=
     merged = merged.copy()
     if "tier_reason" not in merged.columns:
         merged["tier_reason"] = pd.NA
-    S = _Series(ts[[c for c in ("sample_item_id", "mz", "height", "area") if c in ts.columns]])
+    S = _Series(ts[[c for c in ("sample_item_id", "mz", "height", "area") if c in ts.columns]], lean=lean, sids=sids)
     sigma, _stamp = _scale(mass_scale)
     win = exact_window_ppm(sigma)
     vote_ppm = _merge_ppm(mass_scale)
@@ -2168,19 +2327,13 @@ def satellite_rows(merged: pd.DataFrame, ts: pd.DataFrame | None, *, resolution=
         if cnt:
             sign = ad[i][-1] if ad[i][-1:] in ("+", "-") else ""
             parents.append((pos[i], cnt, C.format_formula(cnt) + sign, tier[i], nf[i], ad[i], i))
-    if reagents is not None and len(reagents) and {"mz", "ion_formula"} <= set(reagents.columns):
-        rg = reagents.assign(__mz=pd.to_numeric(reagents["mz"], errors="coerce"),
-                             __f=reagents["ion_formula"].map(_txt_of))
-        if "iso_label" in rg.columns:          # a reagent's heavy lines are no parents of their own
-            rg = rg[rg["iso_label"].map(_txt_of) == ""]
-        rg = rg[(rg["__f"] != "") & np.isfinite(rg["__mz"])]
-        for f, g in rg.groupby("__f", sort=True):
-            try:
-                cnt = ion_counts("", "", f)
-            except Exception:  # noqa: BLE001
-                cnt = {}
-            if cnt:
-                parents.append((float(g["__mz"].median()), cnt, str(f), "reagent", "", "", -1))
+    for f, rmz in _reagent_parent_lines(reagents):
+        try:
+            cnt = ion_counts("", "", f)
+        except Exception:  # noqa: BLE001
+            cnt = {}
+        if cnt:
+            parents.append((rmz, cnt, str(f), "reagent", "", "", -1))
     parents.sort(key=lambda p: (p[0], p[2]))
     summ["n_parents"] = len(parents)
     # the candidates, by position
@@ -2190,14 +2343,20 @@ def satellite_rows(merged: pd.DataFrame, ts: pd.DataFrame | None, *, resolution=
     cpos = pos[order]
     expect: dict[int, list] = {}
     for pk, (pmz, cnt, ion, ptier, pn, pa, prow) in enumerate(parents):
-        for sh, e, tags in _parent_lines(cnt, rp.fwhm(pmz + 1.0)):
-            t = pmz + sh
-            lo = int(np.searchsorted(cpos, t - t * win * 1e-6, side="left"))
-            hi = int(np.searchsorted(cpos, t + t * win * 1e-6, side="right"))
-            for j in order[lo:hi]:
-                if j == prow:
-                    continue
-                expect.setdefault(int(j), []).append((pk, e, tags, (pos[j] - t) / t * 1e6))
+        for sh, e, tags, msh in _parent_lines(cnt, rp.fwhm(pmz + 1.0), main=True):
+            # a4: a candidate within the window of the line's blend centroid OR of its main
+            # component is judged (once), its offset read from the nearer of the two
+            t, tm = pmz + sh, pmz + msh
+            hit: dict = {}
+            for c in ((t, tm) if tm != t else (t,)):
+                lo = int(np.searchsorted(cpos, c - c * win * 1e-6, side="left"))
+                hi = int(np.searchsorted(cpos, c + c * win * 1e-6, side="right"))
+                for j in order[lo:hi]:
+                    if j != prow:
+                        hit.setdefault(int(j), []).append(c)
+            for j, cs in hit.items():
+                c = min(cs, key=lambda x: (abs(pos[j] - x), x))
+                expect.setdefault(j, []).append((pk, e, tags, (pos[j] - c) / c * 1e6))
     summ["n_matched"] = len(expect)
     codes = np.arange(S.n)
     cache: dict = {}
@@ -2266,7 +2425,8 @@ def satellite_rows(merged: pd.DataFrame, ts: pd.DataFrame | None, *, resolution=
                 why_exempt = "a curated formula (the known-species registry or an active reference list)"
             elif io[j]:
                 why_exempt = "an ion-only row"
-            elif _is_labelled(nf[j], ad[j]):
+            elif _is_labelled(nf[j], ad[j]) and (_label_elements(tags) & {"N"}):
+                # a5: the label exemption covers the label element's (N) lines only
                 why_exempt = "an isotope-labelled reading"
             elif prof is not None and _sibling_channel(ad[j], prof) and (
                     _label_elements(tags) & {"N"}):
@@ -2342,6 +2502,174 @@ def satellite_rows(merged: pd.DataFrame, ts: pd.DataFrame | None, *, resolution=
 SAT_PARENT_REMOVED = "parent removed"
 
 
+# --------------------------------------------------------------------------- P: the pool's area store
+# A pooled run's series carries no `area` (pipeline.TS_COLS; adding it would switch other readers to
+# areas), so `satellite_rows` skipped every pool. The pool loader keeps the areas apart instead: one
+# float32 per row (`GateArea`), taken after the axis is restored and before the series is slimmed,
+# with a fingerprint over (index, sample id) of the slim frame. At each merge the gate reads a FRAME:
+# the rows within the gate's window of every position it can read (`gate_read_targets`), with their
+# stored areas, through the lean reader -- only when the store is aligned with the series it is
+# handed (same length, same fingerprint), else the gate records POOL_STORE_NOT_ALIGNED.
+FP_CHUNK = 1 << 17                 # rows per chunk of the fingerprint
+GATE_FRAME_CHUNK = 1 << 20         # rows per chunk of the gate frame's target mask
+GATE_FRAME_PAD_PPM = 0.5           # the frame is cut this much wider than the window (a superset: reads unchanged)
+POOL_STORE_NOT_ALIGNED = "pool area store not aligned"
+
+
+class GateArea:
+    """The pool's isotopologue-gate area store: `area` (float32, one per series row, in row
+    order), `n` (rows) and `fp` (`series_fingerprint` of the slim frame; None until taken).
+
+    The pool loader cannot know the batch's class (the run measures it from its width model), so it
+    DEFERS the fingerprint (`defer_fingerprint(slim)`: a reference to the slim frame the store was cut
+    for, no hash yet); the run then either `seal()`s it (an Orbitrap-class batch: the fingerprint of
+    that same frame) or `release()`s the store (any other class: no fingerprint is ever taken)."""
+    __slots__ = ("area", "n", "fp", "_src")
+
+    def __init__(self, area: np.ndarray, fp: str | None = None):
+        self.area = np.asarray(area, dtype=np.float32)
+        self.n = int(len(self.area))
+        self.fp = fp
+        self._src = None
+
+    def defer_fingerprint(self, ts) -> None:
+        """Hold the slim frame the store was cut for; `seal()` fingerprints it (the caller keeps that frame
+        unchanged until then, as the pool loader does: it holds it through the run)."""
+        self._src = ts
+
+    def seal(self) -> None:
+        """Take the deferred fingerprint (no-op when one is already taken or nothing was deferred)."""
+        if self.fp is None and self._src is not None:
+            self.fp = series_fingerprint(self._src)
+        self._src = None
+
+    def aligned(self, ts) -> bool:
+        return ts is not None and len(ts) == self.n and self.fp is not None and series_fingerprint(ts) == self.fp
+
+    def release(self) -> None:
+        """Drop the areas (end of the store's lifetime: after the last merge that reads it). The holder stays
+        (the loader and the run hold the same one) and is never aligned again."""
+        self.area = np.zeros(0, dtype=np.float32)
+        self.fp = None
+        self._src = None
+
+    @property
+    def released(self) -> bool:
+        return self.fp is None and self.n > 0 and not len(self.area)
+
+
+def series_fingerprint(ts: pd.DataFrame) -> str:
+    """blake2b-128 over the row count, then FP_CHUNK-row chunks of (index as int64, the sample ids'
+    value hashes): the rows' identity and order, never their m/z (an axis correction moves m/z and
+    keeps the store aligned)."""
+    from pandas.api.types import is_integer_dtype
+    h = hashlib.blake2b(digest_size=16)
+    n = int(len(ts))
+    h.update(np.int64(n).tobytes())
+    idx, sid = ts.index, ts["sample_item_id"]
+    for a in range(0, n, FP_CHUNK):
+        b = min(n, a + FP_CHUNK)
+        ix = idx[a:b]
+        if is_integer_dtype(ix.dtype):
+            h.update(np.asarray(ix, dtype=np.int64).tobytes())
+        else:
+            h.update(pd.util.hash_pandas_object(pd.Series(ix), index=False).to_numpy().tobytes())
+        h.update(pd.util.hash_pandas_object(sid.iloc[a:b], index=False).to_numpy().tobytes())
+    return h.hexdigest()
+
+
+def pool_gate_area(ts: pd.DataFrame | None, *, log=print) -> GateArea | None:
+    """L0: the float32 area store of a pooled series (None without an `area` column or with
+    PEAKY_POOL_GATE_AREA=0). It reads no roster column: a pooled series carries no
+    `instrument_type` (the pool loader and its caches serve none). Whether the batch keeps the store
+    is decided inside the run by `cfg.instrument_class` (the width model's measured class; a TOF
+    roster wins; the roster is the fallback when no width model is measured): `assign_batch.run`
+    keeps it for an Orbitrap class with a series to align it with (`seal()`) and releases it at once
+    otherwise. The fingerprint is deferred to the slim frame (`GateArea.defer_fingerprint(slim)`) and
+    taken only at seal."""
+    from peaky.batch import halclusters as HC
+    if ts is None or "area" not in getattr(ts, "columns", ()):
+        return None
+    if not HC.switch_on("gate_area"):
+        log("[isotopologue] pool area store off (PEAKY_POOL_GATE_AREA=0)")
+        return None
+    col = ts["area"]
+    area = (col.to_numpy(dtype=np.float32, na_value=np.nan) if pd.api.types.is_numeric_dtype(col.dtype)
+            else pd.to_numeric(col, errors="coerce").to_numpy(dtype=np.float32, na_value=np.nan))
+    log(f"[isotopologue] pool area store: {len(area):,} rows (float32, {area.nbytes / 1e6:.1f} MB)")
+    return GateArea(area)
+
+
+def gate_window_ppm(mass_scale) -> float:
+    """The gate's read window (ppm): exact_window_ppm of the batch's mass sigma."""
+    return float(exact_window_ppm(_scale(mass_scale)[0]))
+
+
+def gate_read_targets(merged: pd.DataFrame | None, reagents: pd.DataFrame | None = None) -> np.ndarray:
+    """Every m/z `satellite_rows` can read a line at (sorted): each merged row's position (its
+    mz_trace where finite, else mz) -- every parent and every candidate, the a4 main-component
+    matches included, is read at its own position -- and each per-file reagent parent's median m/z.
+    A superset of the reads (rows the gate never judges are in it too)."""
+    out = []
+    if merged is not None and len(merged):
+        pos = pd.to_numeric(merged["mz"], errors="coerce").to_numpy(dtype=float)
+        if "mz_trace" in merged.columns:
+            mzt = pd.to_numeric(merged["mz_trace"], errors="coerce").to_numpy(dtype=float)
+            pos = np.where(np.isfinite(mzt), mzt, pos)
+        out.append(pos[np.isfinite(pos)])
+    rg = [m for _f, m in _reagent_parent_lines(reagents)]
+    if rg:
+        out.append(np.asarray(rg, float))
+    return np.unique(np.concatenate(out)) if out else np.zeros(0)
+
+
+def gate_frame(ts: pd.DataFrame, store: GateArea, targets, window_ppm: float, *,
+               chunk: int = GATE_FRAME_CHUNK) -> tuple[pd.DataFrame, np.ndarray]:
+    """(frame, spectra): the series rows within (window_ppm + GATE_FRAME_PAD_PPM) of any target,
+    with columns sample_item_id, mz, height and area (= store.area at the row), in series order;
+    and the sorted sample ids of every spectrum of the WHOLE series holding a readable row (finite
+    m/z, height and area > 0) -- `_Series(frame, lean=True, sids=spectra)` then holds the full
+    series' codes. The target mask is built in `chunk`-row chunks."""
+    t = np.sort(np.asarray(targets, float))
+    w = (float(window_ppm) + GATE_FRAME_PAD_PPM) * 1e-6
+    lo, hi = t * (1.0 - w), t * (1.0 + w)
+    if len(t):                                    # merge overlapping intervals (both ends ascend)
+        start = np.r_[True, lo[1:] > np.maximum.accumulate(hi)[:-1]]
+        lo, hi = lo[start], np.maximum.reduceat(hi, np.flatnonzero(start))
+    mz_all = ts["mz"].to_numpy(dtype=float, na_value=np.nan)
+    h_all = ts["height"].to_numpy(dtype=float, na_value=np.nan)
+    sid = ts["sample_item_id"]
+    keep, names = [], set()
+    n = len(ts)
+    for a in range(0, n, chunk):
+        b = min(n, a + chunk)
+        m = mz_all[a:b]
+        ok = np.isfinite(m) & (h_all[a:b] > 0) & (store.area[a:b] > 0)
+        if ok.any():
+            names.update(str(u) for u in pd.unique(sid.iloc[a:b].to_numpy()[ok]))
+        if len(lo):
+            k = np.searchsorted(lo, m, side="right") - 1
+            inside = (k >= 0) & (m <= hi[np.maximum(k, 0)])
+            keep.append(np.flatnonzero(inside) + a)
+    pos = np.concatenate(keep) if keep else np.zeros(0, np.int64)
+    frame = pd.DataFrame({"sample_item_id": sid.iloc[pos].reset_index(drop=True),
+                          "mz": mz_all[pos], "height": h_all[pos], "area": store.area[pos]})
+    return frame, np.array(sorted(names))
+
+
+def stripped_aux_rows(table: pd.DataFrame | None) -> pd.DataFrame:
+    """Each line the gate stripped (verdict 'isotopologue'), as an observed iso_child row of its
+    parent for the post-strip stamp (`timeseries.stamping_frame(stripped=)`): mz, role, the parent's
+    ion formula, the line's label."""
+    cols = ["mz", "role", "ion_formula", "iso_label"]
+    if table is None or not len(table) or "verdict" not in table.columns:
+        return pd.DataFrame(columns=cols)
+    st = table[table["verdict"] == "isotopologue"]
+    return pd.DataFrame({"mz": st["mz"].astype(float).to_numpy(), "role": "iso_child",
+                         "ion_formula": st["parent_ion"].astype(str).to_numpy(),
+                         "iso_label": st["label"].astype(str).to_numpy()}, columns=cols)
+
+
 def parent_removed(table: pd.DataFrame | None, removed_pairs, *, log=print) -> tuple[pd.DataFrame, int]:
     """Reconcile the isotopologue table with the element-signature removal that runs
     after it (`remove_signature_vetoed`, its summary's 'pairs' whose reading left:
@@ -2399,6 +2727,57 @@ def veto_rows(table: pd.DataFrame | None) -> pd.DataFrame:
     return out[list(TABLE_COLUMNS)].drop_duplicates(["neutral_formula", "adduct"]).reset_index(drop=True)
 
 
+#: the non-analyte withdrawal table (batch/r3.py after_merge) and the action that withdrew a reading
+R3_WITHDRAWALS_FILE = "r3_withdrawals.csv"
+R3_WITHDRAW_ACTION = "withdraw"
+#: the note head of a withdrawal's veto
+WD_NOTE = "isotope line of another trace"
+
+
+def withdrawal_veto_rows(tab_dir: str) -> pd.DataFrame:
+    """The non-analyte rules' withdrawn readings as isotope-check vetoes (check 'WD', TABLE_COLUMNS), for the evidence level's
+    inputs: batch/r3.py `after_merge` withdraws a merged reading that is another trace's isotope line and
+    writes it to <tab_dir>/r3_withdrawals.csv with action 'withdraw'; its pooled pair still has its per-file rows,
+    so -- as the isotopologue gate's strips (`veto_rows`) -- it reads 'an isotope check refutes the formula' (5b,
+    why_code contradicted_isotopologue_of_other) and lends no row to its neutral's other channels. `after_merge`
+    rewrites the table on every run in which the rule runs and removes it otherwise. Empty (header only) when the
+    table is missing, unreadable or withdraws nothing."""
+    f = os.path.join(str(tab_dir), R3_WITHDRAWALS_FILE)
+    if not os.path.exists(f):
+        return _empty()
+    try:
+        t = pd.read_csv(f)
+    except Exception:  # noqa: BLE001 -- an empty or unreadable table withdraws nothing
+        return _empty()
+    if not len(t) or not {"neutral_formula", "adduct", "action"} <= set(t.columns):
+        return _empty()
+    t = t[t["action"].astype(str) == R3_WITHDRAW_ACTION]
+    t = t[(t["neutral_formula"].fillna("").astype(str) != "") & (t["adduct"].fillna("").astype(str) != "")]
+    if not len(t):
+        return _empty()
+    col = (lambda c: t[c].to_numpy() if c in t.columns else np.full(len(t), np.nan, dtype=object))
+
+    def _note(r) -> str:
+        sp, pion, pmz = (r.get(k) for k in ("spacing", "parent_ion", "parent_mz"))
+        bits = []
+        if isinstance(sp, str) and sp:
+            bits.append(f"{sp} line")
+        if isinstance(pion, str) and pion:
+            bits.append(f"of {pion}")
+        if pmz is not None and np.isfinite(pd.to_numeric(pmz, errors="coerce")):
+            bits.append(f"at m/z {float(pmz):.4f}")
+        return WD_NOTE + (f" ({' '.join(bits)})" if bits else "") + "; withdrawn from the merged ledger"
+    out = pd.DataFrame({
+        "neutral_formula": t["neutral_formula"].astype(str).to_numpy(), "adduct": t["adduct"].astype(str).to_numpy(),
+        "check": "WD", "instrument": "orbitrap", "ion": col("ion_formula"), "mz": col("mz"), "stamped": False,
+        "verdict": "withdrawn", "veto": True, "line": col("spacing"), "lock": False,
+        "note": [_note(r) for r in t.to_dict("records")]})
+    for c in TABLE_COLUMNS:
+        if c not in out.columns:
+            out[c] = np.nan
+    return out[list(TABLE_COLUMNS)].drop_duplicates(["neutral_formula", "adduct"]).reset_index(drop=True)
+
+
 # ---------------------------------------------------------------------------
 # the gate's decision in the per-file ledgers and on the parent's merged row
 # ---------------------------------------------------------------------------
@@ -2407,8 +2786,7 @@ SAT_LEDGER_MARK = "batch isotopologue gate"
 #: the per-reading columns a rewritten row stops carrying: they described the
 #: committed reading it no longer holds (the evidence-scale stamp of the file's own
 #: run, and the resolvability / degeneracy / calibrated-mass facts of its M0)
-_READING_COLUMNS = ("evidence_level", "evidence", "would_lift", "competitors_left", "tags", "context",
-                    "context_source", "claim", "resolvability", "sep_hwhm", "d_crit_hwhm", "degeneracy_density",
+_READING_COLUMNS = (*_SC.COLUMNS, "resolvability", "sep_hwhm", "d_crit_hwhm", "degeneracy_density",
                     "degeneracy_note", "ppm_error_cal", "ion_score_massfree")
 #: how far (x the merge window) a reading is followed off the gate's position: a
 #: file's own m/z of the line, or of the parent, may sit beyond one window from the

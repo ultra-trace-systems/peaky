@@ -222,8 +222,11 @@ def test_the_ppm_arms_pool_against_the_control_once_per_arm_and_lead_the_headlin
     assert "| shift +0.35 Da (blind below ~m/z 350 on an Orbitrap) |" in md
     assert "| shift +9 ppm |" in md and "| shift -9 ppm |" in md and "| ppm shifts pooled |" in md
     assert "| 150-200 | 1 | 0 | 0.0 | 1 | 2 | 50.0 |" in md
+    assert "| neutrals | levels 2c, 3c |" in md and "level 3c" not in md
+    assert "neutral established (2c, 3b, 3c, 4a, 4b) " in md and "(3c + 4a)" not in md
     page = SC.render_html([dict(card, row=row)], [row])
     assert "ppm shifts pooled" in page and "150-200" in page
+    assert ">levels 2c, 3c<" in page and ">level 3c<" not in page
 
 
 def test_the_headline_names_the_calibration_its_arms_ran_at(tmp_path, monkeypatch):

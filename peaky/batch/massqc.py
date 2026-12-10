@@ -418,15 +418,19 @@ def correction(v: dict) -> WaveFit | None:
 
 def fit_from_record(wave):
     """The correction a batch_summary['mass_axis']['wave'] record (or the object
-    itself) describes: a batch.axislock.AxisModel ('model': 'locks'), a
+    itself) describes: a batch.tofaxis.TofAxis ('kind': 'tof_axis': a TOF batch's axis), a
+    batch.axislock.AxisModel ('model': 'locks'), a
     batch.axisframe.FrameSet ('model': 'frame': per-item band steps around one lock
     model; apply it per item through `for_item`) or a WaveFit."""
     from peaky.batch import axisframe as AF
+    from peaky.batch import tofaxis as TA
     from peaky.batch.axislock import AxisModel
-    if wave is None or isinstance(wave, (AxisModel, WaveFit)):
+    if wave is None or isinstance(wave, (AxisModel, WaveFit, TA.TofAxis)):
         return wave
     if isinstance(wave, dict) and wave.get("model") == "locks":
         return AxisModel.from_dict(wave)
+    if isinstance(wave, dict) and wave.get("kind") == TA.KIND:        # a TOF batch's applied axis (batch.tofaxis)
+        return TA.TofAxis.from_dict(wave)
     frame = AF.from_record(wave)          # 'frame' (per-item band steps + one lock model) / 'frame_item'
     if frame is not None:
         return frame

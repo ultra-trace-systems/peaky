@@ -13,6 +13,12 @@ matches. Only a named entry can make level 3c; a class entry is a tag.
 lists that matched were activated (always active, a keyword in the batch /
 dataset / reagent label name, the pass-0 registry).
 
+Since scale 0.11.0, 3c needs a citable, versioned list. Each hit carries ``citation`` (levels.citations): a snapshot's version
+and source citation, or a registry entry's own citation -- 'citation pending' where the maintainer has not supplied it yet
+(``citation_status`` 'pending': it still names at 3c); `citable_hits` are the named entries
+that have one, `pending_hits` those of them still pending, `uncited_hits` the expert-only names (a named entry of a
+snapshot with no version or citation: a tag).
+
 `mode_flag` says where a named entry's recorded source mode or ion form
 contradicts or differs from the pair (a flag: it never blocks 3c).
 """
@@ -21,6 +27,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from peaky.assignment import reflists as RL
+from peaky.assignment.levels import citations as CI
 from peaky.assignment.levels.routes import fcounts, fkey
 
 # the activation fields RL.activate reads, in its argument order, as the context source names them
@@ -101,6 +108,7 @@ class ContextLists:
             # neutral: its entries are class entries whatever they are called.
             has_names = any((meta.get(f) or {}).get("name") for f in L.formulas)
             class_only = str(getattr(L, "family_scope", "compound")) == "class"
+            cite = CI.reflist_citation(L)              # the snapshot's version + source citation
             for f in L.formulas:
                 mf = meta.get(f) or {}
                 nm = mf.get("name") or ""
@@ -111,7 +119,9 @@ class ContextLists:
                 k = fkey(fcounts(f))
                 if k:
                     self.by_key[k].append(dict(id=f"reflist:{lid}", named=bool(nm), name=nm or "", how=how,
-                                               kind="named" if nm else "class"))
+                                               kind="named" if nm else "class", citation=cite if nm else "",
+                                               citation_status=CI.STATUS_CITED if (nm and cite) else ""))
+        cat_names = CI.catalog_names(cat, fkey, fcounts)
         for fam, table in _known_species(self.pol, context).items():
             if str(fam).startswith("contaminant:"):
                 continue          # a pass-0 contaminant loop is not a context list
@@ -124,8 +134,12 @@ class ContextLists:
                 if not k:
                     continue
                 named = scope == "compound"
+                # a compound-scope entry always names its compound -- cited, or 'pending'
+                cite, status = (CI.registry_cite(fam, f, str(label), cat_names, fkey, fcounts) if named
+                                else ("", ""))
                 self.by_key[k].append(dict(id=f"registry:{fam}", named=named, name=str(label) if named else "",
-                                           how=f"pass-0 registry ({self.pol})", kind="named" if named else "class"))
+                                           how=f"pass-0 registry ({self.pol})", kind="named" if named else "class",
+                                           citation=cite, citation_status=status))
 
     # ---- activation ----
     def _source_text(self, lid: str, L) -> str:
@@ -234,3 +248,20 @@ class ContextLists:
 
 def named_hits(hits) -> list:
     return [h for h in hits if h["named"]]
+
+
+def citable_hits(hits) -> list:
+    """The named entries a citable, versioned list carries (only these make 3c); a hit dict without the
+    `citation` key (built by hand) reads as cited."""
+    return [h for h in hits if h["named"] and h.get("citation", True)]
+
+
+def pending_hits(hits) -> list:
+    """The citable named entries whose citation is pending (a registry entry the user has not cited yet: it names
+    at 3c, tagged 'citation pending')."""
+    return [h for h in citable_hits(hits) if h.get("citation_status") == CI.STATUS_PENDING]
+
+
+def uncited_hits(hits) -> list:
+    """The named entries without a citable, versioned list (an expert or registry name: a tag, never 3c)."""
+    return [h for h in hits if h["named"] and not h.get("citation", True)]

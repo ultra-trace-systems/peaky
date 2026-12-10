@@ -191,7 +191,7 @@ def test_headline_stamped_shares_and_stamp_coverage(run):
 def _stamp_scale(run_dir: Path, levels: dict) -> None:
     """Write the evidence scale's columns on the merged ledger, as a run made with the scale does."""
     led = pd.read_csv(run_dir / "merged_ledger.csv")
-    lv = [levels.get((n, a), "4b") for n, a in zip(led.neutral_formula, led.adduct)]
+    lv = [levels.get((n, a), "4c") for n, a in zip(led.neutral_formula, led.adduct)]      # the ion only (the level gradient)
     for c in EV.COLUMNS:
         led[c] = ""
     led["evidence_level"] = lv
@@ -203,7 +203,8 @@ def _stamp_scale(run_dir: Path, levels: dict) -> None:
 def test_a_class_less_run_is_levelled_post_hoc_and_reads_na(run):
     lv = SC.levels_for(run, None, [])
     assert set(lv["level"]) == {"NA"} and set(lv["source"]) == {"post-hoc"} and len(lv) == 5
-    assert SC.level_vector(lv) == {"3c": 0, "4a": 0, "4b": 0, "5a": 0, "5b": 0, "reagent": 0, "NA": 5}
+    assert SC.level_vector(lv) == {"2c": 0, "3b": 0, "3c": 0, "4a": 0, "4b": 0, "4c": 0, "5a": 0, "5b": 0, "reagent": 0,
+                                   "NA": 5}
     assert {SC.claim_of(v) for v in lv["level"]} == {"not assessed"}
 
 
@@ -226,7 +227,8 @@ def test_the_in_core_level_is_preferred_and_its_na_survives_the_csv(run_dir):
     assert run.scale and run.ledger["evidence_level"].tolist().count("NA") == 1   # the literal bucket, not NaN
     lv = SC.levels_for(run, None, [])
     assert set(lv["source"]) == {"in-core"}
-    assert SC.level_vector(lv) == {"3c": 1, "4a": 0, "4b": 3, "5a": 0, "5b": 0, "reagent": 0, "NA": 1}
+    assert SC.level_vector(lv) == {"2c": 0, "3b": 0, "3c": 1, "4a": 0, "4b": 0, "4c": 3, "5a": 0, "5b": 0, "reagent": 0,
+                                   "NA": 1}
     assert lv.set_index("neutral").loc[A[0], "would_lift"] == "lift 3c"
 
 
@@ -253,7 +255,7 @@ def test_brightest_ranks_by_median_height_and_counts_the_unstamped(run_dir):
     ions, tracks, lv = SC.ion_table(run), SC.unstamped_tracks(run), SC.levels_for(run, None, [])
     b = SC.brightest(run, ions, tracks, lv, n=3)
     assert [r["neutral"] for r in b["rows"]] == ["C10H16O3", "C9H14O4", "C8H12O4"]
-    assert [(r["level"], r["claim"]) for r in b["rows"]] == [("3c", "identified"), ("NA", "not assessed"), ("4b", "ion")]
+    assert [(r["level"], r["claim"]) for r in b["rows"]] == [("3c", "identified"), ("NA", "not assessed"), ("4c", "ion")]
     assert b["m0_not_assigned"] == 0 and b["m0_not_identified"] == 1 and b["m0_not_assessed"] == 1
     # the batch's three brightest tracks overall: A 1000, B 500 and the 1-spectrum 500 track
     assert b["unstamped_in_top"] == 1
@@ -478,10 +480,10 @@ def test_decoy_ledger_counts_read_the_arm_levels_given_not_the_ledgers_own():
                         dict(base, peak_id="b", neutral_formula="C9H14O4", evidence_level="3c", tier="Candidate"),
                         dict(peak_id="r", role="reagent", tier=None, mz=62.0, height=1e5, adduct=None,
                              neutral_formula=None, ion_formula="NO3-", method=None, confidence=None, evidence_level=None)])
-    lv = pd.DataFrame(dict(neutral=["C10H16O4", "C9H14O4"], adduct=["[M-H]-"] * 2, level=["4b", "5b"]))
+    lv = pd.DataFrame(dict(neutral=["C10H16O4", "C9H14O4"], adduct=["[M-H]-"] * 2, level=["4c", "5b"]))
     st = lv.assign(level=["5a", "5b"])
     c = SC._ledger_counts(led, "f", lv, st)
-    assert c["m0"] == 2 and c["assigned"] == 1 and c["levels"]["4b"] == 1 and c["levels"]["5b"] == 1
+    assert c["m0"] == 2 and c["assigned"] == 1 and c["levels"]["4c"] == 1 and c["levels"]["5b"] == 1
     assert c["identified"] == 0 and c["by_claim"]["ion"]["pairs"] == 1 and c["strict"]["levels"]["5a"] == 1
     none = SC._ledger_counts(led, "f")
     assert sum(none["levels"].values()) == 0 and none["by_claim"]["tentative"]["pairs"] == 2   # no level: tentative

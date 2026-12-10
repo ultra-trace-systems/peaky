@@ -511,6 +511,24 @@ def test_the_13c_line_decides_a_sub_mda_alias_when_testable():
     assert "13C reads" in P.core._commentary(w, 3, "contaminant:fluorinated:gka")
 
 
+@pytest.mark.parametrize("edge, read, orbitrap, tof", [
+    (1.0, 11.5, {0}, {0}),       # a deficit for C20: charged on both
+    (100.0, 20.0, {1}, set()),   # C12's line 1.6x its share but dim (prior ceiling ~9x): the TOF floor, no charge
+    (1.0, 20.0, {1}, {1}),       # the same excess bright (ceiling ~1.5x): the TOF model still charges C12
+])
+def test_on_a_tof_the_13c_alias_term_is_one_sided_against_the_m1_model(edge, read, orbitrap, tof):
+    """A TOF line reads high, more so the dimmer it is: each alias reads its count off the whole +1 share,
+    a deficit is charged as before and an excess only where the run's M+1 model contradicts it."""
+    line = (2000.0, 2000.0 * 0.0107 * read, None, None, None)
+    for cls, want in (("orbitrap", orbitrap), ("tof", tof)):
+        cfg = _cfg(floor=60.0, cls=cls)
+        cfg.noise_edge_cps = edge
+        pen, note = FL.c13_alias_penalties(_alias_scored(), line, cfg)
+        assert set(pen) == want, cls
+        if cls == "tof" and want:
+            assert "TOF M+1 model" in note
+
+
 @pytest.mark.parametrize("line, cfg", [
     ((200.0, 200.0 * 0.0107 * 11.5, None, None, None), dict(floor=60.0)),   # untestable: 13C under the floor
     ((2000.0, 2000.0 * 0.0107 * 30, None, None, None), dict(floor=60.0)),    # contradicts both
@@ -680,7 +698,7 @@ def test_pass3_hands_the_13c_lines_to_the_fluorinated_family_only(monkeypatch):
     monkeypatch.setattr(DIR, "_mech_ids_for", lambda client, adducts: [])
     monkeypatch.setattr(DIR, "_context_filter", lambda formulas, profile, rejected=None: set(formulas))
     monkeypatch.setattr(IO, "score_candidates", lambda *a, **k: pd.DataFrame())
-    monkeypatch.setattr(DIR, "arbitrate", lambda scored, cfg, profile=None, *, c13_alias=None:
+    monkeypatch.setattr(DIR, "arbitrate", lambda scored, cfg, profile=None, *, c13_alias=None, **kw:
                         seen.append(c13_alias) or {"winners": pd.DataFrame()})
     methods = []
     monkeypatch.setattr(DIR, "commit_winners",

@@ -98,8 +98,8 @@ MS2 for the degenerate halogen families; fold the zero-event ambient discriminan
 clustering. ¹⁵NO₃⁻ ~57% signal explained (rest = mass-degenerate + reagent background).
 
 ### CP RECOVERY — known species the server scores too low to anchor (2026-06-21, follow-up)
-User asked: chlorinated paraffins that fail on a low server score should still assign "with
-user override." Root-caused live: for ¹⁵N-labelled poly-Cl the server's aggregate
+Goal: chlorinated paraffins that fail on a low server score should still assign, overriding
+the server score. Root-caused live: for ¹⁵N-labelled poly-Cl the server's aggregate
 `compound_score` collapses (¹⁴N phantom lines + wide Cl envelope), so under `possible_match_
 threshold` (0.4) `match_compounds` returns the base ion **UNANCHORED** (no `sample_peak_id`,
 ppm NaN). `run_pass0_known`'s main loop iterates only server-anchored bases, so those
@@ -120,7 +120,7 @@ suite green. A manual analyst force-list was deferred (auto-recovery covers the 
 COMMITTED in **ed2001a** (with the two audit fixes + cutoff below).
 
 ### AUDIT OVER-CLEARING — identified peaks wrongly dumped to unexplained (2026-06-21, follow-up 2)
-User: "isotopologues that weren't assigned even though they were identified ended in unexplained."
+Symptom: isotopologues the server identified but the run did not assign ended in unexplained.
 Quantified on the ¹⁵NO₃⁻ batch: ~4.3% of unexplained SIGNAL was server-`[15N]`-tagged peaks our
 pipeline left unexplained. Per-pass checkpoint trace (assign.run `checkpoint_dir=`) on <sample> found
 TWO over-aggressive audit clears (both in `passes.audit_isotopes` / `demote_carbon_inconsistent`):
@@ -138,7 +138,7 @@ TWO over-aggressive audit clears (both in `passes.audit_isotopes` / `demote_carb
      BRIGHT ¹³C, so it still fires (C19-vs-C11 test preserved).
 **Residual** `[15N]` (~8k signal, led by C3H4N2O3 @5005cps) is NOT a clearing bug: it's
 `_context_filter` plausibility (high-N-density small formulas) + sub-`height_cutoff` peaks (e.g.
-C15H26O4 @180cps). User reviewed: C3H4N2O3 is plausible, LEFT AS-IS (no plausibility-filter change).
+C15H26O4 @180cps). Reviewed: C3H4N2O3 is plausible, LEFT AS-IS (no plausibility-filter change).
 
 **`height_cutoff` default 500→100** (PassConfig + assign.py CLI): the `mascope-assign` batch CLI
 already defaulted to 100, so per-sample `assign.run()` defaults (used in tests/dev) now match the
@@ -157,8 +157,8 @@ session-5 "no-op on real data" bug is now moot for this batch (the leak was the 
 not deep halogen tails). Diagnostic scratch was in <output>/<ckpt>/ (cleaned).
 
 ### REPRODUCIBILITY INDEX + time-series query (2026-06-22, follow-up 3)
-User: the per-batch `<reagent>_ts.parquet` holds the full peak×time table (all peaks, assigned +
-unassigned) — could we index the skill so runs are reproducible? Built (new `provenance.py`):
+The per-batch `<reagent>_ts.parquet` holds the full peak×time table (all peaks, assigned +
+unassigned); an index of each run makes runs reproducible. Built (new `provenance.py`):
 - **`provenance.record_run`** wired into `pipeline.run_batch` (runs last, best-effort, never fatal):
   writes **`run_manifest.json`** into every run dir — code identity (git commit+dirty, package
   version, per-module sha1 hashes, python+dep versions), input (dataset/batch/sample_ids + **ts
@@ -290,7 +290,7 @@ no live re-run — regenerated from the canonical demo-assign/<tag>/ ledgers via
   artifact of one run (xlsx + matplotlib PDF/PNG metadata) shares it. So the bytes are deterministic
   GIVEN the inputs+time — same-time re-run = byte-identical (0 diffs across hash seeds, verified), a
   later run carries a later stamp (NOT frozen: folder id / cover / xlsx / PDF all agree, e.g. all
-  ...123822Z). User correction: timestamps & report ids SHOULD differ across runs at different times;
+  ...123822Z). Correction: timestamps & report ids SHOULD differ across runs at different times;
   only the scientific CONTENT must be reproducible. test_cluster 38. Harness `/tmp/determinism_test.py`.
   **The live `match_compounds` assignment is the ONLY non-deterministic part of a from-scratch run**
   (server-side; ±2 amine re-reads between two live runs) — all local code is deterministic given inputs.
@@ -298,7 +298,7 @@ no live re-run — regenerated from the canonical demo-assign/<tag>/ ledgers via
   methods]`. Full suite green (26 test files). **STILL NOT folded:** enrichment-colored VK
   (scratch); the offsets_ppm=null in batch_summary (IO.estimate_offset returns None — jitter_summary
   has the real per-file offsets; live-path only, low priority).
-- ROUND 5 (commits 96773c4 + f423de6, user-spotted from screenshots). (a) `render_changers` (the
+- ROUND 5 (commits 96773c4 + f423de6, spotted from screenshots). (a) `render_changers` (the
   "Large standalone changes" section) rebuilt for FEW channels: was a native-sized strip with empty
   columns + colliding log y-tick labels; now **A4-PORTRAIT page(s)** like the other cluster figures
   (out_prefix + paginated, returns list; pdf_report.changers embeds fit-to-A4 not native; driver passes
@@ -339,7 +339,7 @@ that clears after 15-30 min of NO traffic (polling EXTENDS it). For a blocked li
   fell back to [M-H]- = wrong polarity).
 - `cluster.py` — TIC/reagent-norm log-correlation, COMPLETE linkage r>0.6, signed distance
   (anti-phase stays apart) → `render_a4` A4-portrait paginated panels (ALL clusters + a
-  "remaining peaks" overview); `cluster_rows(maxc=None)`. **FLATNESS GATE (NEW, user 2026-06-20):**
+  "remaining peaks" overview); `cluster_rows(maxc=None)`. **FLATNESS GATE (NEW, 2026-06-20):**
   `split_varying(traces, cols, cv_min=FLAT_CV)` pulls flat traces (cv<`FLAT_CV`=0.30) OUT before
   correlation clustering — flat traces have no reliable shape so their pairwise r is noise and they
   shattered into many spurious n3-4 clusters. The flat set is bunched into ONE `render_flat_panel`
@@ -349,7 +349,7 @@ that clears after 15-30 min of NO traffic (polling EXTENDS it). For a blocked li
   CHANGING set is already cv≥0.30 so it IS the varying side (unchanged). `FLAT_CV` is the tunable knob
   (unassigned median cv 0.16, so 0.30 is aggressive — keeps only clear movers; lower it to keep weak
   coherent families). Driver also nukes stale `clusters_*_p*.png` first (shorter run can't orphan pages).
-  **SHAPE-CLUSTER REDESIGN (user 2026-06-20 — "varying clusters in the flat panel"):** the per-trace
+  **SHAPE-CLUSTER REDESIGN (2026-06-20 — varying clusters sat in the flat panel):** the per-trace
   cv/transient gate CAN'T see coherence (a synchronized burst barely moves a single trace's cv), so it
   left real co-varying burst families in the flat bucket. NEW assigned path (run_clusters CHANGING):
   cluster ALL bright organic ion-channels (no cv gate) on **RAW** log-correlation — NOT reagent-norm,
@@ -358,23 +358,23 @@ that clears after 15-30 min of NO traffic (polling EXTENDS it). For a blocked li
   folds near-identical-shape clusters (COMPLETE linkage on centroids; average/single CHAIN distinct
   shapes into a blob). The non-clustering remainder + Si = the flat panel. Ur: 75 raw→60 merged families
   covering 673, flat panel 924→567 and now GENUINELY flat (bursts at h0.7-1.5 are their own families;
-  big clusters are the h0.2 decay). Cost: ~18 cluster pages (user wanted all signal dissected). The
+  big clusters are the h0.2 decay). Cost: ~18 cluster pages (all signal is dissected). The
   per-trace `trace_varies`/`trace_dynamic_range`/`split_varying`/`FLAT_CV`/`PEAK_RANGE` now serve only
   the UNASSIGNED path. `merge_similar` test added (cluster 29).
-  **FLAT-CLUSTER DEMOTION (user 2026-06-20 — listed ~33 'flat' clusters):** some clusters PASS the
+  **FLAT-CLUSTER DEMOTION (2026-06-20 — a review listed ~33 'flat' clusters):** some clusters PASS the
   correlation cut (members co-vary) but the FAMILY MEAN is flat (correlated background riding the same
   tiny jitter). General rule = a CLUSTER-LEVEL flatness test: `cluster.cluster_flatness(members, traces)`
   = smoothed max/median of the member-MEAN raw trace; `split_flat_clusters(rows, traces,
   range_min=FLAT_CLUSTER_RANGE=1.4)` demotes clusters whose mean doesn't move into the flat panel.
-  Threshold from data: user-flagged flat clusters sat at mean-DR 1.04-1.35, real families ≥1.48 (gap
-  ~1.4); the metric also caught flat clusters the user missed (general, not their exact list). Ur: 60
+  Threshold from data: the listed flat clusters sat at mean-DR 1.04-1.35, real families ≥1.48 (gap
+  ~1.4); the metric also caught flat clusters the list missed (general, not that exact list). Ur: 60
   merged → **16 dynamic families** (decay + bursts) + 44 flat clusters (234 ch) demoted; flat panel
-  567→801 (still flat); all 33 user IDs demoted. Driver renders only dynamic rows; CSV/workbook = dynamic
+  567→801 (still flat); all 33 listed IDs demoted. Driver renders only dynamic rows; CSV/workbook = dynamic
   only; flat panel = remainder + flat-cluster members + Si. `cluster_flatness`/`split_flat_clusters`
   tested (cluster 32).
-  **BIG STANDALONE CHANGERS (user 2026-06-20 — "some traces increase by a lot, x10, I'm interested in
-  those, not others"):** the user does NOT want the weak common-mode event tail (rejected TIC-norm:
-  "small changes get exaggerated"); they want the channels that change DRAMATICALLY on their own.
+  **BIG STANDALONE CHANGERS (2026-06-20 — traces that rise by a lot, ~x10, on their own):** the
+  target is NOT the weak common-mode event tail (TIC-norm rejected: it exaggerates small changes);
+  it is the channels that change DRAMATICALLY on their own.
   `cluster.big_changers(traces, cols, grid, fold_min=BIG_CHANGE_FOLD=3.0)` = single channels whose
   smoothed(w2) max/median ≥ fold (~≥5-10× raw), no family needed; `render_changers` = small-multiples,
   one mini-plot per channel (raw cps log y, full-timeline x, titled `formula+adduct  N× · peak h`).
@@ -382,8 +382,8 @@ that clears after 15-30 min of NO traffic (polling EXTENDS it). For a blocked li
   panel. New report SECTION `changers` (after families). Br: 4 (C19H28O6−H 7× spike@h0.1, C20H32O7 4×,
   C3H4O4 3×, C9H16O8 3× — the early-event over-responders); Ur: 1. Threshold tunable (BIG_CHANGE_FOLD).
   cluster tests 36. NOTE: these are the weak-event-tail over-responders — too noisy to cluster, but
-  individually a big fold, which is what the user cares about.
-- **PER-ION CLUSTERING + CHANNEL-AGREEMENT QC (NEW, user 2026-06-20):** assigned analytes now cluster
+  individually a big fold, which is what this section is for.
+- **PER-ION CLUSTERING + CHANNEL-AGREEMENT QC (NEW, 2026-06-20):** assigned analytes now cluster
   PER ION CHANNEL (formula+adduct), NOT the per-neutral SUM, because a neutral's channels often diverge
   in time — `analyte_viz.channel_agreement` showed **Ur 44% / Br 22%** of multi-channel neutrals have
   their TWO BRIGHTEST channels disagree (r<0.4); reagent-cluster ions (urea/Br-cluster) track
@@ -394,11 +394,11 @@ that clears after 15-30 min of NO traffic (polling EXTENDS it). For a blocked li
   (match-score), ion-count DROPPED. `cluster.write_cluster_workbook` → per-cluster XLSX (summary sheet +
   ONE TAB PER CLUSTER: neutral_formula / channel / m/z / match_score / tier / median_cps / cv).
   `channel_agreement_<tag>.csv` QC output. The families report page notes members=ion-channels.
-- **RUN VERSIONING (NEW, user 2026-06-20):** every set of outputs goes in its OWN timestamped folder
+- **RUN VERSIONING (NEW, 2026-06-20):** every set of outputs goes in its OWN timestamped folder
   so a re-run never overwrites a prior one. `pipeline.slugify/run_stamp/run_id/make_run_dir` →
   `<output>/<batch-slug>_<YYYY-MM-DDTHHMMSSZ>/` (folder name == run id; pass ONE
   `datetime.now(timezone.utc)` per run so folder/id/cover all agree). **Timestamps are UTC** (folder
-  `…Z`, cover `… UTC`) — user 2026-06-20 caught that the run env clock was UTC+3 (EEST) while theirs was
+  `…Z`, cover `… UTC`) — on 2026-06-20 the run env clock was UTC+3 (EEST) while the data clock was
   UTC+1, so a local-time stamp came out 2h off the file dates; UTC is unambiguous. `run_stamp` converts a
   tz-aware `when` to UTC and assumes naive = UTC. `pdf_report.build(run_id=)` stamps the cover (title
   page) with the Report ID and a date+TIME-UTC `generated` line. Orchestrator `run_peaky.py <tag>`
@@ -420,24 +420,24 @@ that clears after 15-30 min of NO traffic (polling EXTENDS it). For a blocked li
   plots, ONE PER repeat-unit FAMILY (alkyl CH2 / oxidation O,CO,CO2,H2O,C2H2O / alkoxylate
   C2H4O,C3H6O / siloxane C2H6OSi / fluorinated CF2), each rotated to its own base so that family's
   homologous series FLATTEN into horizontal ladders, over a grey cloud of every assigned neutral +
-  a family-rollup bar. Format chosen w/ user: grey cloud (not DBE/backbone-coloured), per-family
+  a family-rollup bar. Format chosen: grey cloud (not DBE/backbone-coloured), per-family
   small-multiples (not 1 CH2 panel, not coloured-by-family ladders), full y-range. Pure
   `detect_series` / `family_summary` / `kmd`; needs only `neutral_formula` (merged OR single-file
   ledger). CH2-over-detection handled by highlighting only the longest `top_chains=10` series
   ≥`highlight_min_len=5` per panel. Test `tests/test_gka_figure.py` (13 checks). Built into the demo
-  Ur+Br reports (`<output>/` has the iteration PNGs v1→v5). **v5 (user review):**
+  Ur+Br reports (`<output>/` has the iteration PNGs v1→v5). **v5 (review):**
   each panel now highlights ONLY its own base-unit series (every ladder horizontal by construction —
   a TILTED line had meant a folded-in non-base unit, e.g. C3H6O under the C2H4O base); EMPTY families
   (siloxane/CF2 on the demo) are DROPPED via a dynamic ceil((n+1)/2)×2 grid; the rollup bar is now
   base-unit-consistent with the panels (oxidation = 72 O-series, not the 251 O+CO+CO2+H2O family count).
-  **v6 (user 2026-06-20 — "siloxanes weren't in GKA"):** CONTAMINANT families (siloxane→Si, fluorinated→F)
+  **v6 (2026-06-20 — siloxanes were missing from the GKA):** CONTAMINANT families (siloxane→Si, fluorinated→F)
   now have an `element` field and are ELEMENT-based, not ladder-based — the 16 Ur siloxanes were assigned
   but never formed a ≥4-rung C2H6OSi ladder (longest run = 3 siloxanols / D3-D4 pair), so the empty panel
   was dropped. Now `present_families` keeps a contaminant panel whenever ≥`MIN_ELEMENT`(3) element-bearing
   peaks exist; `_panel` highlights EVERY Si/F-bearing peak + connects whatever short ladders exist
   (min_len 2). `element_members`/`present_families` exported + tested. Ur now shows siloxane (16, 3 ladders);
   Br shows siloxane + fluorinated (12 F). Organic families unchanged (still need a ≥min_len ladder).
-  **v7 (user 2026-06-20 — "if there is no series shouldn't plot in GKA"):** REVERSED the pure
+  **v7 (2026-06-20 — no series, no GKA panel):** REVERSED the pure
   element rule — a contaminant family is now shown ONLY if it forms a series (`present_families`:
   contaminant needs a ≥`contam_min_len`=2 ladder under its base, not just ≥MIN_ELEMENT element-bearing
   peaks; MIN_ELEMENT removed). So Br's 12 F-bearing (assorted mass-fits, 0 CF2 ladders) NO LONGER plot
@@ -500,7 +500,7 @@ corroboration). What was built:
   diff and fell through to the [M-H]- default). `detect_composites` GATED on a
   halogen adduct (misfires without one). pass-0 known-species is a no-op in
   positive mode.
-- **-2 ppm "be aware" (user)**: the source sits at a uniform **-2.45 ppm (sigma
+- **-2 ppm offset**: the source sits at a uniform **-2.45 ppm (sigma
   0.27)**. Reported `ppm_error` stays RAW (you SEE -2.4); the pipeline re-centers
   every quality gate on -2.45. THREE offset bugs fixed (a 0-centered ppm gate
   broke calibration/tiers at a large offset): (1) `passes.calibrate` selects the
@@ -516,7 +516,7 @@ corroboration). What was built:
   batch peaks): **580 flat-background / 91 intermediate / 30 ambient** (~83% flat
   -- the no-reagent background character the ROADMAP predicted).
 - **Br-reference regression: PASSED (live, 2026-06-16).** The v48 sample
-  `<sample-id>` is 404 on <server>, but the user pointed out the SAME physical
+  `<sample-id>` is 404 on <server>, but the SAME physical
   sample lives in dataset "<dataset>" / batch "<batch>" at **08:21:59 = `<sample-id>`** (just a different server copy).
   Full run on it: **22/22 flagships present + 0 junk** (offset-aware
   check_flagships). This sample sits at **-1.99 ppm** (vs the old -0.6 ppm copy) --
@@ -532,8 +532,8 @@ corroboration). What was built:
   (bounds judged vs the median-ppm backbone center, so a different-server copy
   passes). +3 tests (io_mascope estimate_offset, passes pass-0 offset gate).
 
-### ✅ DONE (2026-06-16, user-requested): siloxane ladder ASSIGNED + analyte cluster
-Outputs now `<output>/`. Two follow-ups the user asked for:
+### ✅ DONE (2026-06-16): siloxane ladder ASSIGNED + analyte cluster
+Outputs now `<output>/`. Two follow-ups:
 **(A) Assign the characterized PDMS/siloxane ladder.** The 36% unexplained was
 dominated by a PDMS ladder spaced by **+74.0186 = C2H6OSi** (the server even fit
 684 as a Si10 monster). It's mass-DEGENERATE per peak: at the -2.45 ppm offset a
@@ -579,7 +579,7 @@ FINDINGS.md; superseded outputs <run>/v3/v4/.
    (offset-BLIND) so an off-trend mass-coincidence out-scores the true formula,
    WINS, then is z-rejected -> peak left unexplained; (f) `check_flagships` fixed
    bound. RULE: every ppm judgement is relative to the calibrated/rough center,
-   never 0. Reported ppm stays RAW (the user still SEES the offset).
+   never 0. Reported ppm stays RAW (the offset stays visible).
 2. **Self-calibration runs too late for the early passes.** pass-0/pass-1 commit
    BEFORE the pass-1 self-cal. Fix = a rough pre-calibration from the sample's OWN
    server matches (`io_mascope.estimate_offset` -> `cfg.prior_offset`) to seed the
@@ -729,7 +729,7 @@ peaks to a best guess but adds no locked IDs.
   twin is non-discriminating, so leaving it unattached is correct for tiering);
   M3 (mostly resolved by H4); M5 (report molecular vs non-molecular separately).
 
-### KEY METHOD LESSON (user, 2026-06-13): always enforce DBE + isotope count
+### KEY METHOD LESSON (2026-06-13): always enforce DBE + isotope count
 The server `cheminfo` enumerator does NOT enforce DBE -- a raw cheminfo re-score
 returns valence-impossible "fits" (C5H12F13O DBE=-6.5, F14H11N3O no-carbon) that
 look high-scoring but are nonsense. Use the LOCAL grid (DBE/Senior/O-cap enforced)
@@ -790,7 +790,7 @@ time-series co-variation.
   residual (M+2/M0, M+4/M+2 ~ Br/BrCl/Br2). The silanediol n>=3 rungs are
   ~30–45% co-eluting BrCl/Br — formula (Si4, proven by +74.0188 rung spacing)
   AND prediction (binomial, Mascope agrees) are BOTH correct; the PEAK is mixed.
-- **Composite de-blending** (`passes.split_composites`, user-designed). The
+- **Composite de-blending** (`passes.split_composites`). The
   owner keeps `assigned_fraction` of its measured height; the co-eluting
   compound becomes a SYNTHETIC `<id>.2` sub-peak at the same m/z (synthetic=True,
   host_peak_id->host, carries co_height + co_halogen). Signal conserved:
@@ -832,7 +832,7 @@ time-series co-variation.
   ~129k cps) + trace HBr. Server has +Br-/+Br2-/+Br3- mechanisms. [M+Br3]- must
   NOT be a blanket scoring channel (timed out batches, lost 40 base M0s incl.
   TFA). OPEN: the [M+HBr+Br]- vs covalent-monobromo [M+Br]- LABEL choice for
-  di-bromide cores is the user's call (same ion; 480-cps HBr.Br- argues for
+  di-bromide cores is an open choice (same ion; 480-cps HBr.Br- argues for
   covalent-monobromo). Left as-is pending decision.
 
 ## Next steps, in priority order
@@ -845,8 +845,8 @@ time-series co-variation.
    recovered-ion 81Br twins (e.g. 335.07 = the twin of 333.07 = C14H22O4 [M+Br]-)
    as `iso_child`. STILL DELIBERATELY DEFERRED: attaching corroborates the
    recovery, so H3 would spare it from the Candidate cap, contradicting the
-   intended Candidate outcome. Only do it if the user wants those twins off the
-   residual AND accepts the tier consequence. **M3** (symmetric artifact split)
+   intended Candidate outcome. Only worth doing if those twins should come off the
+   residual AND the tier consequence is accepted. **M3** (symmetric artifact split)
    is largely resolved by H4. Nothing here is blocking; the real remaining unlock
    is time-series (step 3).
 1. **Name the composite co-components** (the open de-blending step). The
@@ -854,8 +854,8 @@ time-series co-variation.
    halogen constraint (the silanediol rungs host ~9k-cps BrCl sub-peaks). Build
    a constrained match on them (halogen pinned, mass fixed) to NAME the
    co-component → this formally allows TWO M0 owners per peak (the data model
-   supports it: distinct peak_id, host link, fractional signal). DESIGN CALL the
-   user flagged: do we commit the `.2` peak as a second M0?
+   supports it: distinct peak_id, host link, fractional signal). OPEN DESIGN
+   QUESTION: do we commit the `.2` peak as a second M0?
 2. **Add dinitrophenol C6H4N2O5 [M-H]- (183.0047, 808 cps, -0.24 ppm, DBE 6)**
    to the pass-0 known-atmospheric list. A genuine missed nitroaromatic tracer
    (verified credible during the v41 row analysis; the ONE solid new name from

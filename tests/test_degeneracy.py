@@ -148,6 +148,18 @@ def test_opened_families_reads_declared_reagent_evidence_and_commits():
     assert D.opened_families(None, None, None, None) == ()
 
 
+def test_a_declared_family_with_run_channels_is_named_only_by_a_committed_row():
+    """ambient-air declares organosulfur_34s_anion, which pass 3 runs only on a nitrate run's own channels:
+    the declaration alone names it nowhere; a committed row of it does."""
+    amb = X.get_context("ambient-air")
+    assert "organosulfur_34s_anion" in amb.pass3_families
+    assert "organosulfur_34s_anion" not in D.opened_families(amb, None, None, None)
+    led = _ledger([("P", "C6H10O2S", "[M-H]-")])
+    assert "organosulfur_34s_anion" not in D.opened_families(amb, None, None, led)
+    led.loc[led.peak_id == "P", "method"] = "contaminant:organosulfur_34s_anion"
+    assert D.opened_families(amb, None, None, led)[-1] == "organosulfur_34s_anion"
+
+
 def test_fluorine_counts_only_where_the_file_opened_it():
     pfoa = [("P", "C8HF15O2", "[M-H]-")]
     closed = _measure(pfoa, context="ambient-air", adducts=NITRATE)["P"]

@@ -30,7 +30,7 @@ from peaky.assignment import fluorine as FL
 from peaky.assignment import ledger as L
 from peaky.assignment import tiers as T
 
-__version__ = "0.7.0"   # the off-budget demote keeps an isotope element its own line confirms; the carbon-cluster rule spares C=O / N=O unsaturation (hetero_unsaturated); 0.6.2 skeleton_reliance / rests_on_skeleton (the tier cap's predicate); 0.6.1 a peak gate_element_evidence clears is locked; 0.6.0 NOx-skeleton readings (profile=); 0.5.0 the element-evidence gate (gate_element_evidence); 0.4.0 element-budget demote (demote_off_budget); 0.3.0 carbon-cluster rule: F no longer exempts
+__version__ = "0.7.1"   # b4: a whole-cluster halogen row reads its Br and Cl on the batch HC0 target pass at its line; 0.7.0 the off-budget demote keeps an isotope element its own line confirms; the carbon-cluster rule spares C=O / N=O unsaturation (hetero_unsaturated); 0.6.2 skeleton_reliance / rests_on_skeleton (the tier cap's predicate); 0.6.1 a peak gate_element_evidence clears is locked; 0.6.0 NOx-skeleton readings (profile=); 0.5.0 the element-evidence gate (gate_element_evidence); 0.4.0 element-budget demote (demote_off_budget); 0.3.0 carbon-cluster rule: F no longer exempts
 
 # thresholds (loose on purpose — flag the clear coincidences only)
 N_HIGH_OC = 3       # N>=3 combined with...
@@ -585,7 +585,14 @@ def _own_lines_lift(ledger: pd.DataFrame, i, neutral: str, adduct, profile, line
     neutral then passes the budget with those caps lifted (and fluorine's,
     where `cf2`: its CF2 step is committed, or its CF2 ladder is full); else None. The parent line is
     the row's own (its height x assigned_fraction on a composite), on the
-    ion's all-light m/z."""
+    ion's all-light m/z.
+
+    A row of the whole-cluster halogen family (tiers.HALCLUSTER_METHOD) reads
+    its Br and Cl on the batch's HC0 target pass at the line, for the ion's
+    (Br, Cl) set (halclusters.target_pass, substitution b4): a per-file 37Cl
+    line blended into the 81Br one cannot be read on its own, and the whole
+    cluster is the evidence the route committed it on. Any other over-cap
+    element still needs its own line."""
     from peaky.assignment import satellites as SAT
     from peaky.chem import contexts as X
     nc = C.parse_formula(neutral)
@@ -607,8 +614,15 @@ def _own_lines_lift(ledger: pd.DataFrame, i, neutral: str, adduct, profile, line
         return None
     if not (pd.notna(mz0) and np.isfinite(mono) and abs(float(mz0) - mono) <= SAT.EE_MONO_DA):
         return None          # committed on a heavy isotopologue: its lines are not where we look
+    tp = None
+    if "method" in ledger.columns and SAT.base_method(ledger.at[i, "method"]) == T.HALCLUSTER_METHOD:
+        from peaky.batch import halclusters as HC
+        tp = HC.target_pass(float(mz0), int(ion.get("Br", 0)), int(ion.get("Cl", 0)))
     seen = []
     for el in over:
+        if el in ("Br", "Cl") and tp is not None and tp["kind"] == "supported":
+            seen.append(f"{el}{nc[el]}: {tp['why']}")
+            continue
         # the line must show the ion's whole count, so a count one over the cap
         # (or beside the reagent's own halogen) is read against the smaller one
         v = SAT.own_line(lines[0], lines[1], mz0, h0, ion, el, window_ppm=win)
@@ -843,6 +857,66 @@ def gate_element_evidence(ledger: pd.DataFrame, *, profile, curated=frozenset(),
         f"{out['si_ladder_kept']} Si rows pinned by a siloxane step")
     out["instrument_class"] = klass
     out["calibration"] = ctx.cal.describe() if klass == "orbitrap" else None
+    return out
+
+
+#: the clear reason of `clear_off_hard_budget` (commentary / blocked_by prefix)
+HARD_BUDGET_REASON = "hard element budget"
+
+
+def clear_off_hard_budget(ledger: pd.DataFrame, *, check, label: str = "?", audit=None, log=print) -> dict:
+    """CLEAR (L.clear_assignment) every unlocked M0 whose neutral fails the
+    run's HARD element budget -- `check`, passes.hard_budget_check's predicate
+    (the context plus its declared families; a curated formula passes) -- the
+    backstop behind the proposers that apply it at their source (passes 4, 6, 7).
+    A context declares its budget hard when it states what the gas supply can
+    make (ContextProfile.hard_element_budget: a clean chamber adds no SO2, NOx or
+    halogen), so a formula outside it is not a weak reading to demote, as
+    `demote_off_budget` does under an ordinary budget, but no reading: any route
+    that stored one (a contaminant family opened on series evidence, a rescue)
+    is undone here, before degeneracy and the tiers read the ledger. Pass-0 and
+    ion-only rows are exempt (their own curated rules), locked rows are left
+    (and counted). The peak is not locked: a curated reading may still claim it.
+    `check` None (an ordinary budget) is a no-op. Returns counts; one audit row
+    per cleared peak."""
+    out = {"hard_budget_cleared": 0, "hard_budget_locked_kept": 0}
+    if check is None or ledger is None or not len(ledger) or "role" not in ledger.columns:
+        return out
+    from peaky.assignment import satellites as SAT
+    has_locked = "locked" in ledger.columns
+    todo = []
+    for i in _m0_index(ledger):
+        neutral = ledger.at[i, "neutral_formula"]
+        if not isinstance(neutral, str) or not neutral.strip():
+            continue
+        # the proposer's own method: a re-arbitrated pass-0 row keeps its exemption
+        method = SAT.base_method(ledger.at[i, "method"]) if "method" in ledger.columns else ""
+        if method.startswith(_EXEMPT_METHODS):
+            continue
+        keep, why = check(neutral)
+        if keep:
+            continue
+        if has_locked and L._truthy(ledger.at[i, "locked"]):
+            out["hard_budget_locked_kept"] += 1
+            continue
+        todo.append((i, neutral, why))
+    for i, neutral, why in todo:
+        before = str(ledger.at[i, "tier"]) if "tier" in ledger.columns else ""
+        reason = f"{HARD_BUDGET_REASON}: {neutral} outside the {label} element budget ({why})"
+        try:
+            L.clear_assignment(ledger, ledger.at[i, "peak_id"], reason=reason)
+        except L.LedgerError:
+            continue
+        out["hard_budget_cleared"] += 1
+        if audit is not None:
+            audit.append({"mz": ledger.at[i, "mz"] if "mz" in ledger.columns else None,
+                          "neutral_formula": neutral, "before_tier": before,
+                          "after_tier_or_role": L.ROLE_UNEXPLAINED, "reason": reason,
+                          "evidence": str(why or ""), "degeneracy_note": "", "n_iso": 0})
+    if out["hard_budget_cleared"] or out["hard_budget_locked_kept"]:
+        log(f"[element_evidence] hard {label} element budget: cleared {out['hard_budget_cleared']} "
+            f"off-budget commit(s)" + (f", {out['hard_budget_locked_kept']} locked kept"
+                                       if out["hard_budget_locked_kept"] else ""))
     return out
 
 

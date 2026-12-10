@@ -207,6 +207,10 @@ def decompositions(space: "Space", counts: dict, neutral, adduct, adducts) -> li
     return out
 
 
+#: `Space.open_window`: the Van Krevelen windows opened to these bounds (each kept where it is wider)
+OPEN_WINDOWS = {"h_to_c": (0.0, 4.0), "o_to_c": (0.0, 4.0), "n_to_c": (0.0, 2.0), "dbe_to_c": (0.0, 2.0)}
+
+
 class Space(DG.EnumerationSpace):
     """The run's enumeration space: ``reagent`` (a profile name, its adducts
     are the channels), ``context`` (a context name), the run's active reference
@@ -252,7 +256,8 @@ class Space(DG.EnumerationSpace):
         (``degeneracy._space_reason``: the FIRST profile's reason)."""
         r = self._reason.get(neutral, 0)
         if r == 0:
-            r = self._reason[neutral] = DG._space_reason(neutral, self.profiles, self.curated)
+            r = self._reason[neutral] = DG._space_reason(neutral, self.profiles, self.curated,
+                                                         hc0_sets=getattr(self, "hc0_sets", frozenset()))
         return r
 
     def plausible_neutral(self, counts: dict) -> tuple[bool, str]:
@@ -282,6 +287,66 @@ class Space(DG.EnumerationSpace):
         ``channels`` within [lo_ppm, hi_ppm] at ``mz`` (the reading nearest the
         window's midpoint represents its ion)."""
         return DG.enumerate_window(mz, lo_ppm, hi_ppm, channels, self)
+
+    def open_window(self):
+        """This space with every profile's Van Krevelen windows (H/C, O/C, N/C, DBE/C) opened to OPEN_WINDOWS --
+        element caps, the minimum-carbon rules, the curated formulas and Senior's rule kept: what the context
+        WINDOW alone keeps out (the TOF test set discloses a level that depends on it). Memoised."""
+        hit = self.__dict__.get("_open")
+        if hit is not None:
+            return hit
+        profs = []
+        for prof in self.profiles:
+            kw = {}
+            for name, (lo, hi) in OPEN_WINDOWS.items():
+                cur = getattr(prof, name, None)
+                if cur is not None:
+                    kw[name] = (min(cur[0], lo), max(cur[1], hi))
+            profs.append(dataclasses.replace(prof, **kw) if kw else prof)
+        sp = object.__new__(type(self))
+        sp.__dict__.update({k: v for k, v in self.__dict__.items() if k != "_open"})
+        sp.profiles = profs
+        sp._ok, sp._ion, sp._reason, sp._relaxed = {}, self._ion, {}, {}
+        sp._build_spaces()
+        sp._open = sp
+        self._open = sp
+        return sp
+
+    def opened(self, els, min_c: int, *, vk_sets=frozenset()):
+        """The per-row element opening: this space with element(s) opened for ONE row by its own isotope pattern --
+        ``els`` a sorted tuple of (element, neutral count): each profile's ``max_<el>`` raised to max(current, count)
+        (never lowered: a lowered cap would remove competitors and falsely pin a split) and its ``min_C_for[el]``
+        lowered to min(current, ``min_c``) (the row's neutral C). Memoised per space on (els, min_c, vk_sets), so two
+        rows with the same elements and different C get different spaces and row order changes nothing.
+
+        ``vk_sets`` (levels.hc0.Opened.vk_sets; level option hc0_vk): the (n_Br, n_Cl) sets whose (H+X)/C upper
+        bound the context filter does not apply (contexts.filter_by_profile hc0_sets). They are fixed at the
+        construction of the FRESH copy (empty filter memos), never set on an existing space."""
+        vk = frozenset((int(b), int(c)) for b, c in (vk_sets or ()))
+        key = (tuple(sorted(els)), int(min_c), tuple(sorted(vk)))
+        memo = self.__dict__.setdefault("_opened", {})
+        if key in memo:
+            return memo[key]
+        profs = []
+        for prof in self.profiles:
+            kw = {}
+            for el, n in key[0]:
+                if int(n) > (getattr(prof, f"max_{el}", 0) or 0):
+                    kw[f"max_{el}"] = int(n)
+            mcf = dict(getattr(prof, "min_C_for", {}) or {})
+            ch = {el: min(int(mcf[el]), key[1]) for el, _n in key[0] if el in mcf and key[1] < int(mcf[el])}
+            if ch:
+                mcf.update(ch)
+                kw["min_C_for"] = mcf
+            profs.append(dataclasses.replace(prof, **kw) if kw else prof)
+        sp = object.__new__(type(self))
+        sp.__dict__.update({k: v for k, v in self.__dict__.items() if k != "_opened"})
+        sp.profiles = profs
+        sp.hc0_sets = vk
+        sp._ok, sp._ion, sp._reason, sp._relaxed = {}, self._ion, {}, {}
+        sp._build_spaces()
+        memo[key] = sp
+        return sp
 
     def relaxed(self, neutral: str):
         """D5: this space widened just enough to admit the committed neutral's

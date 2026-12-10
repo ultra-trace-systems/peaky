@@ -13,12 +13,19 @@ context-gated prior** to:
 This is **not** the Pass-0 known-species lock (`passes._known_species`, for
 contaminants the grid cannot reach). It is a post-hoc prior: it never overrides
 an isotope-scored **Assigned**, never fabricates, and every match carries the
-source list id for provenance.
+source list id for provenance. At assignment time the lists act only under
+`--list-roles on` or its parts (the near-tie prior, the curated exemption, the mass-match rescue;
+docs/LISTS.md); a new run started from the CLI or through `peaky mcp` runs `off`
+and uses the lists to name only. The report's corroboration and annotation are
+read-only and run either way.
 
 ## Adding a list
 
-Drop in one self-describing JSON here. Nothing else couples — `reflists.load_catalog()`
-globs this directory. **Only add credible, citable sources**, and fill `references`.
+Drop in one self-describing JSON here. `reflists.load_catalog()` globs this directory.
+**Only add credible, citable sources**, and fill `references`. A run that activates the
+list needs it mapped to exactly one universe source through `inputs[].snapshot` (a
+`[source.<id>]` table in `peaky/data/universe/sources.toml`, or a `--universe-roles` file
+for a user list); a list that maps to none, or to two, refuses the run (docs/LISTS.md).
 
 ## Schema (`schema_version: 1`)
 
@@ -117,7 +124,7 @@ re-ordering a file changes nothing; one changed byte of one species is refused.
   "data_version": "NORMAN-SLE-S22.0.1.0",     // = source.version
   "always_active": false, "applies_to_contexts": ["consumer_products", ...],
   "roles": ["name"],                           // name | class | propose | isomer_count
-  "family_scope": "compound",                  // compound: a named hit can make 3c; class: a tag
+  "family_scope": "compound",                  // compound: a named hit (printed in named_list); class: a tag
   "source": { "kind": "norman-sle", "doi": "10.5281/zenodo.2648759", "concept_doi": "10.5281/zenodo.2648758",
               "record_id": 2648759, "version": "NORMAN-SLE-S22.0.1.0",
               "file": "EPA_ConsumerProductSuspects_01032018.csv", "bytes": 482416,
@@ -132,9 +139,12 @@ re-ordering a file changes nothing; one changed byte of one species is refused.
 }
 ```
 
-**Roles.** `name`: the entries are NAMED context-list entries (a pinned reading
-the list names reads level 3c; `levels/lists.py::ContextLists`). `class`: class
-entries, a tag only. `propose` and `isomer_count` are RESERVED -- a snapshot may
+**Roles.** `name`: the entries are NAMED context-list entries (`levels/lists.py::ContextLists`):
+a pinned reading the list names prints the name in `context` and `named_list`. Since scale
+0.13.0 a name from a run's lists lifts nothing by itself: 3c reads the local name
+universe (docs/EVIDENCE_LEVELS.md §7), in which a list is one source among many, with
+its own role (`peaky/data/universe/sources.toml`). `class`: class entries, a tag only.
+`propose` and `isomer_count` are RESERVED -- a snapshot may
 declare them, nothing consumes them yet (`propose` = a pass-0 proposer family
 replacing the hard-coded dictionaries in `passes/directors.py`; `isomer_count`
 = the number of known structures per formula, for `evidence.load_isomer_space`).
@@ -142,10 +152,13 @@ replacing the hard-coded dictionaries in `passes/directors.py`; `isomer_count`
 **Lists are proposers, never evidence.** A name reaches 3c only after the ion is
 established and the split pinned; a big list names something near every
 formula, so each named hit carries a *list specificity* tag (how many formula
-neighbours +-CH2 / +-H2 / +-O the same list also names). Detection of an
-off-grid formula a list names comes from the existing routes: active-list
-formulas enter the curated set (pass 7's P/I rule relaxes from >= 3 to >= 2
-channels for a curated formula) and the reflist rescue (pass 8).
+neighbours +-CH2 / +-H2 / +-O the same list also names). What a list does at
+assignment is the `--list-roles` switch (docs/LISTS.md): a new CLI or MCP run
+runs `off`, and its lists name only. Under `on`, an acting list (its universe
+source not `assign = never`) also helps detect an off-grid formula it names:
+its formulas enter the curated set (pass 7's P/I rule relaxes from >= 3 to
+>= 2 channels for a curated formula) and the reflist rescue (pass 8) matches
+them by mass.
 
 **Identity keys.** The neutral formula in Hill notation is the match key;
 `inchikey_block` the structure key; names are display only; CAS is carried,

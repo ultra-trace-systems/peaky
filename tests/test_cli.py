@@ -51,16 +51,21 @@ check("parse `batch --k-max/--k-min/--min-gain`",
       a.k_max == 12 and a.k_min == 4 and a.min_gain == 0.01)
 # the residual stage's knobs (sampling.RESIDUAL_*): one tri-state switch + floor + budget
 a = P.parse_args(["batch", "--batch", "B"])
-check("batch: the residual defaults mirror sampling.RESIDUAL_DEFAULT/MIN_X_EDGE/K_MAX",
-      a.residual == _SS.RESIDUAL_DEFAULT and a.residual_min_x_edge == _SS.RESIDUAL_MIN_X_EDGE
-      and a.residual_min_cps is None and a.residual_k_max == _SS.RESIDUAL_K_MAX, vars(a))
+check("batch: the residual defaults mirror sampling.RESIDUAL_DEFAULT/BRIGHT_SN/RESIDUAL_K_MAX (None)",
+      a.residual == _SS.RESIDUAL_DEFAULT and a.bright_sn == _SS.BRIGHT_SN
+      and a.residual_min_cps is None and a.residual_k_max is None and _SS.RESIDUAL_K_MAX is None, vars(a))
 a = P.parse_args(["batch", "--batch", "B", "--no-residual"])
 check("parse `batch --no-residual`", a.residual is False)
-a = P.parse_args(["pool", "--batches", "x", "--residual", "--residual-min-x-edge", "8",
+a = P.parse_args(["pool", "--batches", "x", "--residual", "--bright-sn", "8",
                   "--residual-min-cps", "1000", "--residual-k-max", "4"])
 check("parse the residual knobs on `pool`",
-      a.residual is True and a.residual_min_x_edge == 8.0 and a.residual_min_cps == 1000.0
+      a.residual is True and a.bright_sn == 8.0 and a.residual_min_cps == 1000.0
       and a.residual_k_max == 4, vars(a))
+try:
+    P.parse_args(["pool", "--batches", "x", "--residual-min-x-edge", "8"])
+    check("the retired --residual-min-x-edge stops (the coverage rule's S/N replaced it)", False, "parsed")
+except SystemExit:
+    check("the retired --residual-min-x-edge stops (the coverage rule's S/N replaced it)", True)
 for flag in ("--select", "--coverage-target", "--height-floor"):
     try:
         P.parse_args(["batch", "--batch", "B", flag, "x"])
@@ -294,19 +299,58 @@ try:
     check("cmd_batch forwards the residual knobs to pipeline.run_batch",
           _seen["batch"]["residual"] is False and _seen["batch"]["residual_k_max"] == 4
           and _seen["batch"]["residual_min_cps"] == 900.0
-          and _seen["batch"]["residual_min_x_edge"] == _SS.RESIDUAL_MIN_X_EDGE,
+          and _seen["batch"]["bright_sn"] == _SS.BRIGHT_SN,
           {k: v for k, v in _seen["batch"].items() if k.startswith("residual")})
     cli.cmd_batch(P.parse_args(["batch", "--batch", "B"]))
     check("cmd_batch forwards the residual DEFAULTS when no flag is given",
           _seen["batch"]["residual"] == _SS.RESIDUAL_DEFAULT
           and _seen["batch"]["residual_k_max"] == _SS.RESIDUAL_K_MAX
           and _seen["batch"]["residual_min_cps"] is None)
-    cli.cmd_pool(P.parse_args(["pool", "--batches", "chamber.*", "--residual-min-x-edge", "8"]))
+    cli.cmd_pool(P.parse_args(["pool", "--batches", "chamber.*", "--bright-sn", "8"]))
     check("cmd_pool forwards the residual knobs to run_pooled_batches",
           _seen["pool"]["residual"] == _SS.RESIDUAL_DEFAULT
-          and _seen["pool"]["residual_min_x_edge"] == 8.0
+          and _seen["pool"]["bright_sn"] == 8.0
           and _seen["pool"]["residual_k_max"] == _SS.RESIDUAL_K_MAX,
           {k: v for k, v in _seen["pool"].items() if k.startswith("residual")})
+    check("--cross-set-strict is off by default and then not handed over at all (batch, pool)",
+          "cross_set_strict" not in _seen["batch"] and "cross_set_strict" not in _seen["pool"],
+          (_seen["batch"].get("cross_set_strict"), _seen["pool"].get("cross_set_strict")))
+    cli.cmd_batch(P.parse_args(["batch", "--batch", "B", "--corroborate", "runs/partner", "--cross-set-strict"]))
+    check("--cross-set-strict reaches pipeline.run_batch with a --corroborate source",
+          _seen["batch"].get("cross_set_strict") is True)
+    check("the strict scope is not handed over when not given (absent = row)",
+          "cross_set_strict_scope" not in _seen["batch"])
+    cli.cmd_batch(P.parse_args(["batch", "--batch", "B", "--corroborate", "runs/partner", "--cross-set-strict",
+                                "--cross-set-strict-scope", "row"]))
+    check("--cross-set-strict-scope row is the default and not handed over",
+          "cross_set_strict_scope" not in _seen["batch"])
+    cli.cmd_batch(P.parse_args(["batch", "--batch", "B", "--corroborate", "runs/partner", "--cross-set-strict",
+                                "--cross-set-strict-scope", "neutral"]))
+    check("--cross-set-strict-scope neutral reaches pipeline.run_batch",
+          _seen["batch"].get("cross_set_strict_scope") == "neutral" and _seen["batch"].get("cross_set_strict"))
+    _seen.pop("batch", None)
+    try:
+        cli.cmd_batch(P.parse_args(["batch", "--batch", "B", "--corroborate", "runs/partner",
+                                    "--cross-set-strict-scope", "neutral"]))
+        _scope_exit = None
+    except SystemExit as _e:
+        _scope_exit = str(_e.code)
+    check("--cross-set-strict-scope without --cross-set-strict is refused, before any work",
+          bool(_scope_exit) and "--cross-set-strict-scope" in _scope_exit and "valid only with" in _scope_exit
+          and "batch" not in _seen, (_scope_exit, list(_seen)))
+    _seen.pop("pool", None)
+    _seen.pop("batch", None)
+    _strict_exits = []
+    for _argv, _cmd in ((["pool", "--batches", "chamber.*", "--cross-set-strict"], cli.cmd_pool),
+                        (["batch", "--batch", "B", "--cross-set-strict"], cli.cmd_batch)):
+        try:
+            _cmd(P.parse_args(_argv))
+            _strict_exits.append(None)
+        except SystemExit as _e:
+            _strict_exits.append(str(_e.code))
+    check("--cross-set-strict is refused on pool and on a batch with no --corroborate, before any work",
+          all(m and "--cross-set-strict" in m and "--corroborate" in m for m in _strict_exits)
+          and "pool" not in _seen and "batch" not in _seen, (_strict_exits, list(_seen)))
     with tempfile.TemporaryDirectory() as _d:
         try:
             cli.cmd_assign(P.parse_args(["assign", "--sample-id", "X", "--reagent", "Br",

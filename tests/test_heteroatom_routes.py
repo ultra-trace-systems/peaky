@@ -250,7 +250,8 @@ def _winners(rows):
     return pd.DataFrame([dict(base, peak_id=p, neutral=n, adduct=a, ion_formula=i) for p, n, a, i in rows])
 
 
-def test_pass3_commits_a_gated_winner_only_on_its_own_37cl_line(monkeypatch):
+@pytest.mark.parametrize("owner", [False, True])         # PassConfig.iso_child_owner off / on
+def test_pass3_commits_a_gated_winner_only_on_its_own_37cl_line(monkeypatch, owner):
     led = _gate_ledger([("a", M_CL, 1e4), ("a37", M_CL + ISO.D_37CL, R37 * 1e4),
                         ("b", 250.0, 1e4), ("x", M_X, 1e4), ("x37", M_X + ISO.D_37CL, 2 * R37 * 1e4)])
     seen = {}
@@ -271,7 +272,7 @@ def test_pass3_commits_a_gated_winner_only_on_its_own_37cl_line(monkeypatch):
     monkeypatch.setattr(D, "_mech_ids_for", lambda client, adducts: [])
     monkeypatch.setattr(D.IO, "score_candidates", lambda *a, **k: pd.DataFrame({"x": [1]}))
     monkeypatch.setattr(D, "arbitrate", lambda scored, cfg, profile, **kw: arb)
-    cfg = P.PassConfig(height_cutoff_cps=1.0)
+    cfg = P.PassConfig(height_cutoff_cps=1.0, iso_child_owner=owner)
     cfg.instrument_class = "orbitrap"
     D.run_pass3(None, "s", led, URO, None, cfg, ["[M+H]+", "[M+(CH4N2O)H]+", "[M+Na]+", "[M+NH4]+"],
                 reagent=None, **QUIET)

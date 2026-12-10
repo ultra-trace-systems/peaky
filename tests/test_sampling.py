@@ -432,18 +432,20 @@ _rspec = {"c0": {**_bgh, **_blk}, "c1": {**_bgh, **_blk},
 _rpk = make_batch_h(_rspec)
 _rb = SS.residual_universe(_rpk, assigned=["c0"])
 _rm = _rb.attrs["residual"]
-check("residual universe: the bins in no assigned file that reach 5x the edge somewhere",
+# (no S/N column: the brightness is the labelled edge multiple, sampling.brightness)
+check("residual universe: the bright units (S/N >= 5 somewhere) bright in no assigned file",
       _rb["bin_mz"].round(0).tolist() == [500.0, 502.0], _rb["bin_mz"].tolist())
-check("residual universe: the funnel (universe 45, uncovered 5, 3 below the floor, 2 targeted)",
-      _rm["n_universe"] == 45 and _rm["n_uncovered"] == 5 and _rm["n_below_floor"] == 3
-      and _rm["n_explained"] == 0 and _rm["n_residual"] == 2, _rm)
-check("residual universe: per bin -- prevalence, maximum, maximum in edges, where it peaks",
+check("residual universe: the funnel (the rule's universe = 2 bright units, none held, 2 targeted)",
+      _rm["n_universe"] == 2 and _rm["n_held"] == 0 and _rm["n_uncovered"] == 2 and _rm["n_below_floor"] == 0
+      and _rm["n_explained"] == 0 and _rm["n_residual"] == 2 and _rm["n_present_only"] == 0, _rm)
+check("residual universe: per unit -- prevalence, maximum, its S/N, where it is brightest, its class",
       _rb["prevalence"].tolist() == [2, 2] and _rb["max_cps"].tolist() == [5000.0, 5000.0]
-      and _rb["max_x_edge"].tolist() == [10.0, 10.0]
+      and _rb["max_sn"].tolist() == [10.0, 10.0] and _rb["n_bright"].tolist() == [1, 1]
+      and _rb["klass"].tolist() == [SS.RULE_SINGLE] * 2 and _rb["single_spectrum"].all()
       and _rb["sample_at_max"].tolist() == ["z1", "z2"], _rb.to_dict("records"))
 check("residual universe: the floor and the median edge are recorded",
-      _rm["min_x_edge"] == 5.0 and _rm["min_cps"] is None and _rm["edge_median_cps"] == 500.0
-      and _rm["tol_ppm"] == SS.BATCH_TOL_PPM and _rm["min_prevalence"] == 2, _rm)
+      _rm["min_sn"] == 5.0 and _rm["min_cps"] is None and _rm["edge_median_cps"] == 500.0
+      and _rm["tol_ppm"] == SS.BATCH_TOL_PPM and _rm["by_class"][SS.RULE_SINGLE] == 2, _rm)
 check("residual universe: the per-sample edge comes back for the caller's gate (plain dict)",
       isinstance(_rb.attrs["edge_cps"], dict)
       and [_rb.attrs["edge_cps"][k] for k in ("c0", "z1")] == [500.0, 500.0],
@@ -461,27 +463,33 @@ try:
     check("residual universe: a stamp mask of the wrong length is refused", False, "no error")
 except ValueError:
     check("residual universe: a stamp mask of the wrong length is refused", True)
-# (c) the floor: edge-relative, absolute, or both
-_rb3 = SS.residual_universe(_rpk, assigned=["c0"], min_x_edge=None, min_cps=600.0)
-check("residual universe: an absolute floor alone (600 cps keeps 500, 501 and 502)",
-      _rb3["bin_mz"].round(0).tolist() == [500.0, 501.0, 502.0]
-      and _rb3.attrs["residual"]["n_below_floor"] == 2, _rb3["bin_mz"].tolist())
-_rb4 = SS.residual_universe(_rpk, assigned=["c0"], min_x_edge=5.0, min_cps=6000.0)
-check("residual universe: both bounds apply (a 6000 cps floor drops everything)",
-      len(_rb4) == 0 and _rb4.attrs["residual"]["n_below_floor"] == 5
-      and "bin_mz" in _rb4.columns, _rb4.attrs["residual"])
-_rb5 = SS.residual_universe(_rpk, assigned=["c0"], min_x_edge=1.1)
-check("residual universe: a 1.1x floor admits the 1.2x bin, still not the 1x pair",
+# (c) the rule's S/N, and an absolute floor on top
+_rb3 = SS.residual_universe(_rpk, assigned=["c0"], min_sn=1.1, min_cps=700.0)
+check("residual universe: an absolute floor on top of the S/N (700 cps drops the 600-cps 501)",
+      _rb3["bin_mz"].round(0).tolist() == [500.0, 502.0]
+      and _rb3.attrs["residual"]["n_below_floor"] == 1 and _rb3.attrs["residual"]["n_universe"] == 3
+      and list(_rb3.attrs["not_targeted"].values()) == [SS.REASON_MIN_CPS], _rb3.attrs["residual"])
+_rb4 = SS.residual_universe(_rpk, assigned=["c0"], min_cps=6000.0)
+check("residual universe: a 6000 cps floor drops every target, each named",
+      len(_rb4) == 0 and _rb4.attrs["residual"]["n_below_floor"] == 2
+      and "bin_mz" in _rb4.columns and len(_rb4.attrs["not_targeted"]) == 2, _rb4.attrs["residual"])
+_rb5 = SS.residual_universe(_rpk, assigned=["c0"], min_sn=1.1)
+check("residual universe: a S/N 1.1 rule admits the S/N 1.2 unit, still not the S/N 1 pair",
       _rb5["bin_mz"].round(0).tolist() == [500.0, 501.0, 502.0], _rb5["bin_mz"].tolist())
-# (a) covered means present in ANY assigned file; nothing assigned -> the whole tail
-check("residual universe: every bin covered -> nothing (assigned c0, z1, z2)",
+# (a) HELD means bright in an assigned file; nothing assigned -> the whole bright universe
+check("residual universe: every bright unit held -> nothing (assigned c0, z1, z2)",
       len(SS.residual_universe(_rpk, assigned=["c0", "z1", "z2"])) == 0)
-check("residual universe: no assigned file -> the bright bins of the whole universe",
+check("residual universe: no assigned file -> the bright units of the whole universe",
       SS.residual_universe(_rpk, assigned=[])["bin_mz"].round(0).tolist() == [500.0, 502.0])
-check("residual universe: the singleton gate is the cover's (a bin in one sample is no target)",
-      len(SS.residual_universe(make_batch_h({"a": {100: 500.0, 101: 500.0},
-                                             "b": {100: 500.0, 900: 9000.0}}),
-                               assigned=["a"])) == 0)
+_rbp = SS.residual_universe(_rpk, assigned=["c0", "z2"])
+check("residual universe: PRESENT in an assigned file below S/N 5 does not hold (500 at S/N 2 in z2)",
+      _rbp["bin_mz"].round(0).tolist() == [500.0] and _rbp.attrs["residual"]["n_present_only"] == 1
+      and _rbp.attrs["residual"]["n_held"] == 1, _rbp.attrs["residual"])
+_rbs = SS.residual_universe(make_batch_h({"a": {100: 500.0, 101: 500.0},
+                                          "b": {100: 500.0, 900: 9000.0}}), assigned=["a"])
+check("residual universe: prevalence >= 1 -- a unit bright in ONE spectrum is a target, tagged single",
+      _rbs["bin_mz"].round(0).tolist() == [900.0] and _rbs["single_spectrum"].tolist() == [True]
+      and _rbs["klass"].tolist() == [SS.RULE_SINGLE], _rbs.to_dict("records"))
 check("residual universe: a per-sample table is not per-peak -> empty, with the schema",
       len(SS.residual_universe(SS.sample_table(_rpk), assigned=["c0"])) == 0)
 
@@ -497,7 +505,8 @@ check("residual cover: the meta (method, k, n_bins, coverage 1.0, stop exhausted
       _rsm["method"] == "residual-cover" and _rsm["k"] == 2 and _rsm["n_bins"] == 2
       and _rsm["n_samples"] == 6 and np.isclose(_rsm["achieved_coverage"], 1.0)
       and _rsm["stop_reason"] == SS.STOP_EXHAUSTED and _rsm["frac_of_max"] == 0.5
-      and _rsm["k_max"] == SS.RESIDUAL_K_MAX, _rsm)
+      and _rsm["k_max"] is None and _rsm["min_sn"] == 5.0 and _rsm["n_unassignable"] == 0
+      and _rsm["n_single_spectrum_only_picks"] == 2, _rsm)
 _bin_of = _rb.set_index("bin")["bin_mz"].round(0)
 check("residual cover: covered_by maps each bin to the pick that carries it",
       {int(_bin_of[b]): s for b, s in _rs.attrs["covered_by"].items()} == {500: "z1", 502: "z2"},
@@ -506,19 +515,25 @@ check("residual cover: the same table shape as the presence cover",
       list(_rs.columns) == list(SS.select_cover_samples(_rpk, k_min=1, min_gain=0.5).columns),
       list(_rs.columns))
 _rs2 = SS.select_residual_cover(_rpk, _rb, frac_of_max=0.2)
-check("residual cover: a lower frac_of_max lets one sample carry both bins (z1 alone at 20 %)",
-      _rs2["sample_item_id"].tolist() == ["z1"] and _rs2["bins_new"].tolist() == [2]
-      and _rs2.attrs["selection"]["stop_reason"] == SS.STOP_EXHAUSTED, _rs2.to_dict("records"))
+check("residual cover: a lower frac_of_max still needs S/N 5 in the spectrum (502 is S/N 2 in z1)",
+      _rs2["sample_item_id"].tolist() == ["z1", "z2"], _rs2.to_dict("records"))
+_rs2b = SS.select_residual_cover(_rpk, _rb, frac_of_max=0.2, min_sn=1.5)
+check("residual cover: at S/N 1.5 and 20 % of the maximum one sample carries both (z1)",
+      _rs2b["sample_item_id"].tolist() == ["z1"] and _rs2b["bins_new"].tolist() == [2]
+      and _rs2b.attrs["selection"]["stop_reason"] == SS.STOP_EXHAUSTED, _rs2b.to_dict("records"))
 _rs3 = SS.select_residual_cover(_rpk, _rb, k_max=1)
-check("residual cover: k_max=1 caps the picks and records the rejected gain",
+check("residual cover: a k_max=1 cap binds -- the rejected gain, the target it left out, a warning",
       _rs3["sample_item_id"].tolist() == ["z1"]
       and _rs3.attrs["selection"]["stop_reason"] == SS.STOP_KMAX
       and np.isclose(_rs3.attrs["selection"]["next_gain"], 0.5)
+      and _rs3.attrs["selection"]["n_left_by_cap"] == 1 and len(_rs3.attrs["left_by_cap"]) == 1
+      and "does not hold" in SS.residual_cap_warning(_rs3.attrs["selection"])
       and np.isclose(_rs3.attrs["selection"]["achieved_coverage"], 0.5), _rs3.attrs["selection"])
 _rs4 = SS.select_residual_cover(_rpk, _rb, min_height={"z1": 6000.0})
 check("residual cover: a sample below its own gate counts for nothing (z1 gated -> z2 alone)",
       _rs4["sample_item_id"].tolist() == ["z2"]
       and np.isclose(_rs4.attrs["selection"]["achieved_coverage"], 0.5)
+      and _rs4.attrs["selection"]["n_unassignable"] == 1      # 500 is bright only in z1, which the gate refuses
       and _rs4.attrs["selection"]["stop_reason"] == SS.STOP_EXHAUSTED, _rs4.to_dict("records"))
 _rs5 = SS.select_residual_cover(_rpk, _rb.iloc[:0])
 check("residual cover: no bins -> no picks, stop 'empty', the schema still there",
@@ -603,11 +618,11 @@ check("describe_residual: names the dropped sidelobes and the suspects",
       and "2 static-rule sidelobe suspect(s), covered last" in SS.describe_residual(_tsel.attrs["selection"], _tm),
       SS.describe_residual(_tsel.attrs["selection"], _tm))
 check("describe_residual: one line with the funnel and the cover",
-      "5 of 45" in _desc and "3 below the floor" in _desc and "2 sample(s)" in _desc
+      "2 of 2 bright units" in _desc and "2 sample(s)" in _desc
       and "stop=exhausted" in _desc, _desc)
-check("residual constants: the switch is on, floor 5x, half of the maximum, budget 10",
-      SS.RESIDUAL_DEFAULT is True and SS.RESIDUAL_MIN_X_EDGE == 5.0
-      and SS.RESIDUAL_FRAC_OF_MAX == 0.5 and SS.RESIDUAL_K_MAX == 10 and SS.EDGE_Q == 0.01)
+check("residual constants: the switch is on, the rule's S/N 5, half of the maximum, no cap (D5)",
+      SS.RESIDUAL_DEFAULT is True and SS.BRIGHT_SN == 5.0
+      and SS.RESIDUAL_FRAC_OF_MAX == 0.5 and SS.RESIDUAL_K_MAX is None and SS.EDGE_Q == 0.01)
 
 
 def test_all():

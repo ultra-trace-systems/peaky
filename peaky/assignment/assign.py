@@ -14,12 +14,16 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from peaky.assignment import acid_clusters
 from peaky.assignment import admission
 from peaky.assignment import blocked
 from peaky.assignment import cleanup
+from peaky.chem import chemistry as C
 from peaky.chem import contexts
 from peaky.assignment import degeneracy
 from peaky.io import io_mascope
+from peaky.io import replay as _replay
+from peaky.io import netwait as _netwait
 from peaky.chem import isotopes
 from peaky.assignment import iso_response
 from peaky.assignment import isoguard
@@ -39,10 +43,25 @@ from peaky.assignment import sidelobe_guard
 from peaky.assignment import residual
 from peaky.assignment import siloxane
 from peaky.assignment import solvent_clusters
+from peaky.assignment import targeted
 from peaky.assignment import tiers
+from peaky.assignment import tof_m1
+from peaky.assignment import tof_error
 from peaky.batch import timeseries
+from peaky.batch import sampling as _sampling
 
-__version__ = "0.7.3"  # + the isotope-contradiction guard stage after `evidence` (isoguard.py, stats["isotope_guard"])
+__version__ = "0.8.3"  # 0.8.3: run drops the batch series' attrs on its first line (after the replay wrapper digested them)
+                       # 0.8.2: _safe lets a transient network error through inside a batch's per-file retry (io.netwait.propagates)
+                       # 0.8.1: 0.7.6 + replay 0.8.0
+                       # replay 0.8.0: run's result is kept in a recording and served by a merge-only replay (peaky/io/replay.py)
+                       # 0.7.6: finalize stamps the merge scope (targeted.MERGE_COL) from the target units;
+                       #   the search windows add the targets' series neighbourhood (pass 2's units, cfg.series_max_iter)
+                       # 0.7.5: run(target_windows=): a TARGETED run (targeted.py) -- the later proposers search
+                       #   the windows only, the ledger's other rows are 'unsearched'; stats["targeted"]
+                       # 0.7.4: the brightness path of the admission gate: brightness_sn (sampling.ledger_brightness) stamped before
+                       #   admission.stamp_admission
+                       # 0.7.3: + the isotope-contradiction guard stage after `evidence` (isoguard.py, stats["isotope_guard"])
+                       # 0.7.3: the TOF error model reaches the scorer and the grid (tof_error.search_ppm)
 #                        0.7.2: + every unexplained row says why (blocked.py: blocked_reading / blocked_by);
 #                        + cfg.width_model: the run's width model for every stage's commit contract
 #                        0.7.1 the run profile into the tier stage (the NOx-skeleton cap, stats["nox_skeleton_gate"]); 0.7.0 the Orbitrap side-lobe guard before pass 0, the run's
@@ -270,6 +289,8 @@ class _RunState:
     # how the run's reference lists were activated (levels.lists.activation_record:
     # {tags, matched}); None = not recorded (the context source then says so)
     reflists_context: object = None
+    # the active lists that act at assignment (reflists.acting: assign = never dropped; the --list-roles switch)
+    reflists_acting: object = None
     # the sample's scoring snapshot (io_mascope.scoring_snapshot): its fitted
     # mass sigma and the scorer's match window size the TOF ion-M+2 test's
     # search window (tiers.apply_tof_m2); None = the scorer's TOF window alone
@@ -283,6 +304,9 @@ class _RunState:
     # an uncalibrated file's ledger as the degeneracy stage found it (None on a
     # calibrated one, or when not kept): what a batch-pooled calibration re-tiers it on
     at_tiers: object = None
+    # the acid-cluster side channel's gate verdict ({'record', 'state'}, acid_clusters.gate), set by pass 3;
+    # None = no acid-cluster channel requested (or pass 3 off)
+    acid_clusters: object = None
     summaries: dict = field(default_factory=dict)
     plaus_audit: list = field(default_factory=list)
 
@@ -315,6 +339,8 @@ def _safe(st, tag, fn):
     try:
         s = fn()
     except Exception as e:  # noqa: BLE001
+        if _netwait.propagates(e):
+            raise           # a dropped connection in a file the batch re-runs (io.netwait): not a stage failure
         st.log(f"[run] {tag} FAILED: {type(e).__name__}: {e}")
         s = {"committed": 0, "locked": 0, "iso_attached": 0, "error": str(e)}
     s["elapsed_s"] = round(_time.time() - t0, 1)
@@ -333,7 +359,25 @@ def _stage_pass3_curated(st):
     # only the curated phase emits a carry, so `pass3_series` self-disables when
     # the knob is off -- the stage's `when` needs no second condition.
     st.series_carry = res.pop("_carry", None)
+    # the acid-cluster side channel's per-file gate and partners (acid_clusters.py):
+    # the late `acid_clusters` stage relabels the same-ion organonitrate readings
+    # with it, and the stats carry its record
+    ac = res.pop("_acid_clusters", None)
+    if ac is not None:
+        st.acid_clusters = ac
+    if st.acid_clusters is not None and st.acid_clusters.get("record") is not None:
+        res["acid_clusters"] = {k: st.acid_clusters["record"][k]
+                                for k in ("open", "acted", "obs", "decoy_mean", "spec", "committed")}
     return res
+
+
+def _stage_acid_clusters(st):
+    """Case (b) of the acid-cluster side channel (acid_clusters.relabel_partners): in a file whose gate opened on
+    a TOF-class run, every committed same-ion organonitrate reading at an anchor's +HNO3 partner position --
+    whichever pass committed it -- takes the cluster reading case (a) commits, so one file prints one reading
+    for the ion. After every proposer and the element-evidence backstop, before degeneracy and tiers."""
+    ac = st.acid_clusters or {}
+    return acid_clusters.relabel_partners(st.led, ac.get("record"), ac.get("state"), log=st.log)
 
 
 def _stage_pass3_series(st):
@@ -402,11 +446,125 @@ def _stage_plausibility(st):
 
 def _curated(st) -> frozenset:
     """The formulas a curated list stands behind for this run: the pass-0
-    registry for its polarity/context and the active reference lists
-    (passes.curated_formulas)."""
+    registry for its polarity/context and the acting reference lists' formulas,
+    each half gated by the list roles (passes.curated_formulas)."""
     return passes.curated_formulas(getattr(st.profile, "polarity", "negative"),
                                    getattr(st.profile, "label", None),
-                                   getattr(st.cfg, "reflist_formulas", None))
+                                   getattr(st.cfg, "reflist_formulas", None),
+                                   roles=reflists.list_roles_of(st.cfg))
+
+
+def _acting(st):
+    """The active lists that act at assignment (assign.run's reflists.acting); a state built without it (a test)
+    reads every active list."""
+    a = getattr(st, "reflists_acting", None)
+    return a if a is not None else st.reflists_active
+
+
+def _universe_roles():
+    """The universe roles in force (levels.universe.CONFIG; default the committed sources.toml)."""
+    return reflists.roles_in_force()
+
+
+def _tof_lines_record(cfg, model) -> dict:
+    """The scorer's TOF minor-line record (io_mascope.set_tof_lines): the run's width model, its detection
+    edge and its M+1 model (None: the prior)."""
+    wm = getattr(cfg, "width_model", None)
+    return {"resolution": wm.as_dict() if hasattr(wm, "as_dict") else wm,
+            "edge": getattr(cfg, "noise_edge_cps", None), "m1": model}
+
+
+def _iso_merge_record(cfg, width_model, log=None) -> dict | None:
+    """The scorer's predicted-line merge record (io_mascope.set_iso_merge; local_scoring.merge_lines) when the run
+    merges the lines one picked peak holds (PassConfig.iso_merge), else None: the run's width model (`as_dict`, the
+    model the resolvability stage and the TOF minor-line judge read) or None, which the scorer reads as its
+    conservative default width (local_scoring.MERGE_FALLBACK_R200), and which of the two it is.
+    Only the local scorer reads the record: with PEAKY_LOCAL_SCORING=0 the server's match_compounds scores every
+    predicted line on its own, so a run that asked for the merge is told (through `log`) that it has none."""
+    if not getattr(cfg, "iso_merge", False):
+        return None
+    if log is not None and not io_mascope._local_scoring_enabled():
+        log("[run] WARNING: --iso-merge (PassConfig.iso_merge) has no effect: PEAKY_LOCAL_SCORING=0 scores on the "
+            "server (match_compounds), which matches every predicted isotope line on its own")
+    wm = width_model.as_dict() if hasattr(width_model, "as_dict") else None
+    return {"resolution": wm, "width_source": "model" if wm is not None else "default"}
+
+
+def _iso_absence_records(cfg, width_model, log=None) -> tuple[dict | None, dict | None, dict, dict]:
+    """The two optional readings of an absent predicted line (local_scoring module note), from the run's switches
+    and its instrument class: (scorer record (a) or None, scorer record (b) or None, stats record (a) or None,
+    stats record (b) or None). (a) PassConfig.iso_absence_pdet acts on an Orbitrap-class run only, (b)
+    PassConfig.iso_absence_reagent_line on a TOF-class run only; a switch that is on elsewhere hands the scorer
+    nothing and its stats record says "not applied". A switch that is off has no stats record (the per-file stats
+    as before). Only the local scorer reads the records: with PEAKY_LOCAL_SCORING=0 a run that asked for either
+    is told (through `log`) that it has none."""
+    from peaky.io import local_scoring as LS
+    cls = getattr(cfg, "instrument_class", None)
+    rec_a = rec_b = st_a = st_b = None
+    if getattr(cfg, "iso_absence_pdet", False):
+        on = cls == "orbitrap"
+        rec_a = {"S50": LS.PDET_S50, "beta": LS.PDET_BETA} if on else None
+        st_a = {"mode": "on", "instrument": cls, "applied": on,
+                "S50": LS.PDET_S50, "beta": LS.PDET_BETA, "share_source": LS.PDET_SHARE_SOURCE}
+        if not on:
+            st_a["note"] = "not applied (acts on an Orbitrap-class run only)"
+    if getattr(cfg, "iso_absence_reagent_line", False):
+        wm = width_model.as_dict() if hasattr(width_model, "as_dict") else None
+        # the neighbour is looked for within the run's own width model; without one (the scorer's default width
+        # is an Orbitrap's) the reading is not applied
+        on = cls == "tof" and wm is not None
+        rec_b = {"resolution": wm} if on else None
+        st_b = {"mode": "on", "instrument": cls, "applied": on,
+                "width_source": (LS.MERGE_WIDTH_MODEL if wm is not None else None),
+                "fwhm_rule": LS.REAGENT_LINE_FWHM, "height_rule": f">= {LS.REAGENT_LINE_HEIGHT:g} x predicted",
+                "merged_share_min": LS.REAGENT_LINE_MERGED_SHARE_MIN}
+        # every reason that applies, in one note
+        why = ((["acts on a TOF-class run only"] if cls != "tof" else [])
+               + (["the run has no width model"] if wm is None else []))
+        if why:
+            st_b["note"] = f"not applied ({'; '.join(why)})"
+    if log is not None and (st_a or st_b) and not io_mascope._local_scoring_enabled():
+        log("[run] WARNING: --iso-absence-pdet / --iso-absence-reagent-line have no effect: PEAKY_LOCAL_SCORING=0 "
+            "scores on the server (match_compounds), which charges every absent line as before")
+    return rec_a, rec_b, st_a, st_b
+
+
+def _stand_in_tof_lines(sample_id: str, *, before_stage: bool) -> dict | None:
+    """A stand-in's (a decoy arm's) TOF minor-line record, on the measured sample's schedule. The snapshot it
+    inherited holds the measured sample's FINAL record -- its fitted M+1 model -- but that sample read the
+    prior in passes 1-3 and its model from the `tof_m1` stage on; judged otherwise, a decoy would face
+    different ceilings in passes 1-3 than the real sample did. So: before the stage the record reads the
+    prior (the inherited model kept aside under "m1_inherited", which the scorer ignores); at the stage it
+    reads the inherited model (the prior's record where the snapshot holds none). Returns that model at the
+    stage, None before it or without an inherited TOF record. A stand-in fits no model of its own, as it
+    fits no isotope-line response."""
+    rec = (io_mascope.iso_scoring(sample_id) or {}).get("tof")
+    if not rec:
+        return None
+    kept = rec.get("m1_inherited", rec.get("m1"))
+    if before_stage:
+        io_mascope.set_tof_lines(sample_id, {**rec, "m1": None, "m1_inherited": kept})
+        return None
+    model = dict(kept) if isinstance(kept, dict) else tof_m1.prior_record()
+    io_mascope.set_tof_lines(sample_id, {**rec, "m1": model, "m1_inherited": kept})
+    return model
+
+
+def _stage_tof_m1(st):
+    """The TOF M+1 model (assignment/tof_m1.py), fitted ONCE per pass through the stages from the committed
+    M0s -- after pass 3, before the envelope sweep and the pre-pass-4 carbon clamp (or, without pass 4,
+    before the isotope audit), so no clamp or attach cap has shaped its population -- and handed to the
+    scorer: passes 4 onward read their minor lines against it instead of the prior. A stand-in takes the
+    measured sample's model instead (`_stand_in_tof_lines`), for its clamps as for its scorer."""
+    if io_mascope.iso_scoring_inherited(st.sample_id):
+        inherited = _stand_in_tof_lines(st.sample_id, before_stage=False)
+        if inherited is not None:
+            st.cfg.tof_m1_model = inherited
+            st.log(f"[tof-m1] inherited with the stand-in's snapshot: {tof_m1.describe(inherited)}")
+    model = tof_m1.model_for(st.led, st.cfg, log=st.log)
+    if not io_mascope.iso_scoring_inherited(st.sample_id):
+        io_mascope.set_tof_lines(st.sample_id, _tof_lines_record(st.cfg, model))
+    return {"source": model["source"], "n": model["n"]}
 
 
 def _stage_element_evidence(st):
@@ -415,10 +573,19 @@ def _stage_element_evidence(st):
     heteroatom the file's own peak list contradicts -- an exact-offset 81Br /
     37Cl / 34S / 29Si / 30Si line the file's calibration says it would show is
     absent -- and a monoisotopic P / I a widened search put in a profile that
-    budgets it at 0. The class-gated half reads cfg.instrument_class."""
-    return plausibility.gate_element_evidence(
+    budgets it at 0. The class-gated half reads cfg.instrument_class. On a
+    context whose element budget is hard (ContextProfile.hard_element_budget)
+    it then clears every commit outside the run's element spaces that no
+    curated list names (plausibility.clear_off_hard_budget: the backstop behind
+    passes 4, 6 and 7, which apply the budget at their source)."""
+    out = plausibility.gate_element_evidence(
         st.led, profile=st.profile, curated=_curated(st), cfg=st.cfg,
         resolution=st.resolving_power, scoring=st.scoring, audit=st.plaus_audit, log=st.log)
+    check = passes.hard_budget_check(st.profile, st.cfg, reagent=st.reagent)
+    if check is not None:
+        out.update(plausibility.clear_off_hard_budget(
+            st.led, check=check, label=getattr(st.profile, "label", "?"), audit=st.plaus_audit, log=st.log))
+    return out
 
 
 def _profile_name_for(adducts) -> str | None:
@@ -455,17 +622,30 @@ def _stage_tiers(st) -> None:
     st.summaries["nox_skeleton_gate"] = tiers.nox_skeleton_summary(st.led, st.profile)
 
 
+def adduct_polarity(adducts) -> str | None:
+    """The polarity a run's analyte ``adducts`` read: "positive" when any is a
+    cation form (ends "+"), "negative" otherwise, None when none is known -- the
+    rule assign.run sets ``polarity`` by."""
+    ads = [str(a).rstrip() for a in (adducts or ()) if str(a).strip()]
+    if not ads:
+        return None
+    return "positive" if any(a.endswith("+") for a in ads) else "negative"
+
+
 def run_context_profile(profile, *, reagent_profile, adducts, instrument_class,
                         trace_sample) -> "contexts.ContextProfile":
     """The context profile a run judges its formulas on (`contexts.run_profile`):
     ``profile`` (a ContextProfile or a context name) with the run-level switches
     its reagent (`_reagent_name` of ``reagent_profile`` / ``adducts``), its
-    instrument class and the trace-first flag turn on. assign.run and a batch's
-    own record (assign_batch: the level summary, batch_summary.json) both call
-    this, so the two cannot derive different switches from the same inputs."""
+    polarity (`adduct_polarity` of ``adducts``: channels that match no registered
+    profile still say which ions the run reads), its instrument class and the
+    trace-first flag turn on. assign.run and a batch's own record (assign_batch:
+    the level summary, batch_summary.json) both call this, so the two cannot
+    derive different switches from the same inputs."""
     return contexts.run_profile(
         contexts.as_profile(profile), reagent=_reagent_name(reagent_profile, adducts),
-        instrument_class=instrument_class, trace_sample=bool(trace_sample))
+        instrument_class=instrument_class, trace_sample=bool(trace_sample),
+        polarity=adduct_polarity(adducts))
 
 
 def _stage_evidence(st):
@@ -583,7 +763,8 @@ def instrument_class_of(instrument_type, width_model) -> str | None:
 # prior work; `store` keeps its summary. Authoritative stage table: ARCHITECTURE.md §4.
 _STAGES = [
     _Stage("pass0", lambda st: passes.run_pass0_known(
-        st.client, st.sample_id, st.led, st.profile, st.cfg, st.adducts, log=st.log)),
+        st.client, st.sample_id, st.led, st.profile, st.cfg, st.adducts, log=st.log),
+        when=lambda st: reflists.list_roles_of(st.cfg).registry_commit),
     # Source-solvent CLUSTER ladders ([S_n+H]+ / [S_n-H]+ and their -H2O
     # condensation rung). Pass-0 style and in pass 0's slot -- offline (the ion
     # masses are exact and the evidence is the ladder, so no scorer is asked),
@@ -605,6 +786,9 @@ _STAGES = [
         st.client, st.sample_id, st.led, st.profile, st.cfg, st.adducts, log=st.log),
            when=lambda st: st.do_pass2),
     _Stage("pass3", _stage_pass3_curated, when=lambda st: st.do_pass3),
+    # the TOF M+1 model, from the committed M0s before any clamp or attach cap touches them (tof_m1.py)
+    _Stage("tof_m1", _stage_tof_m1, safe=False, store=False,
+           when=lambda st: st.cfg.instrument_class == "tof" and st.cfg.tof_m1_model is None),
     # claim each committed peak's full M+2/M+4 envelope BEFORE pass 4, then free the
     # bright low-carbon CHON mass-fits whose 13C contradicts the carbon count.
     _Stage("iso_env_pre4",
@@ -635,6 +819,8 @@ _STAGES = [
     _Stage("pass3_series", _stage_pass3_series,
            when=lambda st: st.do_pass3 and st.series_carry is not None),
     # post-run audits: apply the calibrated mass gate to pre-calibration commits.
+    _Stage("tof_m1_late", _stage_tof_m1, safe=False, store=False,
+           when=lambda st: st.cfg.instrument_class == "tof" and st.cfg.tof_m1_model is None),
     _Stage("audit_iso", lambda st: passes.audit_isotopes(st.led, st.cfg, log=st.log), safe=False),
     _Stage("audit", lambda st: passes.audit_mass_gate(st.led, st.cfg, log=st.log), safe=False),
     _Stage("iso_env_post",
@@ -679,6 +865,13 @@ _STAGES = [
     # heteroatom through unchecked while the run looked normal (as `tiers` and
     # `plausibility`, it fails the file instead).
     _Stage("element_evidence", _stage_element_evidence, safe=False),
+    # the acid-cluster side channel's case (b): in a file whose gate opened (pass 3,
+    # acid_clusters.gate) on a TOF-class run, a committed same-ion organonitrate
+    # reading at an anchor's +HNO3 partner is relabelled to the cluster reading pass
+    # 3 commits -- after every proposer, so the reading never depends on which pass
+    # reached the ion; before degeneracy / tiers, which read the relabelled row
+    _Stage("acid_clusters", _stage_acid_clusters, safe=False,
+           when=lambda st: bool(((st.acid_clusters or {}).get("record") or {}).get("acted"))),
     # separability of each M0 peak from its nearest picked neighbour -- MUST precede
     # tiers (a blended, uncorroborated peak is capped) and the merge vote's class (reads it).
     _Stage("resolvability", _stage_resolvability,
@@ -750,8 +943,8 @@ _STAGES = [
     _Stage("plausibility", _stage_plausibility, safe=False),
     # rescue-verify the still-unexplained residual against active reference peaklists.
     _Stage("reflist_rescue", lambda st: reflists.rescue_unexplained_by_reflist(
-        st.client, st.sample_id, st.led, st.profile, st.cfg, st.reflists_active,
-        st.adducts, log=st.log), when=lambda st: bool(st.reflists_active)),
+        st.client, st.sample_id, st.led, st.profile, st.cfg, _acting(st),
+        st.adducts, log=st.log), when=lambda st: bool(_acting(st)) and reflists.list_roles_of(st.cfg).rescue),
     # ION-ONLY rows: the +1.0078 Da electron-attachment line beside each committed
     # [M-H]- acid, committed as a Candidate "[M]-." whose composition is pinned
     # (exact mass, own 13C) while the ionization process and the neutral stay
@@ -845,6 +1038,20 @@ def _committed_ions(led) -> list:
     return list(zip(pd.to_numeric(m["mz"], errors="coerce"), m["ion_formula"]))
 
 
+def _series_without_attrs(ts):
+    """The batch series as the run reads it: a shallow copy without its attrs (a loader's
+    run record, megabytes on a large batch, which pandas deep-copies into every frame
+    derived from it; nothing here reads it), or `ts` itself when it carries none. The
+    caller's frame keeps them: the replay wrapper has digested them by then, and a batch
+    hands every file the same frame."""
+    if ts is None or not getattr(ts, "attrs", None):
+        return ts
+    out = ts.copy(deep=False)
+    out.attrs = {}
+    return out
+
+
+@_replay.recorded_result("assign.run")
 def run(sample_id: str, context: str = "ambient-air", *,
         cfg: passes.PassConfig | None = None, use_cache: bool = True,
         do_pass2: bool = True, do_pass3: bool = True, do_pass4: bool = True,
@@ -853,7 +1060,8 @@ def run(sample_id: str, context: str = "ambient-air", *,
         label_isotope=None, label_max=2, label_purity=None, occurrence=None,
         reagent_n_relabel: bool = True, peaks=None, corroborate=None,
         resolving_power=None, log=print, checkpoint_dir=None, scoring=None,
-        reagent_profile=None, reflists_context=None, keep_pool_inputs: bool = False) -> dict:
+        reagent_profile=None, reflists_context=None, keep_pool_inputs: bool = False,
+        target_windows=None) -> dict:
     """Assign one sample. `peaks` (a DataFrame in the shape fetch_peaks returns:
     peak_id, mz, height, area ...) makes the run OFFLINE: the table is served
     as `sample_id` from memory, no server is contacted, the local scorer does
@@ -880,7 +1088,20 @@ def run(sample_id: str, context: str = "ambient-air", *,
     `pool_inputs` -- for a file its own core could not calibrate, what a
     batch-pooled tier calibration re-applies (calpool.PoolInputs, with a copy of
     the ledger as the degeneracy stage found it), else None. Off, the result has
-    no such key and no copy is taken."""
+    no such key and no copy is taken.
+    `target_windows` makes the run TARGETED (assignment/targeted.py): the
+    target units' m/z spans ((n, 2) [lo, hi], a DataFrame with mz_lo / mz_hi, or
+    m/z values). The run widens them into its SEARCH WINDOWS (each span +- the
+    isotope envelope, the partners under the run's own channels) and, after the
+    calibration, proposes formulas only for peaks inside them; pass 0, pass 1 and
+    every scoring, isotope, competitor, cleanup, tier and level stage still read
+    the whole file. The returned ledger keeps every peak: rows outside the
+    searched set are role 'unsearched' with no reading; every row carries
+    `targeted` and `in_target`; stats['targeted'] records the windows and the
+    wall time. None (default): a full run, byte for byte as before."""
+    ts_peaks = _series_without_attrs(ts_peaks)
+    import time as _time
+    _t_run = _time.time()
     cfg = cfg or passes.PassConfig()
     # the reagent bottle's isotopic purity (ReagentProfile.purity), published for
     # the two consumers that model a '^X' ion's unlabelled impurity line: the
@@ -891,8 +1112,14 @@ def run(sample_id: str, context: str = "ambient-air", *,
     # peaklist wins a near-tie over a mass coincidence (arbitrate reads this set).
     # The manifest records which list versions built it (`reflists_active`).
     reflist_versions = reflists.active_versions(reflists_active)
-    if reflists_active:
-        cfg.reflist_formulas = reflists.prior_formulas(reflists_active)
+    # the lists' assignment-time roles are one switch (cfg.list_roles: the library default
+    # is 'on', the CLI / MCP default --list-roles off);
+    # a list whose universe source has assign = never (the big inventories, CPDat, MCM, Kang) never acts
+    list_roles = reflists.list_roles_of(cfg)
+    cfg.list_roles = list_roles     # pinned on the run's cfg (design 6.1): every reader sees one switch
+    reflists_acting, acting_rec = reflists.acting(reflists_active, _universe_roles(), list_roles.honour_never)
+    if reflists_acting:
+        cfg.reflist_formulas = reflists.prior_formulas(reflists_acting)
     profile = contexts.get_context(context)
     if scoring is not None and peaks is None:
         raise ValueError("scoring= is what an OFFLINE sample (peaks=) is judged at; a server sample is "
@@ -927,12 +1154,20 @@ def run(sample_id: str, context: str = "ambient-air", *,
         f"-> height_cutoff {cfg.height_cutoff:.3g} cps "
         + ("(absolute override)" if cfg.height_cutoff_cps is not None
            else f"({cfg.height_cutoff_x_edge_resolved:g}x edge)"))
-    # Admission gate: brightness OR persistence. `occurrence` is the batch's
-    # per-bin occurrence table (assign_batch computes it from the batch time
-    # series); without it the gate is brightness alone (single-sample runs).
+    # Admission gate: height OR brightness OR persistence (admission.admit_labels, the rule the
+    # batch selection reads too). `brightness_sn` = the S/N the line scorer judges each row at, by
+    # the selection's policy (sampling.ledger_brightness: the file's own S/N verdict, the batch's
+    # banded verdict where the file cannot judge its column; a time slice carries the selection's).
+    # `occurrence` is the batch's per-peak occurrence table (assign_batch computes it from the
+    # batch time series); without it the persistence path is off (single-sample runs).
+    _bv = io_mascope.batch_snr_verdict(sample_id)
+    if _bv is None and isinstance(scoring, dict):
+        _bv = io_mascope._inherited_batch_verdict(scoring)      # a stand-in judged as its measured sample
+    led[admission.BRIGHTNESS_COL] = _sampling.ledger_brightness(led, batch_verdict=_bv)[0]
     adm = admission.stamp_admission(led, cfg, occurrence)
     _thr = adm.get("occurrence_threshold")
-    log(f"[run] admission: {adm['height']} peaks by height, {adm['occurrence']} by "
+    log(f"[run] admission: {adm['height']} peaks by height, {adm['brightness']} by brightness only "
+        f"(S/N >= {adm['bright_sn'] if adm['bright_sn'] is not None else 'off'}), {adm['occurrence']} by "
         f"persistence only ("
         + (f"bin occurrence >= {_thr:.2f} [{adm.get('occurrence_min')}] of "
            f"{occurrence.attrs.get('n_samples', '?')} spectra" if _thr is not None
@@ -955,8 +1190,7 @@ def run(sample_id: str, context: str = "ambient-air", *,
             "positive or sparse-match sample.")
     analyte_adducts = list(adducts)     # before the side channels join (the profile match)
     # Polarity is read from the (detected or forced) adducts (cation forms end "+").
-    polarity = "positive" if any(str(a).rstrip().endswith("+") for a in adducts) \
-        else "negative"
+    polarity = adduct_polarity(adducts) or "negative"
     # SIDE CHANNELS: the adducts the reagent profile DECLARES beside its analyte
     # channels (ReagentProfile.side_channels: the uronium profile's [M+NH4]+), or
     # the caller's explicit set (`--side-channels`, PassConfig.side_channels),
@@ -983,23 +1217,46 @@ def run(sample_id: str, context: str = "ambient-air", *,
     sign = "+" if polarity == "positive" else "-"
     requested = [str(a) for a in (getattr(cfg, "side_channels", None) or ())]
     side_refused = {}
+    # ACID-CLUSTER side channels (chemistry.ACID_CLUSTER_CHANNELS: the nitrate
+    # reagent's [M+HNO3+NO3]-) are decomposition aliases with no server
+    # mechanism: their ion is scored on the base channel. They skip the
+    # mechanism check, never enter `mechanism_ids` (nor the adducts every pass
+    # scores), and go to pass 3 (cfg.acid_cluster_channels), which opens them
+    # per file on the file's own evidence (assignment/acid_clusters.py).
+    acid_channels = []
     for a in requested:
-        if a in adducts:
-            continue                                  # already an analyte channel
+        if a in C.ACID_CLUSTER_CHANNELS and a not in adducts:
+            base = C.ACID_CLUSTER_CHANNELS[a][1]
+            if base not in adducts:
+                side_refused[a] = f"base channel {base} not a run channel"
+            elif not a.rstrip(".").endswith(sign):
+                side_refused[a] = f"not a {polarity} channel"
+            else:
+                acid_channels.append(a)
+    cfg.acid_cluster_channels = tuple(acid_channels)
+    for a in requested:
+        if a in adducts or a in acid_channels or a in side_refused:
+            continue                                  # an analyte channel, or settled above
         if a not in io_mascope.ADDUCT_TO_MECH:
             side_refused[a] = "no server mechanism"
         elif not a.rstrip(".").endswith(sign):
             side_refused[a] = f"not a {polarity} channel"
         elif labelled_nh4 and a in ("[M+NH4]+", "[M+Na]+"):
             side_refused[a] = "labelled-ammonium run"
-    side = [a for a in requested if a not in adducts and a not in side_refused]
+    side = [a for a in requested if a not in adducts and a not in side_refused and a not in acid_channels]
+    # CARRIED-OVER channels (the batch's tofaxis.carryover: another reagent's clusters in its own spectra):
+    # scored in pass 0 only, for the readings the batch located -- resolved apart from
+    # `mechanism_ids`, so no organic pass ever reads them
+    carried = [str(a) for a in (getattr(cfg, "carried_channels", ()) or ())
+               if str(a) not in adducts and str(a) not in side and str(a) in io_mascope.ADDUCT_TO_MECH
+               and str(a).rstrip(".").endswith(sign)]
     if peaks is not None:
         # an offline sample resolves only the channels it registers: its own and
         # the side channels this run opens -- so an offline run (and a decoy arm,
         # which stamps the side channels its run recorded) opens what the run did
         io_mascope.register_offline_sample(
             sample_id, peaks,
-            [io_mascope.ADDUCT_TO_MECH[a] for a in adducts + side if a in io_mascope.ADDUCT_TO_MECH],
+            [io_mascope.ADDUCT_TO_MECH[a] for a in adducts + side + carried if a in io_mascope.ADDUCT_TO_MECH],
             scoring=scoring)
     extra_channels = [a for a in side
                       if io_mascope.resolve_mechanism_ids(
@@ -1008,6 +1265,8 @@ def run(sample_id: str, context: str = "ambient-air", *,
         _unres = [a for a in side if a not in extra_channels]
         log(f"[run] side channels: opened {extra_channels or 'none'}"
             + (f"; not resolved by the server {_unres}" if _unres else "")
+            + (f"; acid cluster(s) {acid_channels} to pass 3 (opened per file on evidence)"
+               if acid_channels else "")
             + "".join(f"; {a} skipped ({why})" for a, why in side_refused.items()))
     mech_names = [io_mascope.ADDUCT_TO_MECH[a]
                   for a in adducts + extra_channels
@@ -1019,6 +1278,13 @@ def run(sample_id: str, context: str = "ambient-air", *,
     # this goes in mechanism_ids rather than a parallel argument.
     cfg.mechanism_ids = (list(mech_map.values())
                          + io_mascope.local_mechanism_tokens(adducts)) or None
+    carried_map = io_mascope.resolve_mechanism_ids(client, [io_mascope.ADDUCT_TO_MECH[a] for a in carried]) \
+        if carried else {}
+    cfg.carried_mechanism_ids = [v for v in carried_map.values() if v not in (cfg.mechanism_ids or [])] or None
+    carried_opened = carried if cfg.carried_mechanism_ids else []
+    if carried:
+        log(f"[run] carried-over channels: {carried_opened or 'none resolved'} (pass 0 only: the "
+            f"{len(getattr(cfg, 'carried_readings', ()) or ())} located reading(s))")
     # the reagent halogen from the DECLARED channels, before the side channels
     # join: an [M+Br2]- side channel opened on a nitrate run does not make it a
     # bromide reagent
@@ -1070,9 +1336,33 @@ def run(sample_id: str, context: str = "ambient-air", *,
     # the class-gated stages' instrument class: the batch's own when it handed one
     if cfg.instrument_class is None:
         cfg.instrument_class = instrument_class_of(cfg.instrument_type, width_model)
+    # a TOF-class run's grid reaches the file-to-file scatter of its weak lines (PassConfig.tof_search_ppm) -- and,
+    # with the batch's error model (PassConfig.tof_error), every reading its band can accept (tof_error.search_ppm);
+    # the scorer then judges each matched line's mass at the model's sigma for that line (io_mascope.set_tof_error)
+    _tsp = getattr(cfg, "tof_search_ppm", None)
+    _tem = getattr(cfg, "tof_error", None) if cfg.instrument_class == "tof" else None
+    io_mascope.set_tof_error(sample_id, _tem)
+    # the predicted isotope lines one picked peak holds are scored as one line (PassConfig.iso_merge), at this run's
+    # width model (else the scorer's conservative default); off, the record is cleared and every line matched alone
+    iso_merge_rec = _iso_merge_record(cfg, width_model, log)
+    io_mascope.set_iso_merge(sample_id, iso_merge_rec)
+    # the two optional readings of an absent predicted line (PassConfig.iso_absence_pdet: Orbitrap-class runs;
+    # PassConfig.iso_absence_reagent_line: TOF-class runs); off, or on another class, the records are cleared
+    _iso_abs_a, _iso_abs_b, iso_abs_st_a, iso_abs_st_b = _iso_absence_records(cfg, width_model, log)
+    io_mascope.set_iso_absence_pdet(sample_id, _iso_abs_a)
+    io_mascope.set_iso_absence_reagent_line(sample_id, _iso_abs_b)
+    # the lines the two readings touch are counted afresh for this run (read when the stats are written)
+    io_mascope.reset_iso_absence_counts(sample_id)
+    if _tem and _tsp is not None:
+        _tsp = max(float(_tsp), float(tof_error.search_ppm(_tem)))
+    if cfg.instrument_class == "tof" and _tsp is not None and cfg.search_ppm < _tsp:
+        log(f"[run] TOF-class axis: grid tolerance {cfg.search_ppm:g} -> {_tsp:g} ppm (a weak line's centroid moves "
+            f"from file to file)")
+        cfg.search_ppm = float(_tsp)
     # the run's own context profile: a nitrate-reagent run on an Orbitrap-class
     # axis reads the carbon skeleton of organonitrates / nitroaromatics and the
-    # C3-C4 small-acid band (contexts.run_profile); every consumer below -- the
+    # C3-C4 small-acid band, a negative-mode TOF or unknown-class run the band
+    # strict (C3-C4 CHO only; contexts.run_profile); every consumer below -- the
     # grid filter, residual, cleanup, the labelled rescue, degeneracy, the
     # plausibility demotes and the evidence level's space -- sees THIS profile
     profile = run_context_profile(
@@ -1080,7 +1370,8 @@ def run(sample_id: str, context: str = "ambient-air", *,
         instrument_class=cfg.instrument_class, trace_sample=getattr(cfg, "trace_sample", False))
     if contexts.profile_flags(profile):
         log(f"[run] context {profile.label}: {', '.join(sorted(contexts.profile_flags(profile)))} on "
-            f"(nitrate reagent, {cfg.instrument_class}-class axis)")
+            f"({'nitrate reagent' if profile.nox_skeleton else 'negative mode'}, "
+            f"{cfg.instrument_class or 'unknown'}-class axis)")
     if scoring_snapshot.get("snr_source") == io_mascope.SNR_SOURCE_POISSON:
         _edge = scoring_snapshot.get("snr_edge")
         log(f"[run] signal-to-noise: the peak table's column does not track height "
@@ -1117,9 +1408,28 @@ def run(sample_id: str, context: str = "ambient-air", *,
     # `reagent`). This also keeps _prefer_adduct_reading / the di-bromide iso-pair
     # logic inert in positive mode.
     cfg.reagent_element = reagent if reagent in ("Br", "Cl", "I") else None
+    # the run's own analyte channels (the TOF nitrate-cluster relabel reads them)
+    cfg.run_adducts = tuple(analyte_adducts)
     if reagent:
         n_reag = reagents.label_reagents(led, reagent, ppm=12.0)
         log(f"[run] pre-labeled {n_reag} reagent-cluster peaks ({reagent})")
+
+    # TARGETED (assignment/targeted.py): the search windows from the target spans and the run's own
+    # channels (analyte + the side channels it opened + the reagent-cluster orders + the ion-only
+    # channels), stamped as the `in_target` admission column BEFORE the mass-trend / isotope-response
+    # snapshot below, so every re-run keeps it. Pass 1 ignores it (the calibration backbone).
+    target_rec = None
+    if target_windows is not None:
+        _windows = targeted.search_windows(target_windows, adducts=adducts, reagent=reagent,
+                                           ion_only=tuple(getattr(cfg, "ion_only_channels", None) or ()),
+                                           series=targeted.series_units(profile),
+                                           series_depth=(targeted.SERIES_DEPTH if targeted.SERIES_DEPTH is not None
+                                                         else int(getattr(cfg, "series_max_iter", 0) or 0)))
+        target_rec = targeted.stamp(led, _windows)
+        target_rec["n_targets"] = int(len(targeted.target_spans(target_windows)))
+        log(f"[run] targeted: {target_rec['n_targets']} target span(s) -> {target_rec['n_windows']} search "
+            f"window(s) holding {target_rec['n_in_target']} of {target_rec['n_peaks']} peaks; pass 0 / pass 1 "
+            "search the whole file, the later proposers the windows only")
 
     # C42: the pass-1 commits are scored against the sample's ONE constant offset;
     # if calibrate() then accepts a 1/mz mass trend (fitted on the pattern-only,
@@ -1173,15 +1483,26 @@ def run(sample_id: str, context: str = "ambient-air", *,
         self_centre = {"applied": False, "why": why_not}
     while True:
         cfg.iso_response_fit, cfg.iso_area = iso_fit, iso_area
+        # a TOF-class run's minor lines (tof_m1.py): read against the PRIOR M+1 model until the run fits its
+        # own (the `tof_m1` stage); a re-run starts from the prior again. A stand-in reads them on the
+        # measured sample's schedule: the prior until the stage, then the measured sample's model
+        if cfg.instrument_class == "tof":
+            if not io_mascope.iso_scoring_inherited(sample_id):
+                io_mascope.set_tof_lines(sample_id, _tof_lines_record(cfg, None))
+            else:
+                _stand_in_tof_lines(sample_id, before_stage=True)
         # the exits of THIS pass through the stages (a re-run starts afresh):
         # what each gate stopped, stamped on the unexplained rows at the end
         blocked_rec = blocked.start()
+        # the two commit-stage switches' counts (passes.core; nothing is counted with both off): a
+        # re-run starts afresh, so the record is the final pass's
+        passes.core.switch_counts_start(cfg)
         st = _RunState(
             client=client, sample_id=sample_id, led=led, profile=profile, pre=pre,
             cfg=cfg, adducts=adducts, reagent=reagent, has_halogen=has_halogen_adduct,
             do_pass2=do_pass2, do_pass3=do_pass3, do_pass4=do_pass4, do_pass5=do_pass5,
             do_pass_certified=do_pass_certified,
-            reflists_active=reflists_active, ts_peaks=ts_peaks,
+            reflists_active=reflists_active, ts_peaks=ts_peaks, reflists_acting=reflists_acting,
             label_isotope=label_isotope, label_max=label_max, log=log,
             checkpoint_dir=checkpoint_dir, reagent_n_relabel=reagent_n_relabel,
             corroborate=set(corroborate or ()), resolving_power=width_model,
@@ -1254,6 +1575,7 @@ def run(sample_id: str, context: str = "ambient-air", *,
         led, cfg = led0.copy(deep=True), copy.deepcopy(cfg0)
     # the FINAL pass's state: its degeneracy calibration is the one the stats persist
     run_state = st
+    switch_counts = passes.core.switch_counts_stop()
     led, summaries, plaus_audit = st.led, st.summaries, st.plaus_audit
     # why each unexplained row is unexplained: the best reading a gate stopped on
     # it and the gate (blocked.py) -- two columns appended after every other one,
@@ -1265,6 +1587,13 @@ def run(sample_id: str, context: str = "ambient-air", *,
         log(f"[blocked] WARNING the unexplained rows were not stamped: {type(e).__name__}: {e}")
     finally:
         blocked.stop()
+    if target_rec is not None:
+        # the targeted ledger names only what the run searched (targeted.finalize): the rows outside
+        # the windows (closed over row links) become 'unsearched' peaks with no reading
+        target_rec.update(targeted.finalize(led, peak_cols=list(raw.columns), targets=target_windows))
+        _p7 = summaries.get("pass_certified") or {}
+        target_rec["certificates"] = _p7.get("targeted_certificates")
+        log(f"[run] targeted: {target_rec['n_searched']} rows searched, {target_rec['n_unsearched']} unsearched")
     # the record of what the candidates were scored at, the trend included
     scoring_snapshot = io_mascope.scoring_snapshot(client, sample_id, raw)
     tc = led.loc[led["role"] == ledger.ROLE_M0, "tier"].value_counts().to_dict()
@@ -1290,6 +1619,8 @@ def run(sample_id: str, context: str = "ambient-air", *,
     st["tof_m2"] = summaries.get("tof_m2")
     # the isotope-contradiction guard's record (isoguard.guard_ledger; absent when the stage did not run)
     st["isotope_guard"] = summaries.get("isotope_guard")
+    # the TOF M+1 model the 13C clamps, the sweeper and the scorer read (tof_m1.py; None off a TOF)
+    st["tof_m1"] = getattr(cfg, "tof_m1_model", None)
     st["snr_source"] = scoring_snapshot.get("snr_source")
     # the centre the file's mass errors were judged at and where it came from
     # ("fitted" anchors, the batch's "axis", the file's own "self"-centre, a "trend",
@@ -1312,9 +1643,28 @@ def run(sample_id: str, context: str = "ambient-air", *,
     st["height_cutoff_x_edge"] = cfg.height_cutoff_x_edge_resolved
     # the width model the resolvability stage used (None = not stamped) and its class counts
     st["resolution"] = width_model.as_dict() if width_model is not None else None
+    # the predicted-line merge the scorer read (None: off, every predicted line matched on its own)
+    st["iso_merge"] = iso_merge_rec
+    # the distinct lines each reading touched over the file's scorer calls (0 on a "not applied" run)
+    _iso_n = io_mascope.iso_absence_counts_of(sample_id) if (iso_abs_st_a or iso_abs_st_b) else None
+    if iso_abs_st_a is not None:      # the detection-weighted absent-line charge (recorded only when on)
+        st["iso_absence_pdet"] = dict(iso_abs_st_a, n_applied=_iso_n["applied"], n_below_half=_iso_n["below_half"])
+    if iso_abs_st_b is not None:      # the reagent halogen line left out under a taller neighbour (only when on)
+        st["iso_absence_reagent_line"] = dict(iso_abs_st_b, n_examined=_iso_n["examined"],
+                                              n_relieved=_iso_n["relieved"])
     st["resolvability"] = (summaries.get("resolvability") or {}).get("counts")
     # the pre-pass Orbitrap side-lobe guard: how many rows it marked, or why it skipped
     st["sidelobe_guard"] = sidelobe
+    if getattr(cfg, "iso_child_owner", False):     # the isotope-child owner test (recorded only when on)
+        st["iso_child_owner"] = True
+        # the children it did not attach, by reason, summed over the file's commit_winners calls
+        st["iso_child_owner_counts"] = switch_counts.get(
+            "iso_child_owner_counts", dict.fromkeys(passes.core.ISO_CHILD_OWNER_KEYS, 0))
+    if getattr(cfg, "stable_ties", False):         # the stable tie order (recorded only when on)
+        st["stable_ties"] = True
+        # the rows in an exact eff_score tie, per sort, summed over the file
+        st["stable_ties_counts"] = switch_counts.get(
+            "stable_ties_counts", dict.fromkeys(passes.core.STABLE_TIES_KEYS, 0))
     # the NOx-skeleton tier cap: the rows it made Candidate / noted, as the tier
     # stage left them (None when the run reads no skeletons, or never tiered)
     st["nox_skeleton_gate"] = summaries.get("nox_skeleton_gate")
@@ -1332,12 +1682,23 @@ def run(sample_id: str, context: str = "ambient-air", *,
     st["reagent_halogen"] = reagent_halogen
     # the side channels this file OPENED (asked for and resolved by the server;
     # [] = none): two runs of one sample that differ here differ for this reason
-    st["side_channels"] = list(extra_channels)
-    st["admitted"] = {"height": adm["height"], "occurrence": adm["occurrence"],
-                      "rejected": adm["rejected"]}
+    # ... and an acid-cluster side channel (acid_clusters.py) where this file's
+    # gate opened and acted on it (a TOF-class run); its full record -- open or
+    # not, acted or not -- is `acid_clusters` (None: not requested)
+    _ac = (run_state.acid_clusters or {}).get("record")
+    st["side_channels"] = list(extra_channels) + ([_ac["channel"]] if _ac and _ac.get("acted") else [])
+    st["acid_clusters"] = acid_clusters.public(_ac, led)
+    st["carried_channels"] = list(carried_opened)
+    st["admitted"] = {"height": adm["height"], "brightness": adm["brightness"],
+                      "occurrence": adm["occurrence"], "rejected": adm["rejected"]}
+    st["admit_bright_sn"] = adm["bright_sn"]     # the brightness path's bar (None: off)
     # the run-level switches of the context profile this file was judged on
     # ({} = the named context as is): a batch checks its own record against them
     st["context_flags"] = contexts.profile_flags(profile)
+    if target_rec is not None:
+        # a targeted run's record (no key on a full run): its targets, windows, searched rows, the
+        # pass-7 certificates it scored and its wall time
+        st["targeted"] = dict(target_rec, wall_s=round(_time.time() - _t_run, 1))
     log(f"[run] stats {json.dumps(st)}")
     return {"ledger": led, "stats": st, "summaries": summaries,
             "prescan": pre.as_dict(), "problems": problems,
@@ -1346,6 +1707,7 @@ def run(sample_id: str, context: str = "ambient-air", *,
             "module_hashes": _module_hashes(), "context": profile.label,
             "context_flags": contexts.profile_flags(profile),
             "reflists_active": reflist_versions,     # [(id, data_version), ...]
+            "list_roles": dict(list_roles.record(), acting=acting_rec),
             # the pinned record of each list (id, version, sha256, roles, pinned,
             # how activated): the single-sample manifest's `lists` block
             "lists": reflists.lists_record(reflists_active, reflists_context),
@@ -1357,7 +1719,10 @@ def run(sample_id: str, context: str = "ambient-air", *,
             # a batch's per-file run (keep_pool_inputs) of an uncalibrated file:
             # what the steps a batch-pooled calibration re-applies read
             # (calpool.apply_pool); None on a calibrated one; no key otherwise
-            **({"pool_inputs": _pool_inputs(run_state)} if keep_pool_inputs else {})}
+            **({"pool_inputs": _pool_inputs(run_state)} if keep_pool_inputs else {}),
+            # a targeted run's search windows ([lo, hi] m/z, merged): what it searched, for the batch's
+            # merge (a file is counted where it searched); no key on a full run
+            **({"search_windows": _windows.tolist()} if target_rec is not None else {})}
 
 
 def main(argv=None):

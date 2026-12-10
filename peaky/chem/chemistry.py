@@ -103,9 +103,19 @@ ADDUCT_SHIFTS: dict[str, float] = {
     # radical, blocked by integer-DBE), which is why they sat unexplained.
     "[M-H+I2]-": 2 * M["I"] - M["H"] + M_E,
     "[M+NO3]-": M["N"] + 3 * M["O"] + M_E,
+    # the nitrate reagent's ACID CLUSTER (Y.HNO3.NO3-): ion = M + H + 2 N + 6 O.
+    # A cluster-DECOMPOSITION alias like [M+HBr+Br]- and [M-H+I2]- -- NOT a
+    # server mechanism (deliberately absent from io_mascope.ADDUCT_TO_MECH): the
+    # SAME ion as the organonitrate reading (M + HNO3) [M+NO3]-, which is how it
+    # is scored. The nitrate profile declares it as a SIDE channel that opens per
+    # file on evidence only (assignment/acid_clusters.py, ACID_CLUSTER_CHANNELS).
+    "[M+HNO3+NO3]-": M["H"] + 2 * M["N"] + 6 * M["O"] + M_E,
     # ¹⁵N-labelled nitrate reagent cluster (mechanism '[M+^NO3]-'); the added
     # N is ¹⁵N, so this is +62.9855, not the +61.9885 of the ¹⁴N adduct above.
     "[M+^NO3]-": _M_15N + 3 * M["O"] + M_E,
+    # the same reagent anion carrying an H15NO3 ligand (the non-analyte rules: the 15N-pool reading of a
+    # 15N-labelled source -- the N-free neutral bound to H15NO3.15NO3-)
+    "[M+H^NO3+^NO3]-": M["H"] + 2 * _M_15N + 6 * M["O"] + M_E,
     "[M+HSO4]-": 2 * M["H"] + M["S"] + 4 * M["O"] - M["H"] + M_E,  # = H + S + 4O
     "[M+CHO2]-": M["C"] + M["H"] + 2 * M["O"] + M_E,   # formate
     "[M+C2H3O2]-": 2 * M["C"] + 3 * M["H"] + 2 * M["O"] + M_E,  # acetate
@@ -158,6 +168,12 @@ ADDUCT_SHIFTS: dict[str, float] = {
     # positive-mode source: [M + (CH4N2O) + H]+ = M + urea + proton (server
     # mechanism '[M+CH4N2O+H]+'). Shift = C + 5H + 2N + O - e  (= 61.0396).
     "[M+(CH4N2O)H]+": M["C"] + 5 * M["H"] + 2 * M["N"] + M["O"] - M_E,
+    # protonated n-PROPYLAMINE (propylaminium C3H7NH3+) cluster -- the analyte
+    # channel of an amine-CIMS positive-mode source (server mechanism
+    # '[M+C3H7NH3]+'). Shift = 3C + 10H + N - e (= 60.0808). Like the urea
+    # cluster it donates N: X.C3H10N+ is the same ion as [M+H]+ of the amine
+    # X+C3H9N (tiers.N_DONOR_ADDUCTS).
+    "[M+C3H7NH3]+": 3 * M["C"] + 10 * M["H"] + M["N"] - M_E,
     # EasyIC⁺ (fluoranthene-cation charge transfer, low pressure) channels:
     #   [M]+.   molecular RADICAL cation (server mechanism '+') -- charge
     #           transfer keeps aromatics intact (benzene 78.0464, toluene
@@ -184,6 +200,14 @@ ADDUCT_SHIFTS: dict[str, float] = {
     # corroborated on its own hydride channel, never enumerated directly.
     "[M+H-H2O]+": -(M["H"]) - M["O"] - M_E,
 }
+#: The reagent ACID-CLUSTER side channels (a decomposition alias each): the
+#: channel -> (the reagent acid it adds, the base channel its ion is scored
+#: on). The ion of Y on the channel is the ion of Y + acid on the base channel.
+#: Declared by a reagent profile's `side_channels`; assign.run routes them past
+#: the server-mechanism check (they never enter `mechanism_ids`) to pass 3,
+#: where each file opens them on its own evidence (assignment/acid_clusters.py).
+ACID_CLUSTER_CHANNELS: dict[str, tuple[str, str]] = {"[M+HNO3+NO3]-": ("HNO3", "[M+NO3]-")}
+
 #: The labels written above, taken before any `register_adduct` call: the
 #: table every built-in form is checked against (`ADDUCT_GROUPS`). The live
 #: `ADDUCT_SHIFTS` grows at run time (a solvent cluster's rungs,
@@ -214,7 +238,9 @@ ADDUCT_GROUPS: dict[str, dict[str, int]] = {
     "[M+I3]-": {"I": 3},
     "[M-H+I2]-": {"H": -1, "I": 2},
     "[M+NO3]-": {"N": 1, "O": 3},
+    "[M+HNO3+NO3]-": {"H": 1, "N": 2, "O": 6},
     "[M+^NO3]-": {"^N": 1, "O": 3},
+    "[M+H^NO3+^NO3]-": {"H": 1, "^N": 2, "O": 6},
     "[M+HSO4]-": {"H": 1, "S": 1, "O": 4},
     "[M+CHO2]-": {"C": 1, "H": 1, "O": 2},
     "[M+C2H3O2]-": {"C": 2, "H": 3, "O": 2},
@@ -232,6 +258,7 @@ ADDUCT_GROUPS: dict[str, dict[str, int]] = {
     "[M+^NH4]+": {"H": 4, "^N": 1},
     "[M+^NH4-H2O]+": {"H": 2, "^N": 1, "O": -1},
     "[M+(CH4N2O)H]+": {"C": 1, "H": 5, "N": 2, "O": 1},
+    "[M+C3H7NH3]+": {"C": 3, "H": 10, "N": 1},
     "[M]+.": {},
     "[M-H]+": {"H": -1},
     "[M-CH3]+": {"C": -1, "H": -3},
@@ -302,6 +329,39 @@ def fold_isotopes(counts: dict[str, int]) -> dict[str, int]:
     for k, v in counts.items():
         out[_ISOTOPE_BASE.get(k, k)] = out.get(_ISOTOPE_BASE.get(k, k), 0) + v
     return out
+
+
+# Adduct-label grammar. Optional '^' after the sign = heavy-isotope-labelled
+# reagent (e.g. +^NO3 for the ¹⁵N nitrate cluster); element COUNTS are
+# isotope-independent, so the default drops the marker ...
+_ADDUCT_TOKENS = re.compile(r"([+-])\^?([A-Za-z0-9]+)")
+# ... or keeps it: the token '^NO3' parses to {'^N': 1, 'O': 3}, as a signed
+# labelled ion string does (`labelled=True`)
+_ADDUCT_TOKENS_LABELLED = re.compile(r"([+-])(\^?[A-Za-z0-9]+)")
+
+
+def adduct_delta(adduct: str, *, labelled: bool = False) -> dict[str, int] | None:
+    """Element counts an adduct label adds to (+) or removes from (-) its
+    neutral, zero counts dropped: '[M+HBr+Br]-' -> {H: 1, Br: 2}, '[M-CH3]+' ->
+    {C: -1, H: -3}, '[M]+.' -> {}. None when the string is not an '[M...]'
+    label. `labelled` keeps a labelled reagent atom apart ('[M+^NO3]-' ->
+    {^N: 1, O: 3}); by default it folds into its element.
+
+    Parenthesised groups are flattened and repeats summed ('[M+(CH4N2O)H]+' ->
+    +CH4N2OH, '[M+(C2H6O)(C2H6O)H]+' -> +C4H13O2), so a cluster reagent's own
+    atoms are counted -- without that the parens swallow the whole token and
+    the reagent's N is silently dropped. The one grammar the ledger's labels are
+    read by: `tiers._ion_counts` and `passes.core._mech_to_adduct` both go
+    through here."""
+    s = str(adduct or "").strip()
+    if not s.startswith("[M"):
+        return None
+    inner = s.split("]")[0][2:].replace("(", "").replace(")", "")
+    out: dict[str, int] = {}
+    for sign, tok in (_ADDUCT_TOKENS_LABELLED if labelled else _ADDUCT_TOKENS).findall(inner):
+        for el, n in parse_formula(tok).items():
+            out[el] = out.get(el, 0) + (n if sign == "+" else -n)
+    return {k: v for k, v in out.items() if v}
 
 
 def format_formula(counts: dict[str, int]) -> str:

@@ -328,22 +328,43 @@ def _nearest(sorted_mz, targets, tol_ppm):
     return jj, np.abs(sorted_mz[jj] - targets) / targets * 1e6 < tol_ppm
 
 
+def _sample_codes(ids: pd.Series) -> pd.Series:
+    """`ids` as int32 codes (one per distinct id, in order of appearance): a missing id stays missing (a
+    nullable Int32), so nunique / groupby / drop_duplicates treat it as they treat the id column."""
+    codes, _ = pd.factorize(ids, use_na_sentinel=True)
+    codes = codes.astype(np.int32, copy=False)
+    na = codes < 0
+    if na.any():
+        return pd.Series(pd.arrays.IntegerArray(codes, na), copy=False)
+    return pd.Series(codes, copy=False)
+
+
 def bins_from_ts(ts: pd.DataFrame, sample_col: str = "sample_item_id") -> Bins:
     """One row per m/z bin of the batch's peaks (chained across BIN_PPM gaps, the
     tallest peak per spectrum): the share of spectra it is in; per spectrum then the
     median, its 13C/12C ratio and its 34S / 37Cl / 81Br line ratio, with the share of
     the spectra holding it that hold that line too; and whether it is the
-    isotopologue of a brighter recurring bin."""
+    isotopologue of a brighter recurring bin.
+
+    Lean on a large batch: the working frame holds four plain columns (the sample id as
+    int32 codes) and none of the series' attrs -- pandas deep-copies a frame's attrs into
+    every frame derived from it, and a batch's run record there is megabytes -- and each
+    spectrum's peaks are read as numpy slices of one stable argsort, not one frame per
+    spectrum. The table is the one the per-spectrum frames gave, byte for byte."""
     use_area = "area" in ts.columns and pd.to_numeric(ts["area"], errors="coerce").gt(0).mean() > 0.9
-    cols = [sample_col, "mz", "height"] + (["area"] if use_area else [])
-    t = ts[cols].copy()
-    t["mz"] = pd.to_numeric(t["mz"], errors="coerce")
-    t["height"] = pd.to_numeric(t["height"], errors="coerce")
-    t = t[np.isfinite(t["mz"]) & np.isfinite(t["height"]) & (t["height"] > 0)]
     inten = "area" if use_area else "height"
+    mz = pd.to_numeric(ts["mz"], errors="coerce").to_numpy(dtype=float)
+    ht = pd.to_numeric(ts["height"], errors="coerce").to_numpy(dtype=float)
+    keep = np.isfinite(mz) & np.isfinite(ht) & (ht > 0)
+    cols = {sample_col: _sample_codes(ts[sample_col]), "mz": mz, "height": ht}
     if use_area:
-        t["area"] = pd.to_numeric(t["area"], errors="coerce")
-        t = t[t["area"] > 0]
+        ar = pd.to_numeric(ts["area"], errors="coerce").to_numpy(dtype=float)
+        keep &= ar > 0
+        cols["area"] = ar
+    del mz, ht
+    t = pd.DataFrame({k: (v[keep].reset_index(drop=True) if isinstance(v, pd.Series) else v[keep])
+                      for k, v in cols.items()})
+    del cols, keep
     t = t.sort_values("mz").reset_index(drop=True)
     n = int(t[sample_col].nunique())
     edge = t.groupby(sample_col)["height"].quantile(0.01)
@@ -351,21 +372,45 @@ def bins_from_ts(ts: pd.DataFrame, sample_col: str = "sample_item_id") -> Bins:
     m = t["mz"].to_numpy()
     gap = np.diff(m) / m[1:] * 1e6 if len(m) > 1 else np.array([])
     t["bin"] = np.concatenate([[0], np.cumsum(gap > BIN_PPM)]) if len(m) else []
-    allpk = t                                      # every peak: the partner lines are read here
+    del gap
+    # every peak of each spectrum in m/z order: the m/z-sorted rows of one code are a
+    # contiguous run of a STABLE argsort of the codes (a groupby keeps them in frame order)
+    ac = t[sample_col].to_numpy(dtype=np.int64, na_value=-1)
+    o = np.argsort(ac, kind="stable")
+    am, ai = m[o], t[inten].to_numpy()[o]
+    ncode = int(ac.max()) + 1 if len(ac) else 0
+    acs = ac[o]
+    a_start = np.searchsorted(acs, np.arange(ncode), "left")
+    a_stop = np.searchsorted(acs, np.arange(ncode), "right")
+    del o, acs, ac
     t = t.sort_values("height", ascending=False).drop_duplicates(["bin", sample_col]).reset_index(drop=True)
     lines = {"13C": D13C, **{el: d for el, (d, _) in HEAVY_LINES.items()}}
     ratio = {k: np.full(len(t), np.nan) for k in lines}
-    full = {sid: g.sort_values("mz") for sid, g in allpk.groupby(sample_col)}
-    for sid, g in t.groupby(sample_col):
+    tc = t[sample_col].to_numpy(dtype=np.int64, na_value=-1)
+    tm, ti = t["mz"].to_numpy(), t[inten].to_numpy()
+    ot = np.argsort(tc, kind="stable")
+    tcs = tc[ot]
+    t_start = np.searchsorted(tcs, np.arange(ncode), "left")
+    t_stop = np.searchsorted(tcs, np.arange(ncode), "right")
+    del tcs, tc
+    for c in range(ncode):
+        if t_stop[c] == t_start[c]:
+            continue
         # against ALL of the spectrum's peaks, not the tallest per bin: in a bromide batch
         # an ion's 13C line and a neighbour's 81Br line sit 0.65 mDa apart, chain into one
         # bin, and the taller one read as the 13C line struck the true formula
-        gs = full[sid]
-        gm, gi = gs["mz"].to_numpy(), gs[inten].to_numpy()
+        idx = ot[t_start[c]:t_stop[c]]
+        gm, gi = am[a_start[c]:a_stop[c]], ai[a_start[c]:a_stop[c]]
+        if len(gm) > 1 and not (np.diff(gm) > 0).all():
+            # an exact m/z tie inside the spectrum: the order the per-spectrum frame's own
+            # (unstable) m/z sort gave it, which decides which tied peak a line reads
+            q = gm.argsort(kind="quicksort")
+            gm, gi = gm[q], gi[q]
+        gint = ti[idx]
         for k, d in lines.items():
-            tgt = g["mz"].to_numpy() + d
-            jj, ok = _nearest(gm, tgt, 2.0)
-            ratio[k][g.index.to_numpy()] = np.where(ok, gi[jj] / g[inten].to_numpy(), np.nan)
+            jj, ok = _nearest(gm, tm[idx] + d, 2.0)
+            ratio[k][idx] = np.where(ok, gi[jj] / gint, np.nan)
+    del am, ai
     for k in lines:
         t[f"r_{k}"] = ratio[k]
     for el in HEAVY_LINES:

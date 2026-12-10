@@ -1,4 +1,4 @@
-"""The evidence scale of peaky 0.10.0, restated: the executable reference.
+"""The evidence scale of peaky 0.13.0, restated: the executable reference.
 
 The engine levels every committed (neutral_formula, adduct) pair of a source
 (`peaky.assignment.evidence`: the batch's pooled files, one file alone, or one
@@ -20,8 +20,10 @@ on synthetic sources and their mutants; outside the repo on real runs).
 A run dir holds merged_ledger.csv, per_file/*_ledger.csv,
 per_file/_batch_ts.parquet, batch_summary.json and tables/{iso_checks,
 label_twins}.csv; it is levelled as one pooled source ('run', every file-count
-minimum 3). A ledger CSV is one file: levelled alone ('adapted', the minima 1;
-'strict', the batch minima) or, with --main, in that run's context exactly as a
+minimum 3), each per-file ledger read as the batch's levels read it (a targeted
+file through targeted.merge_view: only its merge scope speaks for the batch).
+A ledger CSV is one file: levelled alone ('adapted', the minima 1; 'strict',
+the batch minima) or, with --main, in that run's context exactly as a
 decoy arm. A lone ledger has no width model: it reads NA unless
 --resolving-power (R at m/z 200) and --reagent (the profile) are given; it is
 then levelled as the per-file stage of a single-sample `peaky assign`: the
@@ -37,7 +39,7 @@ TAG on the levelled pairs (they can still anchor the series exclusion of step
 Output: one row per pair -- source, neutral_formula, adduct, evidence_level,
 claim, would_lift, competitors_left and the decisive facts (reagent identity,
 rejections, split rule and text, positive fact, named entry, the internal
-pass's level). --vector prints, per source, ``n 3c/4a/4b/5a/5b/reagent/NA`` and
+pass's level). --vector prints, per source, ``n 2c/3b/3c/4a/4b/4c/5a/5b/reagent/NA`` and
 the share of the committed per-file M0 height per level: every per-file M0
 reading takes its pair's level, a reading no merged row carries is
 'unmatched', and the denominator holds them all.
@@ -58,14 +60,68 @@ The scale, in the order the outcomes are tried (the first that applies):
              committed neutral carries a heteroatom (S, P, Si, F, Cl, Br, I)
              none of its own in-band lines confirms (a line of an element its
              adduct adds is not its own): then it counts
-    4b       the channel reads the ion only
-    3c       split pinned and a NAMED context-list entry names the neutral
-    4a       split pinned and a positive fact (an own in-band isotope line of
-             an element of the neutral, the 15N label, an NH4 adduct that
-             tracks its parent)
-    4b       everything else (split open, or pinned with no positive fact)
+    4c       the channel reads the ion only, or the split is open (the ion
+             formula only: the level gradient)
+    2c       split pinned, a positive fact, and the formula permits one
+             structure
+    3c       split pinned (4b or 4a) and exactly one compound for the
+             neutral formula in the name universe, named by a lifting
+             source (levels.naming, applied to the decision below) -- not
+             for an ion on a CH2 series of >= 4 members (the series as
+             the homologue facts below give it; the name stays a candidate)
+    4a       split pinned and a positive fact: an ion fact (an own in-band
+             isotope line of an element of the neutral: the ion confirmed by a
+             measured line, the split by exclusion) or a split fact (the 15N
+             label, a route, the same-air partner: the split measured). An NH4
+             adduct that tracks its parent is a tag only: it pins nothing and
+             is no fact (the split stays open, 4c)
+             With the level option label_alone_4b=on the 15N label alone is no
+             positive fact: a pinned pair whose only 4a fact it is reads 4b
+             (the label still pins the split), and so does a pair whose other
+             own line is an O line its labelled reagent brings ([M+^NO3]-);
+             the internal pass reads the same facts; off, the default, as above
+    4b       split pinned, no positive fact: the neutral formula by exclusion
     NA       not assessed: the source's width model does not resolve
              >= 50 000 at m/z 200, or there is none
+
+The split's element opening (`own_line_opening`): on a urea (uronium) or an
+EasyIC run (a composed profile when one of its components runs on its own
+context: urea + NH4 on uronium is in, EasyIC + urea on the mixed context is
+out), a committed neutral the space refuses only for its chlorine (budgeted at zero)
+opens for its row on the ion's own 37Cl line where the context declares the
+37Cl-gated organochlorine family (count <= the family's ceiling, the adduct
+bringing none; every count line up to the count -- 2x37Cl, 3x37Cl -- that was
+testable and is not in band keeps the row closed, whatever the count; a pair
+committed on a peak 0.3 Da or more from its mono ion stays closed, its lines
+being labelled off that peak), when the run has no HC0 table or its table is
+refused as a whole. No other element (34S included), reagent profile or
+context (nitrate, bromide, iodide, NH4 alone) opens this way, except bromine
+(option br_own_line_open): it opens the same way on exactly those runs, where
+the context's level-only organobromine family gives it a route, its Br and any
+Cl tested together on the ion's merged M+2 / M+4 / M+6 lines at their merged
+heights (pass B's in-memory committed_halo_lines). The HC0
+table's own row openings are not restated here: a run with a usable table
+(G6 passed) can differ on the rows that table reads. On a row that usable
+table refused, the levels agree, and the engine's split text alone carries
+the note '[own line: the HC0 table refused this row (<why>)]'.
+
+The urea-cluster partner rule (level option `cluster_partner`, off by
+default; `cluster_partner_rule`): on the plain urea profile of an
+Orbitrap-class run a cluster M [M+(CH4N2O)H]+ whose split is open only
+against its covalent X+urea [M+H]+ reading is settled (pinned) when its
+[M+H]+ partner reads 4b or better in this script's own rule-off decision made
+without the pair's route fact on the [M+H]+ row, without resting on the pair
+otherwise, the two time series correlate (r >= cluster_partner_min_r over >=
+cluster_partner_min_points shared spectra; the shared fact layer's r, points
+and co-files; by default the r with the common trend removed, with
+cluster_partner_r = raw the raw r), neither the batch isotope check nor the
+label check vetoes the cluster, no testable own line of the cluster is
+missing, no third decomposition is left and the covalent reading has no
+committed row or correlated partner of its own. The settle is applied after
+the internal pass, only where the open split is the row's only hold there, so
+no other row reads it. With the option on the output gains the column
+`cluster_partner` (a urea-cluster row of a TOF run or a composite profile
+says it is out of scope).
 
 The pre-0.10.0 B-series reference this script used to be is kept below it,
 frozen, for the merge vote's private evidence class and its tests
@@ -95,18 +151,22 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from peaky.assignment import evidence as EV  # noqa: E402
+from peaky.assignment.levels import context as CX  # noqa: E402
 from peaky.assignment.levels import decide as DC  # noqa: E402
+from peaky.assignment.levels import lists as LS  # noqa: E402
 from peaky.assignment.levels import routes as RT  # noqa: E402
+from peaky.assignment.levels import scale as SC  # noqa: E402
 from peaky.assignment.levels import source as SRC  # noqa: E402
 from peaky.assignment.levels import space as SP  # noqa: E402
 from peaky.assignment.levels import split as SPL  # noqa: E402
+from peaky.assignment.levels import structures as ST  # noqa: E402
 from peaky.chem import chemistry as C  # noqa: E402
 
 # ===========================================================================
 # the scale
 # ===========================================================================
-LEVEL_ORDER = list(EV.LEVEL_ORDER)          # 1 2 3c 4a 4b 5a 5b (1 and 2 never fire)
-LEVELS = list(EV.LEVELS)                    # 3c 4a 4b 5a 5b
+LEVEL_ORDER = list(EV.LEVEL_ORDER)          # 1 2a 2b 2c 3a 3b 3c 3d 4a 4b 5a 5b (only LEVELS fire)
+LEVELS = list(EV.LEVELS)                    # 2c 3b 3c 4a 4b 5a 5b (3b only from MS2 facts: never here)
 BUCKETS = list(EV.BUCKETS)                  # reagent NA
 VECTOR_KEYS = LEVELS + BUCKETS              # the --vector order
 MODES = ("run", "adapted", "strict")
@@ -194,6 +254,12 @@ def rejections(row: dict, below: dict) -> tuple[list[str], bool]:
         out.append(DC.FLUORINE_LADDER_REASON)      # a lifted, not full, CF2 ladder: the fluorine 5a ceiling
     if on(row.get("committed_contradicted")):
         out.append("own isotopes: " + txt(row.get("committed_reasons"))[:OWN_REASONS_MAX])
+    if on(row.get("tof_extrapolated")):
+        out.append(DC.TOF_EXTRAPOLATED_REASON)      # a TOF m/z on an untrusted self-calibrated stretch: the 5a ceiling
+    if on(row.get("tof_silicon")):
+        out.append(DC.TOF_SILICON_REASON)           # a TOF Si reading off any siloxane chain: the 5a ceiling
+    if on(row.get("tof_off_window")):
+        out.append(DC.TOF_OFFWIN_REASON)            # a TOF reading whose own mass is off its window: the 5a ceiling
     return out, o11
 
 
@@ -206,12 +272,16 @@ SPLIT_RULES = (
     ("ion-only channel", "open"),
     ("label", "PINNED"),                      # the ion carries ^N on a ^N adduct (no label veto, not rule K)
     ("label on an unlabelled adduct", "open"),
-    ("amine gate: committed NH4", "gate"),    # PINNED when the gate keeps it, else open (amine default)
+    ("amine gate: committed NH4", "gate"),    # PINNED when the gate keeps it with a pin (Si, protected, amine
+    #                                           impossible); a keep without one (tracking: a tag; keep-weak; the
+    #                                           adduct default) and the amine default are open
     ("amine gate: admissible NH4 reading", "open"),
     ("only decomposition", "PINNED"),
     ("halogen count", "PINNED"),              # rule (iii): as coded it is subsumed by 'only decomposition'
     ("committed neutral not plausible", "open"),
     ("k decompositions", "open"),
+    ("settled by the [M+H]+ partner", "PINNED"),   # option cluster_partner (off): a urea cluster open only
+    #                                               against its covalent X+urea [M+H]+ reading (cluster_partner_rule)
 )
 #: the X+reagent isobar's molecules (adduct a = adduct d + R), keyed by polarity
 ISOBAR_MOLECULES = {"positive": (("urea", {"C": 1, "H": 4, "N": 2, "O": 1}),),
@@ -259,15 +329,413 @@ def _isobar_molecule(pol, a, d) -> str:
     return next((name for name, mol in ISOBAR_MOLECULES.get(pol, ()) if diff == mol), "")
 
 
+#: the own minor lines by which an element opens for one row: (single, double substitution); chlorine only
+OWN_LINES = {"Cl": ("37Cl", "2x37Cl")}
+#: the own-line opening's scope, whatever families a context declares: {reagent profile: its own context}; a
+#: composed profile is in scope when one of its components runs on that component's own context
+OWN_LINE_SCOPE = {"Ur": "uronium", "EasyIC": "easyic"}
+
+
+def count_line(el: str, j: int) -> str:
+    """The own line of j substituted atoms: '37Cl', '2x37Cl', '3x37Cl' ..."""
+    return OWN_LINES[el][0] if j <= 1 else f"{j}x{OWN_LINES[el][0]}"
+
+
+def anchor_shifted(mz, n: str, a: str) -> str:
+    """The anchor-shift guard of every own-line route restated: a row committed on a peak 0.3 Da or more from its
+    reading's mono ion has its own lines labelled off that peak; it stays closed with this note ('' on the mono line,
+    or with no m/z to judge)."""
+    try:
+        d = float(mz) - C.ion_mz(n, a)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not math.isfinite(d) or abs(d) < 0.3:
+        return ""
+    return f"committed peak is not the mono line ({d:+.2f} Da from it; its own lines are read off the shifted anchor)"
+
+
+def _br_joint(row: dict, counts: dict, halo: dict) -> tuple:
+    """The bromine opening restated: an ion carrying Br opens its Br and Cl together on its merged M+2 / M+4 / M+6
+    lines, judged on their merged heights (pass B's in-memory committed_halo_lines): M+2 in band; M+4 (>= 2 halogen
+    atoms) and M+6 (>= 3) by the chlorine count rule (out of band where tested closes the row; the count read up to
+    the unbroken run in band, the next line noted as not testable). Returns (note, the opening text's part, the
+    caveat)."""
+    from peaky.assignment.levels import lines as LN
+    fh = "".join(f"{el}{k}" for el, k in sorted(halo.items()))
+    seen: dict = {}
+    for e in LN.parse_halo_joint(row.get("committed_halo_lines")):
+        seen.setdefault(e["nominal"], []).append(e)
+
+    def state(nom):
+        es = seen.get(nom) or []
+        for e in es:
+            if e["verdict"] == "out":
+                return "out", e
+        ins = [e for e in es if e["verdict"] == "in"]
+        if ins:
+            return "in", max(ins, key=lambda e: e["ratio"])
+        return ("untestable", max(es, key=lambda e: e["ratio"])) if es else (None, None)
+
+    v, e = state(2)
+    if v is None:
+        return f"{fh}: own M+2 line not in band (no line record)", "", ""
+    if v != "in":
+        how = f"in band in {e['n_ok']}/{e['n_test']} files" if v == "out" else "not testable"
+        return f"{fh}: own M+2 line not in band ({e['label']} {e['ratio']:.3g}x, {how})", "", ""
+    n_hal = counts.get("Br", 0) + counts.get("Cl", 0)
+    noms = [nom for nom in (4, 6) if n_hal >= nom // 2]
+    ok_noms = [2]
+    for nom in noms:                       # the chlorine count rule: any count line testable and out closes the row
+        v, e = state(nom)
+        if v == "out":
+            return (f"{fh}: own M+{nom} line testable but not in band ({e['label']} {e['ratio']:.3g}x, in band in "
+                    f"{e['n_ok']}/{e['n_test']} files)", "", "")
+        if v == "in":
+            ok_noms.append(nom)
+    cl = counts.get("Cl", 0) > 0
+    part = (f"own {'81Br + 37Cl merged' if cl else '81Br'} line{'s' if len(ok_noms) > 1 else ''} in band: "
+            + ", ".join(f"M+{x}" for x in ok_noms))
+    j = 2                                  # the count is read up to the unbroken run M+2, M+4, ... in band
+    while j + 2 in noms and j + 2 in ok_noms:
+        j += 2
+    if not noms or j >= noms[-1]:
+        return "", part, ""
+    if j == 2:
+        return "", part, f"{'Br/Cl' if cl else 'Br'} count not verified (M+4 not testable)"
+    return "", part, f"{fh} count verified to {j // 2} halogen atoms only (M+{j} seen, M+{j + 2} not testable)"
+
+
+def own_line_opening(S, row: dict, n: str, a: str, counts: dict):
+    """The own-line opening restated: (the row's opened set as a levels.hc0.Opened, or None; the note of a considered
+    row that stays closed, or ''), for a committed neutral its space refuses. Where br_own_line_open is on, the
+    context's level-only families (contexts.level_own_line_families) give Br a route on the same runs, and an ion
+    carrying Br is tested on its merged Br + Cl lines (`_br_joint`) instead of the 37Cl labels."""
+    from peaky.assignment import degeneracy as DG
+    from peaky.assignment.levels import hc0 as HC0
+    from peaky.assignment.levels import naming as NM
+    from peaky.chem import contexts as X
+    opts = NM.options(getattr(S, "level_options", None))
+    if str(opts["own_line_open"]).strip().lower() == "off" or opts["row_open"] == "off" \
+            or getattr(S.ctx, "tof_axis", None) is not None:
+        return None, ""
+    T = getattr(S, "hc0", None)
+    if T is not None and not T.refusal(opts["hc0_g6"]):
+        return None, ""                    # a usable HC0 table decides the row (not restated: module note)
+    nc = counts_of(n)
+    sp = SP.space_of(S.ctx, n)
+    need = {el: k for el, k in nc.items()
+            if el in DG.ELEMENT_CEILING and k > max(DG._caps(p).get(el, 0) for p in sp.profiles)}
+    route = {}                             # {element: the ceiling of its isotope-gated family on this context}
+    label = getattr(getattr(sp, "ctx", None), "label", None)
+    in_scope = bool(label) and any(OWN_LINE_SCOPE.get(p.strip()) == label
+                                   for p in str(getattr(getattr(sp, "prof", None), "name", "") or "").split("+"))
+    prof = getattr(sp, "ctx", None)
+    fams = [(f, el) for f in (getattr(prof, "pass3_families", ()) or ()) if (el := X.family_iso_gate(f)) in OWN_LINES]
+    if opts["br_own_line_open"] == "on":
+        fams += [(f, "Br") for f in X.level_own_line_families(prof) if X.family_iso_gate(f) == "Br"]
+    for fam, el in fams if in_scope else ():
+        hi = int(((X.CONTAMINANT_FAMILIES.get(fam) or {}).get("add") or {}).get(el, (0, 0))[1])
+        route[el] = max(route.get(el, 0), hi)
+    if not set(need) & set(route):
+        return None, ""
+    shifted = anchor_shifted(row.get("mz"), n, a)
+    if shifted:
+        return None, shifted
+    if on(row.get("committed_contradicted")):
+        return None, "own isotope lines contradict the reading"
+    matched = {x for x in txt(row.get("committed_matched")).split(",") if x}
+    lines = {x for x in txt(row.get("committed_matched_lines")).split("|") if x}
+    tested = {x for x in txt(row.get("committed_tested_lines")).split("|") if x}
+    own = SP.own_heteroatoms(n, a)
+    halo = {el: k for el, k in need.items() if el in ("Br", "Cl")} if ("Br" in need and "Br" in route) else {}
+    for el, k in need.items():
+        one, two = OWN_LINES.get(el, ("", ""))
+        if el not in route:
+            scope = " and ".join(nm for e, nm in (("Cl", "chlorine"), ("Br", "bromine")) if e in route)
+            return None, f"{el}: no own-line route ({scope} only)"
+        if k > route[el]:
+            return None, f"{el}{k} over the gated family's ceiling ({el}<={route[el]})"
+        if el not in own or counts.get(el, 0) - SP.reagent_supply([a], el) <= 0:
+            return None, f"{el}: the adduct supplies it"
+        if el in halo:
+            continue
+        if el not in matched or one not in lines:
+            return None, f"{el}: own {one} line not in band"
+        for j in range(2, k + 1):         # every count line, one rule: testable and absent closes the row
+            lab = count_line(el, j)
+            if lab in tested and lab not in lines:
+                return None, f"{el}{k}: own {lab} line testable but not in band"
+    part = cav = ""
+    if halo:
+        note, part, cav = _br_joint(row, counts, halo)
+        if note:
+            return None, note
+    els = tuple(sorted(need.items()))
+    ok, why = sp.opened(els, int(nc.get("C", 0))).plausible_neutral(nc)
+    full = "".join(f"{el}{k}" for el, k in els)
+    if not ok:
+        return None, f"still not plausible with {full} open: {why}"
+    rest = [(el, k) for el, k in els if el not in halo]
+    # every testable count line is in band here; the count is read up to the last of the unbroken run 37Cl, 2x37Cl,
+    # ... in band, the next line not testable: the opening note says so (the level is the same)
+    unv = ""
+    for el, k in rest:
+        j = 1
+        while j < k and count_line(el, j + 1) in lines:
+            j += 1
+        if j < k and j == 1:
+            unv += f"; {el} count not verified ({count_line(el, 2)} not testable)"
+        elif j < k:
+            unv += (f"; {el}{k} count verified to {el}{j} only ({count_line(el, j)} seen, "
+                    f"{count_line(el, j + 1)} not testable)")
+    unv += f"; {cav}" if cav else ""
+    parts = ([part] if halo else []) + ([f"own {', '.join(OWN_LINES[el][0] for el, _k in rest)} line in band"]
+                                        if rest else [])
+    return HC0.Opened(els=els, min_c=int(nc.get("C", 0)),
+                      text=f"element opened by its own line: {full} ({'; '.join(parts)}){unv}",
+                      set_text="".join(f"{el}{k if k > 1 else ''}" for el, k in els),
+                      route=";".join(f"{el}:own line" for el, _k in els), via_text=f"{full} via own line{unv}"), ""
+
+
+# The partner rule restated (level option cluster_partner, off by default): on the urea profile of an Orbitrap-class
+# run a urea cluster whose split is open only against its covalent X+urea [M+H]+ reading is settled as the cluster
+# by its [M+H]+ partner when (a) the partner's level without this pair (this script's own rule-off decision, run with
+# the pair's route fact taken off the [M+H]+ row) is 4b or better, pinned, and does not rest on the pair otherwise;
+# (b) r >= min_r over >= min_points shared spectra (the fact layer's routes.covary_cm with the common trend removed,
+# the default, or routes.covary with cluster_partner_r = raw); (c) neither the batch isotope check nor the label check
+# vetoes the cluster, its own lines neither contradict it nor miss a testable line; (d) no third plausible
+# decomposition; (e) the covalent reading has no committed row of its own and no committed row on another adduct that
+# correlates with this ion by (b). The facts (r, points, co-files) come from the shared fact layer
+# (levels.clusterpartner.pair_record); the decision is restated here. A text names this pair's ion or route clause
+# only on a token boundary (the start, or after a blank ; : , ( = /). With cluster_partner_r = cm the common trend
+# must hold >= CP_CM_MIN_IONS ions (the fact layer's count), else r is n/a and the row does not settle. The settle is
+# applied AFTER the internal pass, and only where the open split is the row's only hold there (else 'not settled
+# (held by <the pass's reason>)'), so no other row reads it. An r is printed so that the printed number stands on
+# the same side of the bar as r. A urea-cluster row of a TOF run or of a composite profile says it is out of scope.
+CP_CLUSTER = {"Ur": "[M+(CH4N2O)H]+"}
+CP_REAGENT = {"Ur": "urea"}
+CP_R_KINDS = {"raw": "raw", "cm": "common trend removed"}
+CP_CM_MIN_IONS = 10
+CP_UREA_CLUSTER = "[M+(CH4N2O)H]+"
+CP_OUT_TOF = ("out of scope (a TOF run: the rule is set on Orbitrap-class urea runs only; a TOF run's route facts "
+              "calibrate their own bar)")
+CP_OUT_PROFILE = ("out of scope (profile {p}: the rule is set on the plain urea profile Ur only; its isobars differ "
+                  "here)")
+_CP_TOKEN = r"(?:^|(?<=[\s;:,(=/]))"
+
+
+def _cp_named(t: str, token: str) -> bool:
+    return re.search(_CP_TOKEN + re.escape(token), t) is not None
+
+
+def _cp_opts(S) -> dict:
+    from peaky.assignment.levels import naming as NM
+    return NM.options(getattr(S, "level_options", None))
+
+
+def _cp_profile(S) -> str:
+    return str(getattr(getattr(getattr(S.ctx, "space", None), "prof", None), "name", "") or "")
+
+
+def _cp_tof(S) -> bool:
+    return getattr(S.ctx, "tof_axis", None) is not None
+
+
+def cluster_partner_scope(S, a) -> bool:
+    return _cp_opts(S)["cluster_partner"] == "on" and CP_CLUSTER.get(_cp_profile(S)) == a and not _cp_tof(S)
+
+
+def _cp_out(S, a) -> str:
+    """With the option on: why a urea-cluster row is out of scope, else ''."""
+    if _cp_opts(S)["cluster_partner"] != "on" or a != CP_UREA_CLUSTER or cluster_partner_scope(S, a):
+        return ""
+    return CP_OUT_TOF if _cp_tof(S) else CP_OUT_PROFILE.format(p=_cp_profile(S) or "unnamed")
+
+
+def _cp_rfmt(r, bar) -> str:
+    """r printed on the same side of the bar as r: 3 decimals, more where 3 would cross it."""
+    if not np.isfinite(r):
+        return "n/a"
+    for d in range(3, 18):
+        s = f"{r:.{d}f}"
+        if (float(s) >= bar) == (r >= bar):
+            return s
+    return repr(float(r))
+
+
+def _cp_r_of(S, k1, k2) -> tuple:
+    """(r, points) of two series by the rule's r (the fact layer's covary / covary_cm; n/a with too few ions)."""
+    if _cp_opts(S)["cluster_partner_r"] == "cm":
+        r, pts = RT.covary_cm(RT.cm_groups(getattr(S, "ts", None)), k1, k2, nmin=3)
+        return (np.nan if _cp_few(S) is not None else r), int(pts)
+    r, pts = RT.covary(getattr(S, "ts", None), k1, k2)
+    return r, int(pts)
+
+
+def _cp_covalent(S, n, a, Y) -> str:
+    """Condition (e): the covalent reading Y [M+H]+ has a committed row of its own, or a committed row of Y on
+    another adduct correlates with this ion (the rule's r, min_r, min_points); else ''."""
+    o = _cp_opts(S)
+    bar, pmin = float(o["cluster_partner_min_r"]), int(o["cluster_partner_min_points"])
+    rows = list(zip(S.P["neutral_formula"].astype(str), S.P["adduct"].astype(str)))
+    for yn, ya in rows:
+        if ya == PROTONATED and SP.same_formula(yn, Y):
+            return f"the covalent reading {yn} {PROTONATED} has a committed row of its own"
+    for yn, ya in rows:
+        if ya != PROTONATED and SP.same_formula(yn, Y):
+            r, pts = _cp_r_of(S, (n, a), (yn, ya))
+            if pts >= pmin and np.isfinite(r) and r >= bar:
+                return (f"the covalent reading {Y} has a correlated partner of its own: {yn} {ya}, "
+                        f"{_cp_r(r, pts, o['cluster_partner_r'], None, bar)}")
+    return ""
+
+
+def _cp_pair_clause(t: str, cluster: str) -> bool:
+    return _cp_named(t, f"{cluster} + {PROTONATED} r ") or _cp_named(t, f"{PROTONATED} + {cluster} r ")
+
+
+def _cp_strip(P: pd.DataFrame, cluster: str) -> pd.DataFrame:
+    """P with the route fact clause of each neutral's own pair (cluster + [M+H]+) taken off its [M+H]+ row."""
+    P = P.copy()
+    has = set(P.loc[P["adduct"].astype(str) == cluster, "neutral_formula"].astype(str))
+    for c in ("route_fact", "tof_route_fact"):
+        if c not in P.columns:
+            continue
+        v = P[c].astype(object).to_numpy(copy=True)
+        for i, (n, a) in enumerate(zip(P["neutral_formula"].astype(str), P["adduct"].astype(str))):
+            if a == PROTONATED and n in has and txt(v[i]):
+                parts = txt(v[i]).split("; ")
+                v[i] = "; ".join(x for x in parts if not (x.startswith("two routes co-vary")
+                                                          and _cp_pair_clause(x, cluster)))
+        P[c] = v
+    return P
+
+
+def _cp_rests(f: dict, n: str, cluster: str, cluster_anchor: bool) -> str:
+    if f["inpass_level"] in ("5a", "5b", "reagent"):
+        return f"its in-pass level is {f['inpass_level']}: an MS2 precedence over it is not counted"
+    if int(f["n_series_excl"] or 0) > 0 and (cluster_anchor or f["inpass_why"] == "routes"):
+        return "a series exclusion while it or its urea cluster is a two-routes anchor ([M+H]+ + urea cluster)"
+    for what, t in (("positive fact", f["positive_fact"]), ("split", f["split_text"])):
+        if _cp_named(t, f"{n} {cluster}"):
+            return f"its {what} names this pair's ion {n} {cluster}"
+        if _cp_pair_clause(t, cluster):
+            return f"its {what} names this pair's route clause ({PROTONATED} + {cluster})"
+    return ""
+
+
+def cluster_partner_levels(off: pd.DataFrame, cluster: str) -> dict:
+    """{M: (level, pinned, rests)} from this script's rule-off decision (made without the pair's route fact)."""
+    rows = off.to_dict("records")
+    anchor = {txt(r["neutral_formula"]): txt(r["inpass_why"]) == "routes" for r in rows if r["adduct"] == cluster}
+    out = {}
+    for r in rows:
+        n = txt(r["neutral_formula"])
+        if r["adduct"] != PROTONATED or n not in anchor:
+            continue
+        f = {k: txt(r[k]) for k in ("inpass_level", "inpass_why", "positive_fact", "split_text")}
+        f["n_series_excl"] = r["n_series_excl"]
+        out[n] = (txt(r["evidence_level"]), bool(r["split_pinned"]), _cp_rests(f, n, cluster, anchor[n]))
+    return out
+
+
+def _cp_few(S):
+    """The ion count of a cm common trend below CP_CM_MIN_IONS (the fact layer's count), else None."""
+    from peaky.assignment.levels import clusterpartner as CPT
+    if _cp_opts(S)["cluster_partner_r"] != "cm":
+        return None
+    k = CPT.cm_ions(S)
+    return k if 0 < k < CP_CM_MIN_IONS else None      # no series at all: no trend to judge (no points either)
+
+
+def _cp_few_text(k) -> str:
+    return f"n/a (too few ions for the common trend: {k}, fewer than {CP_CM_MIN_IONS})"
+
+
+def _cp_r(r, pts, kind, few=None, bar=None) -> str:
+    rt = (_cp_rfmt(r, bar) if bar is not None else (f"{r:.3f}" if np.isfinite(r) else "n/a")) if few is None \
+        else _cp_few_text(few)
+    return f"r {rt} ({CP_R_KINDS[kind]}) over {pts} points"
+
+
+def _cp_desc(n, part, r, pts, co, kind, few=None, bar=None) -> str:
+    head = f"no committed {PROTONATED} row of {n} in the run" if part is None else \
+        f"partner {n} {PROTONATED} at {part[0] or 'no level'}"
+    return f"{head}; {_cp_r(r, pts, kind, few, bar)}; {co} co-file{'' if co == 1 else 's'}"
+
+
+def cluster_partner_rule(S, row: dict, n: str, a: str, plaus) -> tuple:
+    """(candidate, the cluster_partner text, the split text's head, the description) of an in-scope row at 'k
+    decompositions'; decide() applies a candidate after the internal pass where nothing else holds the row."""
+    from peaky.assignment.levels import clusterpartner as CPT
+    o = _cp_opts(S)
+    prof = _cp_profile(S)
+    bar = float(o["cluster_partner_min_r"])
+    r, pts, co, kind = CPT.pair_record(S, n, a)
+    few = _cp_few(S)
+    parts = getattr(S, "ll_cluster_partners", None)
+    part = (parts or {}).get(n)
+    desc = _cp_desc(n, part, r, pts, co, kind, few, bar)
+    others = [d for d in plaus if not _is_committed(d, n, a)]
+    cov = [d for d in others if d["adduct"] == PROTONATED and _isobar_molecule(S.pol, a, d) == CP_REAGENT[prof]]
+    order = SC.LEVEL_ORDER
+    why = ""
+    if not cov:
+        why = f"the other reading is not the covalent X+{CP_REAGENT[prof]} [M+H]+"
+    elif len(others) > 1:
+        why = "a third plausible decomposition is left: " + "; ".join(
+            f"{d['neutral']} {d['adduct']}" for d in others if d is not cov[0])
+    elif parts is None:
+        why = "no rule-off pass gave the partner's level"
+    elif part is None:
+        why = f"no committed {PROTONATED} row of {n}"
+    elif not part[1] or part[0] not in SC.LEVELS or order.index(part[0]) > order.index("4b"):
+        why = f"partner at {part[0] or 'no level'}" + ("" if part[1] else ", its split open") + \
+            ", not 4b or better without this pair"
+    elif part[2]:
+        why = f"the partner's level rests on this pair: {part[2]}"
+    elif pts == 0:
+        why = "no shared time series: presence alone never settles"
+    elif pts < int(o["cluster_partner_min_points"]):
+        why = f"{pts} points, below {o['cluster_partner_min_points']}"
+    elif few is not None:
+        why = f"r {_cp_few_text(few)}"
+    elif not np.isfinite(r) or r < bar:
+        why = f"r {_cp_rfmt(r, bar)} below {o['cluster_partner_min_r']}"
+    elif on(row.get("committed_contradicted")):
+        why = "its own isotope lines contradict the reading"
+    elif on(row.get("iso_veto")):
+        why = "the batch isotope check vetoes the reading" + (f": {txt(row.get('iso_note')).strip()}"
+                                                              if txt(row.get("iso_note")).strip() else "")
+    elif on(row.get("label_veto")):
+        why = "the label check vetoes the reading" + (f": {txt(row.get('label_note')).strip()}"
+                                                      if txt(row.get("label_note")).strip() else "")
+    else:
+        miss = sorted({x for x in txt(row.get("committed_tested_lines")).split("|") if x}
+                      - {x for x in txt(row.get("committed_matched_lines")).split("|") if x})
+        why = ("own line(s) testable but not in band: " + ", ".join(miss)) if miss else \
+            _cp_covalent(S, n, a, cov[0]["neutral"])
+    if why:
+        return False, f"not settled ({why}): {desc}", "", desc
+    note = "" if any(x for x in txt(row.get("committed_tested_lines")).split("|")) else CPT.NO_OWN_LINE_NOTE
+    return True, f"settled: {desc}{note}", (
+        f"settled as the cluster by its [M+H]+ partner ({n} {PROTONATED} at {part[0]}, "
+        f"{_cp_r(r, pts, kind, None, bar)}): "), desc
+
+
 def split_rules(S, row: dict, grid) -> dict:
     """The split of one pair: dict(pinned, rule, text, label_pin, track). ``text`` is the split text the
     evidence and the would-lift print (without the locked-channel note a pinned split may carry)."""
     n, a = str(row["neutral_formula"]), str(row["adduct"])
+    tail = [""]                 # the own-line opening's text, or why a considered row stays closed
+    opened = [()]               # the elements the row's own opened space opens (the split was decided there), or ()
+    cp = [""]                   # the cluster_partner record of a row the rule decided
 
     def out(rule, text, plaus=(), label_pin=False, track=False, kept=False):
         kind = dict(SPLIT_RULES)[rule]
         pinned = kind == "PINNED" or (kind == "gate" and kept)
-        return dict(pinned=pinned, rule=rule, text=text, label_pin=label_pin, track=track, n_plausible=len(plaus))
+        return dict(pinned=pinned, rule=rule, text=text + tail[0], label_pin=label_pin, track=track,
+                    n_plausible=len(plaus), opened=opened[0], cluster_partner=cp[0])
 
     counts = SP.ion_counts_of(n, a, row.get("ion"))
     if not counts:
@@ -276,6 +744,15 @@ def split_rules(S, row: dict, grid) -> dict:
     plaus = [d for d in decs if d["ok"] and d["neutral"]]
     if on(row.get("ion_only")) or a in SP.ION_ONLY:
         return out("ion-only channel", "ion-only channel (process open)", plaus)
+    if not any(_is_committed(d, n, a) for d in plaus):
+        op, note = own_line_opening(S, row, n, a, counts)
+        if op is not None:
+            decs = S.ctx.decompositions(counts, n, a, adducts=grid, opened=op)
+            plaus = [d for d in decs if d["ok"] and d["neutral"]]
+            tail[0] = f" [{op.text}]"
+            opened[0] = tuple(el for el, _k in op.els)
+        elif note:
+            tail[0] = f" [own line: {note}]"
     labelled_ion = bool(S.ctx.labelled) and counts.get("^N", 0) > 0
     if labelled_ion and "^" in a and not on(row.get("label_veto")) and (n, a) not in S.alien:
         return out("label", "label (the ion carries the reagent's ^N)", plaus, label_pin=True)
@@ -291,10 +768,14 @@ def split_rules(S, row: dict, grid) -> dict:
         if a == NH4:
             # a committed NH4 reading: the gate alone decides it (the admissibility rule does not apply)
             g = gate(n)
+            if g["kept"] and not g.get("pin", True):
+                # kept, the split open: tracking is a tag only (it pins nothing, no fact), as is the weak keep
+                # and the multifunctional default
+                return out("amine gate: committed NH4", f"NH4 adduct reading kept, split open ({g['how']})", plaus,
+                           track=bool(g["track"]))
             if g["kept"]:
-                text = (f"NH4 adduct tracks its parent ({g['how']})" if g["track"]
-                        else f"NH4 adduct kept by the amine gate: {g['how']}")
-                return out("amine gate: committed NH4", text, plaus, track=bool(g["track"]), kept=True)
+                return out("amine gate: committed NH4", f"NH4 adduct kept by the amine gate: {g['how']}", plaus,
+                           track=bool(g["track"]), kept=True)
             return out("amine gate: committed NH4",
                        f"amine default (NH4 reading unconfirmed: {g['how']}; the engine's gate reads this ion as "
                        f"{g.get('amine', '?')} [M+H]+)", plaus)
@@ -370,7 +851,20 @@ def split_rules(S, row: dict, grid) -> dict:
         why = next((d["why"] for d in decs if d["adduct"] == a), "")
         return out("committed neutral not plausible", f"committed neutral not plausible ({why}); {len(plaus)} "
                    "plausible: " + _readings(plaus, 4) + sfx, plaus)
-    return out("k decompositions", pre + f"{len(plaus)} decompositions: " + _readings(plaus) + sfx, plaus)
+    settle, desc = None, ""
+    if cluster_partner_scope(S, a):
+        ok, cp[0], head, desc = cluster_partner_rule(S, row, n, a, plaus)
+        if ok:
+            # a candidate only: the split stays open here and decide() applies it after the internal pass
+            wtxt = f" [pinned only by the context window: {_window_readings(window)}]" if window else ""
+            settle = out("settled by the [M+H]+ partner",
+                         pre + head + f"{len(plaus)} decompositions: " + _readings(plaus) + sfx + wtxt, plaus)
+    res = out("k decompositions", pre + f"{len(plaus)} decompositions: " + _readings(plaus) + sfx, plaus)
+    if cp[0]:
+        res["cluster_partner_desc"] = desc
+    if settle is not None:
+        res["settle"] = settle
+    return res
 
 
 # ===========================================================================
@@ -381,15 +875,34 @@ ROUTE_ALIASES = {"negative": (("formate", {"C": 1, "H": 2, "O": 2}, "deprotonati
                  "positive": (("NH4+", {"N": 1, "H": 3}, "protonation"),)}
 
 
+#: the alias rule: a competitor is an ION, excluded only when EVERY reading it was met as is excluded. The competitor
+#: row's alias_readings cell lists each reading with its outcome ('<reading>: stands | <reading>: excluded ...'); an
+#: empty cell (an ion met as one reading, or a table written before the column) leaves the row's status as it is
+ALIAS_PART_SEP = " | "
+ALIAS_READING_STANDS = "stands"
+
+
+def alias_status(status, cell) -> str:
+    """A counted competitor row's status under the alias rule: 'left' when some reading of its ion stands, 'excluded'
+    when every reading is excluded; the row's own status when the cell is empty or the row is no counted one."""
+    st = str(status)
+    t = txt(cell).strip()
+    if not t or st not in ("left", "excluded"):
+        return st
+    outcomes = [p.rsplit(": ", 1)[-1].strip() for p in t.split(ALIAS_PART_SEP)]
+    return "left" if ALIAS_READING_STANDS in outcomes else "excluded"
+
+
 def _left(S, keys) -> dict:
-    """{pair index: [competitor left by the isotope tests]} (route-excluded competitors count as left)."""
+    """{pair index: [competitor left by the isotope tests]} (route-excluded competitors count as left; the alias
+    rule: an ion stays while one reading of it stands, `alias_status`)."""
     pos = {k: i for i, k in enumerate(keys)}
     out = defaultdict(list)
     if S.comps is None or not len(S.comps):
         return out
     for r in S.comps.to_dict("records"):
         i = pos.get((str(r["neutral_formula"]), str(r["adduct"])))
-        if i is None or str(r["status"]) != "left":
+        if i is None or alias_status(r["status"], r.get("alias_readings")) != "left":
             continue
         out[i].append(dict(name=str(r["competitor"]), kind=str(r["kind"]), neutral=txt(r["comp_neutral"]),
                            adduct=str(r["comp_adduct"]) if txt(r["comp_adduct"]) else str(r["adduct"])))
@@ -461,7 +974,12 @@ def _route_anchored(S, rows, keys, f, partners) -> np.ndarray:
 
 def _inpass(i, f, left, routes, homo, lmin):
     """The internal pass's (level, why) of pair i: the scale's step 0 + step 1, then route / ladder / listed
-    levels (never output: they anchor the series exclusion and make other-source partners)."""
+    levels (never output: they anchor the series exclusion and make other-source partners). Its positive fact is the
+    level's (`posfact_level`: the level option label_alone_4b leaves the label alone no fact here either)."""
+    if f["opened"][i] and f["pinned"][i] and not left and not (f["rej"][i] and not f["lowconf_only"][i]) \
+            and not f["reagent"][i] and not f["untestable"][i]:
+        # a row pinned only in its own opened element space neither anchors nor receives routes
+        return ("4a" if f["posfact_level"][i] else "4b"), DC.OPENED_WHY
     if f["reagent"][i]:
         return "reagent", "reagent identity (" + f["reagent"][i] + ")"
     if f["rej"][i] and not f["lowconf_only"][i]:
@@ -473,13 +991,13 @@ def _inpass(i, f, left, routes, homo, lmin):
     if f["ion_only"][i]:
         return "4b", "ion formula only"
     if routes[i]:
-        return ("3a" if f["listed"][i] else "3b"), "routes"
+        return (SC.INPASS_ROUTES_LISTED if f["listed"][i] else SC.INPASS_ROUTES), "routes"
     h = homo.get(i)
     if h and h["anchored"] and f["pinned"][i] and f["nfiles"][i] >= lmin:
-        return ("3a" if f["listed"][i] else "3d"), "ladder"
-    if f["pinned"][i] and f["listed"][i] and not f["lead_reflist"][i]:
-        return "3c", "split pinned + listed"
-    if f["pinned"][i] and f["posfact"][i]:
+        return (SC.INPASS_LADDER_LISTED if f["listed"][i] else SC.INPASS_LADDER), "ladder"
+    if f["pinned"][i] and f["listed"][i] and not f["lead_reflist"][i] and (f["posfact_level"][i] or not f["tof"]):
+        return SC.INPASS_LISTED, "split pinned + listed"
+    if f["pinned"][i] and f["posfact_level"][i]:
         return "4a", "split pinned + positive fact"
     return "4b", ("split pinned, no positive fact" if f["pinned"][i] else "split open")
 
@@ -487,9 +1005,11 @@ def _inpass(i, f, left, routes, homo, lmin):
 #: what anchored a pair in the internal pass, as the tables print it (the raw in-pass level stays in memory):
 #: (anchor_kind, anchor_why) per in-pass (level, why); any other in-pass level is no anchor -- kind 'none', why
 #: the pass's own reason
-ANCHOR_TEXT = {("3b", "routes"): ("two routes", "two routes"), ("3a", "routes"): ("two routes", "two routes + listed"),
-               ("3d", "ladder"): ("ladder", "ladder"), ("3a", "ladder"): ("ladder", "ladder + listed"),
-               ("3c", "split pinned + listed"): ("listed", "split pinned + listed")}
+ANCHOR_TEXT = {(SC.INPASS_ROUTES, "routes"): ("two routes", "two routes"),
+               (SC.INPASS_ROUTES_LISTED, "routes"): ("two routes", "two routes + listed"),
+               (SC.INPASS_LADDER, "ladder"): ("ladder", "ladder"),
+               (SC.INPASS_LADDER_LISTED, "ladder"): ("ladder", "ladder + listed"),
+               (SC.INPASS_LISTED, "split pinned + listed"): ("listed", "split pinned + listed")}
 
 
 def anchor_of(level, why) -> tuple[str, str]:
@@ -504,8 +1024,7 @@ LIFT = {
     "reagent": "reagent ion / reagent cluster (not levelled)",
     "untestable": "nothing could be enumerated or tested",
     "ion-only": "ion-only channel: the neutral and the process stay open",
-    "4b pinned": ("4a needs a positive fact (an own in-band isotope line of the neutral's elements, the 15N label, "
-                  "or NH4 tracking)"),
+    "4b pinned": DC.ORBI_4A_LIFT,
     "4b pinned, no name": "; 3c needs a named context-list entry",
     "4a": "3c needs a NAMED context-list entry naming the neutral",
     "4a, class entry": " (the class-list match is a tag only)",
@@ -521,8 +1040,13 @@ def lowconf_alone(rejected) -> bool:
 
 
 def ceiling_why(rejected) -> str:
-    """The 5a ceiling's text: the fluorine one when unconfirmed fluorine is among the reasons."""
-    return DC.FLUORINE_CEILING_WHY if DC.FLUORINE_CEILINGS & set(rejected or []) else DC.LOWCONF_CEILING_WHY
+    """The 5a ceiling's text: the fluorine one when unconfirmed fluorine is among the reasons, else the TOF
+    extrapolation one when that is, else lowconf's."""
+    r = set(rejected or [])
+    return (DC.FLUORINE_CEILING_WHY if DC.FLUORINE_CEILINGS & r else
+            DC.TOF_EXTRAPOLATED_WHY if DC.TOF_EXTRAPOLATED_REASON in r else
+            DC.TOF_SILICON_WHY if DC.TOF_SILICON_REASON in r else
+            DC.TOF_OFFWIN_WHY if DC.TOF_OFFWIN_REASON in r else DC.LOWCONF_CEILING_WHY)
 
 
 def level_of(f: dict) -> str:
@@ -536,10 +1060,15 @@ def level_of(f: dict) -> str:
     if f["rejected"]:
         return "5a"          # lowconf alone: the ceiling (C47)
     if f["ion_only"]:
-        return "4b"
-    if f["pinned"] and f["named"] and not f.get("lead_reflist", False):
+        return "4c"          # the level gradient: the ion formula only
+    if not f["pinned"]:
+        return "4c"          # ... and so is a split left open
+    if f["pinned"] and f["posfact"] and f.get("single", False):   # 2c: on 4a, one structure
+        return "2c"
+    if f["pinned"] and f["named"] and not f.get("lead_reflist", False) and \
+            f["posfact"]:          # level 3 builds on 4a, on every instrument
         return "3c"
-    if f["pinned"] and (f["posfact"] or f["track"]):
+    if f["pinned"] and f["posfact"]:      # NH4 tracking is a tag, no fact (2026-11-17)
         return "4a"
     return "4b"
 
@@ -558,17 +1087,32 @@ def would_lift(level: str, f: dict) -> str:
         names = [c["name"] for c in f["left"]]
         return "competitors left: " + "; ".join(names[:LEFT_SHOWN]) + (
             f" (+{len(names) - LEFT_SHOWN} more)" if len(names) > LEFT_SHOWN else "")
-    if level == "4b":
+    if level == "4c":
         if f["ion_only"]:
             return LIFT["ion-only"]
-        if not f["pinned"]:
-            return "split not pinned: " + f["split_text"]
-        return LIFT["4b pinned"] + ("" if f["named"] else LIFT["4b pinned, no name"])
+        return "split not pinned: " + f["split_text"]
+    if level == "4b":
+        tail = ("; " + DC.LIFT_3C_NEEDS_FACT if f["named"] else "; " + DC.LIFT_3C_CITABLE if f.get("uncited")
+                else LIFT["4b pinned, no name"])
+        from peaky.assignment.levels import clusterpartner as CPT
+        own = CPT.LIFT_PAIR_ROUTE_NOTE if f.get("route_off") else ""    # the settling pair's route fact: no lift
+        return (DC.TOF_4A_LIFT if f.get("tof", False) else
+                DC.orbi_4a_lift(True, f.get("label_alone_o", False)) if f.get("label_alone", False)
+                else LIFT["4b pinned"]) + own + tail
     if level == "4a":
         if f["named"] and f.get("lead_reflist", False):
-            return DC.LIFT_3C_WITHHELD
-        return LIFT["4a"] + (LIFT["4a, class entry"] if f["class_entry"] else "")
-    return LIFT["3c"]
+            return DC.LIFT_3C_WITHHELD + _split_tail(f)
+        if f.get("uncited") and not f["named"]:
+            return DC.LIFT_3C_CITABLE + _split_tail(f)
+        return LIFT["4a"] + (LIFT["4a, class entry"] if f["class_entry"] else "") + _split_tail(f)
+    if level == "2c":
+        return SC.LIFT_LEVEL_1 + _split_tail(f)
+    return LIFT["3c"] + _split_tail(f)
+
+
+def _split_tail(f: dict) -> str:
+    """The engine's isotope-only tail (decide.LIFT_SPLIT_FACT): a 4a / 3c / 2c whose facts are all ion facts."""
+    return "; " + DC.LIFT_SPLIT_FACT if f.get("fact_family") == SC.FAMILY_ION else ""
 
 
 # ===========================================================================
@@ -581,16 +1125,40 @@ DECISION_COLUMNS = ["neutral_formula", "adduct", "evidence_level", "claim", "wou
                     *EV.INTERNAL_COLUMNS]
 
 
+def route_text(r) -> str:
+    """The pair's route fact (one rule on every instrument; the column `route_fact`, or a TOF pair table's
+    older name `tof_route_fact`)."""
+    return txt(r.get("route_fact")) if "route_fact" in r else txt(r.get("tof_route_fact"))
+
+
 def decide(S, partners=None) -> pd.DataFrame:
     """The scale's decision over a prepared source (`peaky.assignment.levels.source.prepared`): one row per pair
     with the level, its claim, what would lift it and the facts that decided it. ``partners`` = {neutral: {route
     class: [text]}} (other-source partners: they anchor the series exclusion of step 1; never a level)."""
+    from peaky.assignment.levels import naming as NM
+    prof = _cp_profile(S)
+    cp_on = _cp_opts(S)["cluster_partner"] == "on"
+    if cp_on and prof in CP_CLUSTER and not _cp_tof(S) and not getattr(S, "_ll_rule_off_pass", False):
+        # the partners' levels as this script gives them with the rule off and without the pair's own route fact
+        # on the [M+H]+ row (a reduced rule-off decision first)
+        keep, P0 = getattr(S, "level_options", None), S.P
+        S.level_options, S._ll_rule_off_pass = NM.options({**(keep or {}), "cluster_partner": "off"}), True
+        S.P = _cp_strip(P0, CP_CLUSTER[prof])
+        try:
+            off = decide(S, partners)
+        finally:
+            S.level_options, S._ll_rule_off_pass, S.P = keep, False, P0
+        S.ll_cluster_partners = cluster_partner_levels(off, CP_CLUSTER[prof])
     P = S.P.reset_index(drop=True)
     rows = P.to_dict("records")
     n = len(rows)
+    tof = getattr(S.ctx, "tof_axis", None) is not None
     keys = [(str(r["neutral_formula"]), str(r["adduct"])) for r in rows]
     nfiles = pd.to_numeric(P["n_files_obs"], errors="coerce").fillna(0).astype(int).to_numpy() if n else []
     grid = grid_of(S) if n else []
+    _lift = DC._lift_hit_filter(S)
+    from peaky.assignment.levels import naming as NM
+    label_alone_on = NM.label_alone_4b(getattr(S, "level_options", None))     # bad values refused
     f = defaultdict(list)
     for i, r in enumerate(rows):
         nn, aa = keys[i]
@@ -607,14 +1175,54 @@ def decide(S, partners=None) -> pd.DataFrame:
         f["contradicted"].append(on(r.get("committed_contradicted")))
         f["split"].append(sp)
         f["pinned"].append(sp["pinned"])
-        f["posfact"].append(sp["label_pin"] or bool(matched & elements))
-        f["named"].append([h for h in hits if h["named"]])
+        f["opened"].append(sp["opened"])
+        # the level gradient step 2a: rule C's batch 13C reading is an own 13C line of a pinned, not ion-only pair
+        # whose neutral carries carbon and whose own lines do not already confirm it
+        c13b = bool(txt(r.get("batch_c13_fact"))) and sp["pinned"] and not on(r.get("ion_only_reading")) \
+            and "C" in elements and "C" not in matched
+        f["batch_c13"].append(c13b)
+        # the urea-cluster partner rule's settle is applied after the internal pass (below), where the settled row's
+        # route fact through the same pair is taken off its positive facts
+        rt = route_text(r)
+        f["route"].append(rt)
+        f["route_off"].append(False)
+        f["posfact"].append(sp["label_pin"] or bool(matched & elements) or bool(rt)
+                            or bool(txt(r.get("tof_cross_fact"))) or c13b)
+        # the level option label_alone_4b: the 15N label is the pair's only 4a fact (it still pins the split); an O
+        # line of a labelled adduct whose reagent brings O to the ion ([M+^NO3]-: three O) is no other fact
+        ionc = SP.ion_counts_of(nn, aa)
+        reagent_o = ionc.get("^N", 0) > 0 and ionc.get("O", 0) > counts_of(nn).get("O", 0)
+        own = (matched & elements) - ({"O"} if reagent_o else set())
+        f["label_alone"].append(bool(sp["label_pin"]) and not (bool(own) or bool(rt)
+                                                               or bool(txt(r.get("tof_cross_fact"))) or c13b))
+        f["label_alone_o"].append(f["label_alone"][-1] and "O" in (matched & elements))
+        # one level definition per run: the internal pass reads the facts the level reads
+        f["posfact_level"].append(f["posfact"][-1] and not (label_alone_on and f["label_alone"][-1]))
+        f["named"].append(LS.citable_hits(hits))           # only a citable, versioned list names at 3c
+        f["uncited"].append(LS.uncited_hits(hits))
         f["class_entry"].append([h for h in hits if not h["named"]])
-        f["listed"].append(bool(hits))
+        # only a lift-role list's hit (or the registry's) makes the listed token
+        f["listed"].append(any(_lift(h) for h in hits))
         f["lead_reflist"].append(DC.lead_rescued(S.lead_by.get(keys[i], "")))   # C47: the prepared source's dict
         f["lowconf_only"].append(lowconf_alone(rej))                     # C47
         f["nfiles"].append(int(nfiles[i]))
+    # rows the own line opened on one ion (several readings of one ion composition) share that one line: each says so
+    shared = defaultdict(list)
+    for i in range(n):
+        if f["opened"][i]:
+            ion = tuple(sorted(SP.ion_counts_of(keys[i][0], keys[i][1], rows[i].get("ion")).items()))
+            if ion:
+                shared[(ion, f["opened"][i])].append(i)
+    for (_ion, els), idx in shared.items():
+        if len(idx) > 1:
+            labs = ", ".join({"Cl": "37Cl", "Br": "81Br"}.get(el, el) for el in els)
+            for i in idx:
+                for x in (f["split"][i], f["split"][i].get("settle")):
+                    if x is not None:
+                        x["text"] += f" [own line shared: the same {labs} line opens {len(idx)} rows " \
+                                     f"(readings of one ion)]"
     f["member"] = [not f["rej"][i] and not f["untestable"][i] and not f["reagent"][i] for i in range(n)]
+    f["tof"] = tof
     if S.arm:
         partners = None
     left_of = _left(S, keys)
@@ -640,7 +1248,7 @@ def decide(S, partners=None) -> pd.DataFrame:
     inp, lefts = one_pass(excluded, homo)
     iterations = 0
     for iterations in range(1, MAX_PASSES + 1):
-        anchor = np.array([lv in ("3a", "3b") and why == "routes" for lv, why in inp], dtype=bool)
+        anchor = np.array([lv in SC.INPASS_ROUTE_ANCHORS and why == "routes" for lv, why in inp], dtype=bool)
         D["_lv"] = [lv for lv, _w in inp]
         homo = RT.homologue_facts(D, member, anchor, tol_ppm=S.tol_ppm, units=RT.LADDER_UNITS)
         new = RT.series_exclusions(D, {i: v for i, v in left_of.items() if member[i]}, homo, member_ions)
@@ -649,23 +1257,83 @@ def decide(S, partners=None) -> pd.DataFrame:
         excluded, inp, lefts = new, inp2, lefts2
         if done:
             break
-    recs = []
+    # the urea-cluster partner rule's settle: an overlay on the converged pass (no other row reads it), applied only
+    # where the open split is the row's only hold there; else 'not settled (held by <the pass's reason>)'
+    for i in range(n):
+        alt = f["split"][i].pop("settle", None)
+        if alt is None:
+            continue
+        lv_i, why_i = inp[i]
+        if lv_i in ("reagent", "5b", "5a") or why_i == "ion formula only":
+            f["split"][i]["cluster_partner"] = \
+                f"not settled (held by {why_i}): {f['split'][i]['cluster_partner_desc']}"
+            continue
+        r = rows[i]
+        nn, aa = keys[i]
+        elements = set(counts_of(nn))
+        matched = {x for x in txt(r.get("committed_matched")).split(",") if x}
+        f["split"][i] = alt
+        f["pinned"][i] = True
+        rt, rt_off = f["route"][i], ""
+        if rt:
+            from peaky.assignment.levels import clusterpartner as CPT
+            rt, rt_off = CPT.pair_route_fact(rt, aa)
+            if rt_off:
+                alt["cluster_partner"] += CPT.ROUTE_NOT_COUNTED_NOTE
+        f["route"][i], f["route_off"][i] = rt, bool(rt_off)
+        f["batch_c13"][i] = bool(txt(r.get("batch_c13_fact"))) and not on(r.get("ion_only_reading")) \
+            and "C" in elements and "C" not in matched
+        f["posfact"][i] = alt["label_pin"] or bool(matched & elements) or bool(rt) \
+            or bool(txt(r.get("tof_cross_fact"))) or f["batch_c13"][i]
+        # the label_alone_4b facts of the settled row, read as in the loop above
+        ionc = SP.ion_counts_of(nn, aa)
+        reagent_o = ionc.get("^N", 0) > 0 and ionc.get("O", 0) > counts_of(nn).get("O", 0)
+        own = (matched & elements) - ({"O"} if reagent_o else set())
+        f["label_alone"][i] = bool(alt["label_pin"]) and not (bool(own) or bool(rt) or bool(txt(r.get("tof_cross_fact")))
+                                                              or f["batch_c13"][i])
+        f["label_alone_o"][i] = f["label_alone"][i] and "O" in (matched & elements)
+        f["posfact_level"][i] = f["posfact"][i] and not (label_alone_on and f["label_alone"][i])
+        if why_i == "split open":
+            pf_i = f["posfact_level"][i]
+            inp[i] = (("4a" if pf_i else "4b"), DC.OPENED_WHY) if f["opened"][i] else \
+                (("4a", "split pinned + positive fact") if pf_i else ("4b", "split pinned, no positive fact"))
+    recs, labal = [], []
     for i in range(n):
         sp = f["split"][i]
         g = dict(reagent=f["reagent"][i], rejected=f["rej"][i], untestable=f["untestable"][i], left=lefts[i],
-                 ion_only=f["ion_only"][i], pinned=sp["pinned"], named=f["named"][i], posfact=f["posfact"][i],
+                 ion_only=f["ion_only"][i], pinned=sp["pinned"], named=f["named"][i], uncited=f["uncited"][i],
+                 # on, the label alone is no 4a fact: the pair reads 4b (the internal pass above reads it alike)
+                 posfact=f["posfact_level"][i],
+                 single=ST.single_structure(keys[i][0]),
                  track=sp["track"], split_text=sp["text"], class_entry=f["class_entry"][i],
-                 lead_reflist=f["lead_reflist"][i])
+                 lead_reflist=f["lead_reflist"][i], tof=tof, route_off=f["route_off"][i])
         lv = level_of(g)
+        lab_alone = label_alone_on and f["label_alone"][i] and lv == "4b"
+        g["label_alone"] = lab_alone      # its would-lift does not offer the label (decide.orbi_4a_lift)
+        # ... nor the O line the labelled reagent brings, where that line was not counted (the O tag kind)
+        g["label_alone_o"] = lab_alone and f["label_alone_o"][i]
+        labal.append("|".join(k for k, x in ((DC.LABEL_ALONE_KIND, lab_alone),
+                                             (DC.LABEL_ALONE_O_KIND, g["label_alone_o"])) if x))
         pf = []
-        if sp["label_pin"]:
+        if sp["label_pin"] and not lab_alone:
             pf.append("15N label")
         els = {x for x in txt(rows[i].get("committed_matched")).split(",") if x} & set(counts_of(keys[i][0]))
+        if lab_alone:
+            els = set()       # its only own lines are O lines the labelled reagent brings: no fact
         if els:
             pf.append(f"own in-band isotope line(s) {txt(rows[i].get('committed_matched_lines'))} "
                       f"({','.join(sorted(els))} of the neutral)")
-        if sp["track"]:
-            pf.append("NH4 adduct tracks its parent")
+        if f["batch_c13"][i] and lv in ("4a", "3c", "2c"):      # step 2a: written only as a 4a-rung fact
+            pf.append(f"own in-band isotope line {txt(rows[i].get('batch_c13_fact'))} (C of the neutral)")
+        for t in (f["route"][i], txt(rows[i].get("tof_cross_fact"))):
+            if t:
+                pf.append(t)
+        # the fact families (scale.FACT_FAMILY; words only): own lines are ion facts, the rest split facts
+        has_split = bool((sp["label_pin"] and not lab_alone) or f["route"][i]
+                         or txt(rows[i].get("tof_cross_fact")))
+        has_ion = bool(els) or bool(f["batch_c13"][i] and lv in ("4a", "3c", "2c"))
+        g["fact_family"] = "|".join(fam for fam, on in ((SC.FAMILY_ION, has_ion), (SC.FAMILY_SPLIT, has_split))
+                                    if on) if lv in ("4a", "3c", "2c", "3b") else ""
         recs.append(dict(
             neutral_formula=keys[i][0], adduct=keys[i][1], evidence_level=lv, claim=EV.claim_class(lv),
             would_lift=would_lift(lv, g), competitors_left=competitors_text(lefts[i], unc_of.get(i, [])),
@@ -677,7 +1345,36 @@ def decide(S, partners=None) -> pd.DataFrame:
             anchor_kind=anchor_of(*inp[i])[0], anchor_why=anchor_of(*inp[i])[1],
             inpass_level=inp[i][0], inpass_why=inp[i][1], n_series_excl=len(excluded.get(i, {})),
             iterations=iterations, n_files_obs=f["nfiles"][i], mz=rows[i].get("mz"), height=rows[i].get("height")))
-    return pd.DataFrame(recs, columns=DECISION_COLUMNS)
+    out = pd.DataFrame(recs, columns=DECISION_COLUMNS)
+    if cp_on:
+        # the partner rule's record on every row it considers, after split_text (option off: no column); a urea-cluster
+        # row out of scope says why
+        cpt, cp_bar = [], float(_cp_opts(S)["cluster_partner_min_r"])
+        for i in range(n):
+            sp, (nn, aa) = f["split"][i], keys[i]
+            if not cluster_partner_scope(S, aa):
+                cpt.append(_cp_out(S, aa))
+            elif sp["cluster_partner"]:
+                cpt.append(sp["cluster_partner"])
+            else:
+                from peaky.assignment.levels import clusterpartner as CPT
+                r_, pts, co, kind = CPT.pair_record(S, nn, aa)
+                part = (getattr(S, "ll_cluster_partners", None) or {}).get(nn)
+                cpt.append(f"not reached (the split is {'pinned' if sp['pinned'] else 'open'} before the rule: "
+                           f"{sp['text'].split(' [', 1)[0]}): "
+                           f"{_cp_desc(nn, part, r_, pts, co, kind, _cp_few(S), cp_bar)}")
+        out.insert(out.columns.get_loc("split_text") + 1, "cluster_partner", cpt)
+    # 3c by the name universe, the engine's levels.naming rule on the same facts
+    # the CH2 series hold reads the pair's CH2 chain whichever unit is best (the record column ch2_series: 'CH2 chain
+    # k', k = the chain's other members, routes.unit_chain_len over the same homologue facts)
+    chains = [(lambda k: f"CH2 chain {k}" if k else "")(RT.unit_chain_len(homo.get(i), "CH2")) for i in range(n)]
+    # the tag kind of a label-alone row tells the naming its would-lift (as the engine's record does)
+    nm = NM.apply(out.assign(tags="", ch2_series=chains, tag_kinds=labal), DC.universe_of_prepared(S), tof=tof,
+                  opts=getattr(S, "level_options", None),
+                  withheld=[DC.lead_rescued(S.lead_by.get(k, "")) for k in keys])
+    for c in ("evidence_level", "would_lift", "claim"):
+        out[c] = nm[c].to_numpy()
+    return out
 
 
 def _blank_rows(src) -> pd.DataFrame:
@@ -714,9 +1411,10 @@ def no_window_rows(src, why: str = EV.NO_WINDOW_TEXT) -> pd.DataFrame:
 
 def decide_source(src, partners=None) -> pd.DataFrame:
     """Level a Source (`evidence.source_from_run_dir` / `source_from_frames`) with this script's decision: NA
-    unless the source's width model is Orbitrap-class; partners never on a one-file adapted source."""
+    unless the source's width model is Orbitrap-class, or TOF-class with a fitted TOF mass axis (the TOF test set
+    lives in the shared fact layer); partners never on a one-file adapted source."""
     klass, _r200 = src.instrument()
-    if klass != "orbitrap":
+    if klass != "orbitrap" and not (klass == "tof" and CX.tof_axis_of(src.summary) is not None):
         return na_rows(src)
     if not SRC.committed_pairs(src.per_file):
         return _blank_rows(src)          # nothing committed: no pair to level (no row, the columns)
@@ -851,6 +1549,14 @@ def vector(levels: pd.DataFrame) -> dict:
     return {k: int(c.get(k, 0)) for k in VECTOR_KEYS}
 
 
+def per_file_view(run_dir: str) -> dict:
+    """{sample id: ledger} of a run dir's per_file/*_ledger.csv, each read as the batch's levels read it
+    (`levels.context.level_view` = targeted.merge_view: a targeted file's rows outside its merge scope carry no
+    batch reading, so no level; a full-run file is its ledger itself) -- the ledgers `--vector` weighs."""
+    return {os.path.basename(p)[: -len("_ledger.csv")]: CX.level_view(pd.read_csv(p, low_memory=False))
+            for p in sorted(glob.glob(os.path.join(run_dir, "per_file", "*_ledger.csv")))}
+
+
 def height_share(levels: pd.DataFrame, per_file: dict, merged: pd.DataFrame | None) -> dict:
     """% of the committed per-file M0 height per level: every per-file M0 reading takes its pair's level; a
     reading no merged row carries is 'unmatched' (no merged ledger: none is); the denominator holds them all."""
@@ -909,8 +1615,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.vector:
             rd = run_dir_of(path)
             if rd is not None:
-                per_file = {os.path.basename(p)[: -len("_ledger.csv")]: pd.read_csv(p, low_memory=False)
-                            for p in sorted(glob.glob(os.path.join(rd, "per_file", "*_ledger.csv")))}
+                per_file = per_file_view(rd)
                 mp = os.path.join(rd, "merged_ledger.csv")
                 merged = pd.read_csv(mp, low_memory=False) if os.path.isfile(mp) else None
             else:
@@ -932,7 +1637,7 @@ def main(argv: list[str] | None = None) -> int:
 # `SERIES_LEVEL_ORDER` (was `LEVEL_ORDER`). No user-facing level reads anything below.
 #
 
-SERIES_LEVEL_ORDER = ["1", "2a", "2b", "3a", "3b", "4a", "4b", "4c", "4d", "5a", "5b"]
+SERIES_LEVEL_ORDER = list(SC.TRUNK_ORDER)
 
 # Natural abundance of the heavy isotope relative to the light one, for the
 # satellite the audit looks for. 13C is per carbon and computed from the ion.
@@ -1012,7 +1717,7 @@ LOW_CONFIDENCE = {"Low", "Suspect"}
 # ION-ONLY rows (the engine's `ion_only` stage): the electron-attachment line
 # beside a committed [M-H]- acid, on "[M]-." with method `ion_only:*` (a merged
 # ledger carries the `ion_only_of` link instead). Levelled on their own
-# satellite alone (4d with one, 5a without); never a second channel or a
+# satellite alone (a held 4b with one -- the retired 4d --, 5a without); never a second channel or a
 # corroboration for anything, in either direction -- as evidence.py does.
 ION_ONLY_ADDUCTS = {"[M]-."}
 ION_ONLY_METHOD_PREFIX = "ion_only:"
@@ -2165,7 +2870,15 @@ def measure_source(
 
 
 def series_level_of(row) -> str:
-    """The decision table. Order matters: the first predicate that holds wins."""
+    """The decision table's level (`series_decision`)."""
+    return series_decision(row)[0]
+
+
+def series_decision(row) -> tuple[str, str]:
+    """The decision table: (level, vote-cross hold). Order matters: the first
+    predicate that holds wins. The trunk codes 4c / 4d retired (0.11.0): those
+    readings read 4b held out of the --corroborate gate ('exact_mass_only' /
+    'ion_pinned_only'), as the core does (evidence._decide_held)."""
     # a tentative lead (C19(c)) is hard like below assignability; a halogen lock
     # (rule H, C11+b) that lifts it has already set `lead` False (lift_leads)
     hard = (bool(row.tied) or bool(row.below) or bool(getattr(row, "lead", False))
@@ -2176,30 +2889,30 @@ def series_level_of(row) -> str:
     )
     unique = pd.notna(row.degeneracy) and row.degeneracy <= 1
     if hard:
-        return "5b"
+        return "5b", ""
     if bool(getattr(row, "ion_only", False)):
-        return "4d" if row.iso else "5a"
+        return ("4b", SC.VOTE_CROSS_HOLD_ION_PINNED) if row.iso else ("5a", "")
     if degenerate and row.n_axes == 0:
-        return "5b"
+        return "5b", ""
     if row.known_fam:
         if (KNOWN_FAMILY_SCOPE.get(row.known_fam, "class") == "compound"
                 and plausible_structures(row.neutral) == 1):
-            return "2b"
-        return "3a"
+            return "2b", ""
+        return "3a", ""
     if row.branch:
-        return "3b"
+        return "3b", ""
     if row.n_axes == 0:
-        return "4c" if (unique and row.res_ok) else "5a"
+        return ("4b", SC.VOTE_CROSS_HOLD_EXACT_MASS) if (unique and row.res_ok) else ("5a", "")
     if (not row.neutral_backed) and row.reagent_only_iso:
-        return "4d"
+        return "4b", SC.VOTE_CROSS_HOLD_ION_PINNED
     if row.n_axes >= 2 and row.cross:
-        return "4a"
+        return "4a", ""
     # 9' (rule U): the profile's neutral pair establishes the neutral; the
     # formula needs its own support -- an isotope, or one plausible ion on a
     # resolved peak
     if bool(getattr(row, "upair", False)) and (row.iso or (unique and row.res_ok)):
-        return "4a"
-    return "4b"
+        return "4a", ""
+    return "4b", ""
 
 
 #: rule K's one-channel fold (the 14N and 15N nitrate clusters of one neutral)
@@ -2318,13 +3031,15 @@ def assign_levels(df: pd.DataFrame, corroborating: set[str], upair: set[str] | N
     df["neutral_backed"] = (
         df.corroborated | df.chan2 | df.anchor | df.known_fam.ne("") | df.carbon_ev
     )
-    df["level"] = df.apply(series_level_of, axis=1)
+    decided = [series_decision(r) for r in df.itertuples(index=False)] if len(df) else []
+    df["level"] = [d[0] for d in decided]
+    df["cross_hold"] = [d[1] for d in decided]
     return df
 
 
 #: a source corroborates the neutrals it holds at one of these levels by its own
 #: evidence (4b or better; 1 and 2a never fire)
-CORROBORATING_LEVELS = {"1", "2a", "2b", "3a", "3b", "4a", "4b"}
+CORROBORATING_LEVELS = set(SC.TRUNK_CORROBORATING)
 OWN_AXES = {"iso", "chan2", "anchor"}
 
 
@@ -2332,7 +3047,7 @@ def own_good_neutrals(frame: pd.DataFrame) -> set[str]:
     """The neutrals a measured source holds at 4b or better when it is levelled
     with NO corroboration — its own evidence only. Ion-only pairs never count."""
     own = assign_levels(frame, set())
-    ok = own["level"].isin(CORROBORATING_LEVELS) & ~own["ion_only"].astype(bool)
+    ok = own["level"].isin(CORROBORATING_LEVELS) & own["cross_hold"].eq("") & ~own["ion_only"].astype(bool)
     return set(own.loc[ok, "neutral"].astype(str)) - {""}
 
 

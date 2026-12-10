@@ -134,11 +134,19 @@ corroborates the formula. A pass-0 known species is exempt: that branch is
 tested first, so a curated identity stays Assigned — its evidence is the locked
 list, not this peak's height. Each per-file ledger row records `occurrence` (float
 in [0, 1], NaN without batch context or when no batch peak lies within tolerance) and
-`admitted_by` (`height` / `occurrence` = persistence only / `''` = not eligible
-at those eight sites); the merged ledger carries them for the winning row.
+`admitted_by` (`height` / `brightness` / `occurrence` = persistence only / `''` =
+not eligible at those eight sites); the merged ledger carries them for the
+winning row. **The brightness path** (the rule: every peak at
+S/N ≥ 5 in any spectrum is assigned): a peak whose `brightness_sn` -- the S/N the
+line scorer judges it at, by the batch selection's policy -- reaches
+`PassConfig.admit_bright_sn` (5) is eligible whatever its height. The three
+paths are one function (`admission.admit_labels`), which the batch selection
+reads too: a unit is held by an assigned spectrum only through a row that file's
+run admits. On a TOF the edge-multiple gate (20× there) refused rows at S/N ≥ 5;
+on an Orbitrap S/N 5 sits at ~1.6× the edge, so the path admits ~nothing new.
 Batch runs compute the occurrence table from the batch time series; a
-single-sample run without `--ts-batch` has no batch context and is
-brightness-only. `--occurrence-min 0` disables the path.
+single-sample run without `--ts-batch` has no batch context: height OR
+brightness. `--occurrence-min 0` disables the persistence path.
 
 ## From the merged ledger to every spectrum (trace stamping)
 
@@ -212,7 +220,7 @@ justify:
 | Pass | What it does |
 |---|---|
 | **Pre-0** | On an Orbitrap only: the **side-lobe guard** marks and locks, as `artifact`, weak peaks 1-5 line widths beside a ≥50× brighter line of the same spectrum that carry a lobe signature (narrower than a line, the negative lobe's offset (−2.6…−2.1 FWHM, measured at −2.35), or a mirror lobe); isotope fine-structure lines and a candidate at an isotopologue offset of any brighter line of the list are exempt. Off on a TOF, an unknown instrument class and the trace-first sample; `--no-sidelobe-guard` turns it off. Per-file stats key `sidelobe_guard` (`assignment/sidelobe_guard.py`, rule in `chem/sidelobes.py`). |
-| **Pre** | Detect reagent adducts; prescan the isotope fingerprint; **label reagent-ion clusters** (e.g. Brₙ, BrO/BrO₂/BrO₃ with both ⁷⁹/⁸¹Br) so they are never candidates. |
+| **Pre** | Detect reagent adducts; prescan the ¹³C carbon cap; **label reagent-ion clusters** (e.g. Brₙ, BrO/BrO₂/BrO₃ with both ⁷⁹/⁸¹Br) so they are never candidates. |
 | **0** | **Known species (committed + locked, runs first):** specific families that the generic grid/gates would otherwise miss — atmospheric acids/radicals, nitroaromatics, **PFCAs**, **chlorinated paraffins** (only with a confirmed ³⁷Cl envelope), silanediol contaminants, and (positive mode) **organophosphates** AND **organothiophosphate/-dithioate insecticides** (malathion family, chlorpyrifos, diazinon, parathion…; P off the grid, S above `max_S`). A P-bearing known species commits with **≥2 ion channels OR** a confirmed diagnostic ³⁴S/³⁷Cl/⁸¹Br isotope envelope (**not ¹³C**) substituting for the 2nd channel. |
 | **1** | Lock the high-confidence **CHO/CHON backbone**: grid-enumerate candidates, score with `match_compounds`, arbitrate (complexity-penalised, isotopologue-gated), commit the M0 owners + attach isotopologue children. Pass-1 self-calibration refines the mass offset. |
 | **2** | **Iterative GKA series** expansion from the locked anchors (CH₂/O/H₂O/CO/CO₂/C₂H₂O + siloxane/CF₂), chaining each confirmed member as a new anchor. |
@@ -225,7 +233,7 @@ justify:
 | **¹⁴NO₃-cluster re-read** | (¹⁵N-nitrate profile only) The exact-isobar arbitration for a NOx run: a covalent organonitrate `[Y−H]⁻` whose cluster parent `X = Y−HNO₃` is independently detected (its own `[X−H]⁻` and/or ¹⁵N cluster `[X+¹⁵NO₃]⁻`) is re-read as the chamber `[X+¹⁴NO₃]⁻` cluster (same ion; tier preserved). ¹⁴NO₃ is kept off the scoring grid so the isobar is never arbitrated by score. See ASSIGNMENT_DETAIL §3.9. |
 | **rearbitrate** | (calibrated runs only, before degeneracy + tiers) **Off-calibration re-arbitration**: an over-ranked off-cal degenerate M0 winner is displaced at *selection* — not just tier-demoted later — so an "aromatic-monster" answer can't hold the M0 slot it would only ever be tiered out of. |
 | **element_evidence** | (after re-arbitration, before degeneracy + tiers) The **element-evidence gate** clears a commit — the peak goes back to unexplained, locked, so no later stage gives it a formula — when a widened search put a heteroatom in it that the file's own peak list contradicts: Br / Cl / Si at any count, or S ≥ 2, whose heavy isotope line (⁸¹Br / ³⁷Cl / ³⁴S / ²⁹Si / ³⁰Si) is absent (or low) at its exact offset where the file's own ¹³C / ¹⁸O lines say it would show (Orbitrap class; on a TOF Br / Cl by the ion's own M+2 line), and a monoisotopic P / I in a context that budgets it at 0, proposed by a widened search other than pass 7 (which applies the rule itself: a two-channel `[M-H]-` / `[M+X]-` pair that differs by the reagent acid is no evidence for P / I). Curated formulas and known species are exempt. See ASSIGNMENT_DETAIL §3.6b. |
-| **reflist** | Context-gated **reference peaklists** (literature HOM + common MS contaminants) corroborate near-ties (selection prior) and **rescue** mass-matched unexplained peaks — each rescue re-scored by the server before commit, provenance-tagged, never overriding an isotope-scored Assigned. |
+| **reflist** | Context-gated **reference peaklists** (literature HOM + common MS contaminants) **rescue** mass-matched unexplained peaks — each rescue re-scored by the server before commit, provenance-tagged, never overriding an isotope-scored Assigned — only under `--list-roles on` (or `rescue=1`). A new CLI or MCP run runs `off` and skips this stage: its lists name, and never steer assignment ([LISTS.md](LISTS.md)). |
 | **tiers** | The final verdict (below). Degeneracy density is measured first so a mass-degenerate commit can't claim Assigned. |
 
 (Passes 2/3 run via the `series_gka` / `series_detect` engines under the `passes`
@@ -239,22 +247,39 @@ the Pass-6 ladder gap-fill.)
 
 Peaky can consult **curated, provenance-tagged reference peaklists** — a catalog of
 known neutrals per chemical system, each entry carrying its source, data version, and
-literature references. They are used three ways, all **soft** and none ever overriding
-an isotope-scored Assigned:
+literature references. What they do at assignment is one switch, `--list-roles`
+([LISTS.md](LISTS.md)). A new run started from the CLI or through `peaky mcp` runs
+`off` ("names only"): the active lists name what the run finds and never steer
+assignment. Under `on` (also what a library caller with no `cfg.list_roles` and no
+`$PEAKY_LIST_ROLES` reads) or the matching parts, the **acting** lists — the active ones
+whose universe source is not `assign = never` — are used in two more ways, both
+**soft** and neither ever overriding an isotope-scored Assigned:
 
-- **Selection prior** — a candidate that sits on an active list wins a near-tie in
-  arbitration (a small score nudge, not a free pass).
-- **Rescue-verify** — an *unexplained* peak whose mass matches a list entry is handed
-  back to Mascope's `match_compounds`; it is committed only if the server confirms it,
-  otherwise kept as a tentative low-quality Candidate.
-- **Report corroboration** — a dedicated report section + `tables/reflist_matches_*.csv`
-  records which assignments a list corroborated and which peaks it rescued.
+- **Selection prior** (`prior`) — a candidate that sits on an acting list wins a
+  near-tie in arbitration (a small score nudge, not a free pass).
+- **Rescue-verify** (`rescue`) — an *unexplained* peak whose mass matches a list entry
+  is handed back to Mascope's `match_compounds`; it is committed only if the server
+  confirms it, otherwise kept as a tentative low-quality Candidate.
+
+Under every preset the lists appear at the evidence levels as tags (`context`, `named_list`), and
+the report's **corroboration** section + `tables/reflist_matches_*.csv` records which
+Candidate assignments a list corroborated and which unexplained peaks match a list formula by
+mass (`unexplained_rescue` rows: leads to verify, not assignments). Under `off` (the CLI default)
+and `none` the rescue stage does not run, so no peak is rescued. The 3c level does not read
+the run's lists: it reads the local name universe ([EVIDENCE_LEVELS.md](EVIDENCE_LEVELS.md) §7).
 
 Lists are **context-gated** by the run's metadata (the common-contaminant list is
-always active). Seeded with α-pinene OH-oxidation HOM (Kang et al., 830 neutrals) and
-the Keller (2008) MS-contaminant list (50 neutrals); add your own as a self-describing
-JSON file under `peaky/data/peaklists/`. A literature match never *invents* confidence —
-Mascope still scores every commit, so the honesty principle holds.
+always active). Seeded with α-pinene OH-oxidation HOM (Kang et al., 830 neutrals; its
+universe source `kang2024` is `assign = never`, `role = record`, `scope = formula_only`: it
+never acts at assignment, never supplies a name and never lifts a row to 3c; a formula in it
+is recorded in `universe_lists` and, through `r2_extra`, counts at most one further compound
+(rule R2)) and the Keller (2008)
+MS-contaminant list (50 neutrals); add your own as a self-describing JSON file under
+`peaky/data/peaklists/`. Every active list maps to exactly one universe source
+(`sources.toml`, or a `--universe-roles` file for a user-imported list), or the run is
+refused (LISTS.md). A literature
+match never *invents* confidence — Mascope still scores every commit, so the honesty
+principle holds.
 
 ## Plausibility hardening
 
@@ -343,11 +368,17 @@ columns** (no judgment calls at report time):
 **Beside the tier, an evidence level.** The tier says whether the engine prints
 a formula; the **evidence level** says what the evidence behind a committed
 formula is worth, and the **claim** what a reader may say of it (identified /
-neutral / ion / tentative): 3c (a named compound), 4a (the neutral
-established among the run's declared reagent channels), 4b (the ion
-composition established), 5a (a competitor left in the calibrated window), 5b
-(rejected). It is assessed on Orbitrap-class data
-only (`NA` on a TOF), never feeds back into a tier, and is specified in
+neutral / ion / tentative): 2c (an established neutral whose formula permits
+one structure), 3c (the split pinned and exactly one compound known for the
+neutral formula in the local name universe, named by a lifting source; with no
+universe installed nothing reads 3c, except under the level option `rule = legacy`, which
+keeps the pre-universe 3c), 3b (a class from an MS2 neutral loss),
+4a (the neutral established among the run's declared reagent channels, with a
+positive fact), 4b (the same by exclusion, no fact), 4c (the ion composition
+established, the split open), 5a (a competitor left in the calibrated window),
+5b (rejected). It is assessed on Orbitrap-class data and, on the merged levels,
+on a TOF batch with a fitted TOF axis (`NA` on any other TOF and a class-less
+run), never feeds back into a tier, and is specified in
 [EVIDENCE_LEVELS](EVIDENCE_LEVELS.md).
 
 Reported mass errors carry a **calibrated `ppm_error_cal`** column alongside the

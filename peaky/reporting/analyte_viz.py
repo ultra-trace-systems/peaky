@@ -32,7 +32,7 @@ import pandas as pd
 from peaky.chem import chemistry as C
 from peaky.batch import timeseries as TS
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"  # the trace and Van Krevelen helpers work on a shallow, attrs-free view of the series
 
 CHANGING_CV = 0.30           # cv_raw at/above which a peak is "changing"
 DEFAULT_BIN_MIN = 30         # time-bin width (minutes) for the trace plot
@@ -127,7 +127,8 @@ def time_traces(ts_peaks: pd.DataFrame, formulas, adducts, *, mode: str = "raw",
     `bin_minutes=None` (default) = NATIVE per-sample resolution (one point per
     sample at its real hour, no re-gridding); pass an int to time-bin (legacy).
     Returns (x-hours, DataFrame columns=formulas). NaN where a formula has no bin."""
-    ts_peaks = ts_peaks.copy()
+    ts_peaks = ts_peaks.copy(deep=False)        # shallow: one column is replaced (Copy-on-Write)
+    ts_peaks.attrs = {}                         # a loader's run record: read by nothing here
     ts_peaks["datetime_utc"] = pd.to_datetime(ts_peaks["datetime_utc"], utc=True)
     tstamp = ts_peaks.groupby("sample_item_id")["datetime_utc"].first()
     mat, bin_mz = TS.build_matrix(ts_peaks)
@@ -207,7 +208,8 @@ def ion_traces(ts_peaks: pd.DataFrame, ion_mz_map: dict, *, mode: str = "raw",
     already the common time axis, so return one point per sample at its real hour —
     no re-gridding onto a uniform lattice (which aliases into spurious empty time
     bins). Pass an int to time-bin instead (legacy). Returns (x-hours, traces df)."""
-    ts_peaks = ts_peaks.copy()
+    ts_peaks = ts_peaks.copy(deep=False)        # shallow: one column is replaced (Copy-on-Write)
+    ts_peaks.attrs = {}                         # a loader's run record: read by nothing here
     ts_peaks["datetime_utc"] = pd.to_datetime(ts_peaks["datetime_utc"], utc=True)
     tstamp = ts_peaks.groupby("sample_item_id")["datetime_utc"].first()
     mat, bin_mz = TS.build_matrix(ts_peaks)
@@ -476,7 +478,8 @@ def van_krevelen_batch(out_dir, ts, profile, *, merged=None, tag=None, label=Non
     merged["role"] = "M0"   # the merged ledger is assigned-compound rows; analyte_table expects a role col
     if isinstance(ts, str):
         ts = pd.read_parquet(os.path.expanduser(ts))
-    ts = ts.copy()
+    ts = ts.copy(deep=False)        # shallow: one column is replaced (Copy-on-Write); no attrs record
+    ts.attrs = {}
     ts["datetime_utc"] = pd.to_datetime(ts["datetime_utc"], utc=True)
     BIN_MIN = bin_minutes        # None = NATIVE per-sample resolution (no time grid)
 

@@ -1,0 +1,4 @@
+sample_item_id,n_peaks,tic,datetime_utc,sample_item_name,pick,role,bins_new,coverage,sample_batch_name
+a03,29,204461.0,2031-05-01 00:30:00+00:00,a03,1,cover,9,0.8182,topup test grp-a
+b05,29,157151.0,2031-05-01 02:50:00+00:00,b05,2,cover,2,1.0,topup test grp-b
+a06,29,303656.0,2031-05-01 01:00:00+00:00,a06,3,residual,2,1.0,topup test grp-a

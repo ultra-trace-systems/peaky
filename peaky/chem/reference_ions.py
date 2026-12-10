@@ -19,6 +19,21 @@ Tables:
             a Br- source always sees. The nitrate list was earned by probing
             seven datasets; this one has not been, so mass-qc validates every
             entry against the batch it is given and reports which qualified.
+  PAm       a PROVISIONAL propylamine-CIMS list (positive mode, protonated
+            n-propylamine): the reagent ion C3H10N+ and its proton-bound dimer,
+            two hydrocarbon cations of the reagent (C3H5+, C3H7+), protonated
+            dipropylamine and the C3H8N2O cluster C6H18N3O+ (m/z 148.144, the only
+            always-present ion above m/z 140). Probed on one 9-day TOF batch
+            (1262 spectra, R ~2800 at m/z 200): all six in >= 85 % of the spectra,
+            trace sigma <= 3.3 ppm. NH4+ and H3O+ are always present too but are
+            left out: below m/z 40 the axis curves (day medians NH4+ -54 to -42 ppm,
+            H3O+ -46 to -28 ppm, where the six read +-13 ppm), and neither the
+            reference axis's constant / hinge nor any one smooth form follows that
+            end without losing the rest (leave-one-out over the eight: constant
+            21.2, line 14.2, tof2 7.9, tof3 8.5 ppm). The fitted constant (+1.18 ppm)
+            is the reagent ion C3H10N+'s own offset: the fit's 1/sigma^2-weighted
+            median lands on its lowest-sigma ion; the six's unweighted median is
+            about -2.7 ppm, their standard deviation about 8.3 ppm (docs/MASS_AXIS.md).
 
 Masses go through `chem.ion_mz`, so the 15N-reagent variant is a parameter and
 not a second table. Every Br adduct comes with its 81Br twin (+1.9979521 Da at
@@ -35,8 +50,14 @@ import pandas as pd
 from peaky.chem import chemistry as C
 from peaky.paths import pkg_data
 
-__version__ = "0.1.0"
-__all__ = ["nitrate", "bromide", "get", "available", "ion_mz", "COLUMNS"]
+__version__ = "0.2.0"  # + the provisional propylamine (PAm) table
+__all__ = ["nitrate", "bromide", "propylamine", "get", "available", "ion_mz", "COLUMNS", "EXTRA_ENV", "extra"]
+
+#: A run may add formula-certain references of its own chemistry (a chamber's known precursor products, a
+#: calibrant it fed) without touching the shipped tables: a CSV path (or several, ';'-joined) in this variable,
+#: columns neutral, channel, identity, grade, anchor, blend_flag and optionally reagent (a table key; empty =
+#: every reagent). `peaky batch --reference-ions` sets it; spawned workers inherit it.
+EXTRA_ENV = "PEAKY_REFERENCE_IONS"
 
 COLUMNS = ["reagent", "neutral", "channel", "identity", "grade", "anchor", "blend_flag",
            "mz", "iso", "twin_key"]
@@ -127,16 +148,45 @@ def bromide() -> pd.DataFrame:
     return _finish(pd.DataFrame(rows), "Br")
 
 
+# neutral, channel, identity, grade, anchor -- positive mode, protonated n-propylamine. The reagent ion and its
+# dimer are the server's own calibrants (+1 / +4 ppm, the cleanest traces of the batch), so unlike the nitrate and
+# bromide reagent ions they are offered to the TOF axis (tofaxis.REAGENT_IONS does not list them; the bright-ion gate
+# still applies per batch). With the lowest trace sigma the reagent ion carries about half the fit's 1/sigma^2
+# weight, so the fitted constant (+1.18 ppm on the batch probed) IS its own offset, not a consensus of the six (their
+# unweighted median about -2.7 ppm, standard deviation about 8.3 ppm; leave-one-out over the six: constant 9.1,
+# line 6.2, tof2 6.8, tof3 9.4 ppm). C3H7+ and C6H16N+ sit beside oxygenated cations a TOF does not fully resolve
+# (C2H3O+ 43.018, C5H12NO+ 102.091) and C6H18N3O+ drifted from about +21 to +3 ppm (day medians; +18 on the last,
+# partial day): grade B, no anchor.
+_PAM = [
+    ("C3H4",    "[M+H]+",       "C3H5+ (reagent hydrocarbon cation)",  "A", True),
+    ("C3H6",    "[M+H]+",       "C3H7+ (reagent hydrocarbon cation)",  "B", False),
+    ("C3H9N",   "[M+H]+",       "C3H10N+ reagent ion",                 "A", True),
+    ("C6H15N",  "[M+H]+",       "dipropylamine H+ (C6H16N+)",          "B", False),
+    ("C3H9N",   "[M+C3H7NH3]+", "(C3H9N)2H+ reagent dimer",            "A", True),
+    ("C3H8N2O", "[M+C3H7NH3]+", "C3H8N2O . C3H10N+ (C6H18N3O+)",       "B", False),
+]
+
+
+def propylamine() -> pd.DataFrame:
+    """Provisional propylamine-CIMS (PAm) reference ions, positive mode (module docstring)."""
+    rows = [dict(neutral=n, channel=ch, identity=ident, grade=grade, anchor=anch, blend_flag=False,
+                 mz=ion_mz(n, ch), iso="", twin_key=f"{n}|{ch}") for n, ch, ident, grade, anch in _PAM]
+    return _finish(pd.DataFrame(rows), "PAm")
+
+
 _ALIASES = {
     "no3": "NO3", "nitrate": "NO3", "no3-": "NO3", "nitrate-cims": "NO3",
     "no3_15n": "NO3_15N", "15no3": "NO3_15N", "15no3-": "NO3_15N", "^no3": "NO3_15N",
     "no3-15n": "NO3_15N", "[15n]o3-": "NO3_15N",
     "br": "Br", "bromide": "Br", "br-": "Br", "br-cims": "Br",
+    # the PAm profile's name and aliases (chem.profiles)
+    "pam": "PAm", "pam+": "PAm", "propylamine": "PAm", "n-propylamine": "PAm", "propylaminium": "PAm",
+    "propylamine-cims": "PAm",
 }
 
 
 def available() -> list[str]:
-    return ["NO3", "NO3_15N", "Br"]
+    return ["NO3", "NO3_15N", "Br", "PAm"]
 
 
 def _one(key: str | None) -> pd.DataFrame | None:
@@ -146,7 +196,34 @@ def _one(key: str | None) -> pd.DataFrame | None:
         return nitrate(label_15n=True)
     if key == "Br":
         return bromide()
+    if key == "PAm":
+        return propylamine()
     return None
+
+
+def extra(key: str) -> pd.DataFrame | None:
+    """The run's extra references (`EXTRA_ENV`) that apply to table `key`, finished like a shipped table, or None."""
+    import os
+    raw = os.environ.get(EXTRA_ENV, "").strip()
+    if not raw:
+        return None
+    frames = []
+    for path in [p.strip() for p in raw.split(";") if p.strip()]:
+        t = pd.read_csv(path)
+        missing = {"neutral", "channel", "identity", "grade", "anchor", "blend_flag"} - set(t.columns)
+        if missing:
+            raise ValueError(f"{EXTRA_ENV} file {path!r} lacks column(s) {sorted(missing)}")
+        if "reagent" in t.columns:
+            want = t["reagent"].fillna("").astype(str).str.strip()
+            t = t[(want == "") | (want.map(lambda v: _ALIASES.get(v.lower(), v)) == key)]
+        frames.append(t.drop(columns=[c for c in ("reagent",) if c in t.columns]))
+    t = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if not len(t):
+        return None
+    if key == "NO3_15N":
+        t["channel"] = t["channel"].replace({"[M+NO3]-": "[M+^NO3]-"})
+    t["mz"] = [ion_mz(n, c) for n, c in zip(t["neutral"], t["channel"])]
+    return _finish(t, key)
 
 
 def get(reagent: str) -> pd.DataFrame:
@@ -161,9 +238,12 @@ def get(reagent: str) -> pd.DataFrame:
     KeyError when no part is known."""
     raw = (reagent or "").strip()
     parts = [p.strip() for p in raw.split("+") if p.strip()] if "+" in raw else [raw]
-    tables = [t for t in (_one(_ALIASES.get(p.lower())) for p in parts) if t is not None]
+    keys = [_ALIASES.get(p.lower()) for p in parts]
+    tables = [t for t in (_one(k) for k in keys) if t is not None]
     if not tables:
         raise KeyError(f"no reference-ion table for {reagent!r}; available: {available()}")
+    # the run's own references join the table they belong to (EXTRA_ENV); a shipped row wins a tie
+    tables += [t for t in (extra(k) for k in keys if k) if t is not None]
     if len(tables) == 1:
         return tables[0]
     out = pd.concat(tables, ignore_index=True)
