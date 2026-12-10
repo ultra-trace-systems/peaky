@@ -29,8 +29,12 @@ import pandas as pd
 
 from peaky import paths as PT
 from peaky.assignment import reflists as RL
+from peaky.assignment.levels import scale as _SC   # the level / claim colours
 
-__version__ = "0.1.1"   # the scrutiny page reads the run's context profile (batch_summary context_flags)
+__version__ = "0.1.11"  # the levels page: rule = legacy keeps the pre-universe 3c with no universe installed; 0.1.10: 2c, not 3c, is the top assigned level; the claims header: 3c on 4b or 4a; 0.1.9: the 3c words read the universe rule (claims + levels pages); 0.1.8: load_context reads the five series columns it uses; 0.1.7: NH4 tracking a tag (Read me words); 0.1.6: the 4a words by fact family (claims page); 0.1.5: the level / claim colours come from levels.scale; 0.1.4: the no-level note counts record-made rows apart (levels.records); 0.1.3: per-file ledgers read through targeted.merge_view; unsearched rows leave the role
+#                         tables; the mass-defect QC ledger is a full file's when there is one
+# 0.1.2: the residual / episode text reads the coverage rule's S/N; a coverage-rule bullet
+# 0.1.1: the scrutiny page reads the run's context profile (batch_summary context_flags)
 
 A4 = (8.27, 11.69)                       # portrait inches
 INK = "#222222"
@@ -190,16 +194,26 @@ def load_context(out_dir: str, *, tag: str, label: str, ts_path: str | None = No
         ctx["samples"] = list(zip(name.astype(str), s.get("role", pd.Series([""] * len(s))).astype(str)))
 
     # per-file pooled role breakdown (count + signal) + the explained m/z set
-    rows, rep_ids = [], []
+    # Each per-file ledger is read as the batch reads it (targeted.merge_view: a targeted pick's rows
+    # outside its target units are 'unsearched', a full file's ledger is itself), and the pooled role
+    # tables count only the rows some run searched: a targeted file's unsearched peaks are neither
+    # assigned nor unexplained, and counting them would dilute every share below.
+    from peaky.assignment import ledger as _L
+    from peaky.assignment import targeted as _TGT
+    rows, rep_ids, full_rows = [], [], []
     for f in sorted(glob.glob(f"{out_dir}/per_file/*_ledger.csv")):
         rep_ids.append(os.path.basename(f).replace("_ledger.csv", ""))
-        d = pd.read_csv(f)
+        d = _TGT.merge_view(pd.read_csv(f))
         d["h"] = pd.to_numeric(d.get("height"), errors="coerce").fillna(0)
         rows.append(d)
+        if _TGT.TAGGED_COL not in d.columns:
+            full_rows.append(d)
     ctx["n_files"] = len(rows)
     ctx["rep_ids"] = rep_ids
     if rows:
         a = pd.concat(rows, ignore_index=True)
+        if "role" in a.columns:
+            a = a[a["role"].astype(str) != _L.ROLE_UNSEARCHED]
         ctx["role_count"] = a["role"].value_counts().to_dict()
         # the persistence path's ACTIVITY is per file: the merge keeps the highest
         # tier then score, so an occurrence-admitted row almost always loses to a
@@ -210,8 +224,10 @@ def load_context(out_dir: str, *, tag: str, label: str, ts_path: str | None = No
             ctx["n_admitted_occurrence_files"] = int((a["admitted_by"] == "occurrence").sum())
         # the BRIGHTEST selected-sample full ledger (max total height) — the
         # mass-defect / mass-error QC figure (qc_massdefect) reads it whole (all
-        # roles incl iso_child + unexplained), not the M0-only merged ledger.
-        ctx["bright_ledger"] = max(rows, key=lambda r: float(r["h"].sum()))
+        # roles incl iso_child + unexplained), not the M0-only merged ledger. A
+        # full file's when the batch has one: a targeted pick searched a few units
+        # only, and its figure would be mostly unsearched peaks.
+        ctx["bright_ledger"] = max(full_rows or rows, key=lambda r: float(r["h"].sum()))
         ctx["role_signal"] = {k: float(v) for k, v in a.groupby("role")["h"].sum().items()}
         # signal share split into analyte (M0+iso) / reagent / unexplained — for an
         # honest "explained" headline: a Br- spectrum is mostly the reagent ion, so
@@ -351,7 +367,11 @@ def load_context(out_dir: str, *, tag: str, label: str, ts_path: str | None = No
     # whole-spectrum coverage (TS bins explained vs unexplained, count + signal)
     if ts_path and os.path.exists(os.path.expanduser(ts_path)):
         from peaky.batch import timeseries as TS
-        ts = pd.read_parquet(os.path.expanduser(ts_path))
+        # the five columns read below, not the whole series (a large batch's series is millions of rows)
+        import pyarrow.parquet as _pq
+        _have = set(_pq.read_schema(os.path.expanduser(ts_path)).names)
+        ts = pd.read_parquet(os.path.expanduser(ts_path), columns=[
+            c for c in ("sample_batch_name", "sample_item_id", "datetime_utc", "mz", "height") if c in _have])
         if not ctx.get("batch_name") and "sample_batch_name" in ts.columns:
             names = ts["sample_batch_name"].dropna().unique()
             if len(names):
@@ -727,14 +747,12 @@ def _flag_evidence(a, polarity, profile=None):
     return out
 
 
-_CLAIM_COLOUR = {"identified": "#1D9E75", "neutral": "#5FB89A", "ion": "#378ADD", "tentative": "#E0A93B",
-                 "reagent": "#8E7CC3", "not assessed": "#7F8C99", "unmatched": "#C8C8C8"}
+_CLAIM_COLOUR = _SC.CLAIM_COLOUR
 #: best first: the four claims, then the reagent and not-assessed buckets
 _CLAIM_RANK = {"identified": 0, "neutral": 1, "ion": 2, "tentative": 3, "reagent": 4, "not assessed": 5}
 #: the evidence-level bars (docs/EVIDENCE_LEVELS.md), in the claim colours; any
 #: other letter (a run levelled before the scale) is grey, never a KeyError
-_LEVEL_COLOUR = {"1": "#1D9E75", "2": "#1D9E75", "3c": "#1D9E75", "4a": "#5FB89A", "4b": "#378ADD",
-                 "5a": "#E0A93B", "5b": "#C0504D", "reagent": "#8E7CC3", "NA": "#7F8C99"}
+_LEVEL_COLOUR = _SC.LEVEL_COLOUR
 
 
 def _claim_keys(*tallies) -> list:
@@ -896,7 +914,7 @@ def cover(ctx, pdf):
     if ctx.get("evidence_levels"):
         from peaky.reporting.report import SCALE_NAME, scale_note
         _ev = ctx["evidence_levels"]
-        head += [("b", "Evidence levels (3c best .. 5b):  "
+        head += [("b", "Evidence levels (2c best .. 5b):  "
                        + " · ".join(f"{k} {v}" for k, v in _ev.items())),
                  ("dim", f"   on {sum(_ev.values())} of {ctx['n_m0']} merged rows -- {SCALE_NAME}; "
                          "see the Evidence levels page")]
@@ -1299,9 +1317,12 @@ def _unlevelled_text(merged, *, see: str = "") -> str:
           else pd.Series("", index=merged.index[nl]))
     n_cal = int(ev.isin([EV.NO_RUN_WINDOW_TEXT, EV.NO_WINDOW_TEXT]).sum())
     n_pp = int((ev == EV.NO_POOLED_PAIR_TEXT).sum())
+    from peaky.assignment.levels import records as _REC
+    n_rec = int(ev.isin([_REC.RECORD_HELD_TEXT, _REC.RECORD_NOPAIR_TEXT]).sum())
     parts = [(n_cal, "because no file of the run calibrated the degeneracy window" + (f" ({see})" if see else "")),
              (n_pp, "because their reading exists in no pooled pair (a batch-level re-read)"),
-             (n - n_cal - n_pp, "for the reason their evidence gives" if "evidence" in merged.columns
+             (n_rec, "because a record made them (a record is no measurement of its own ion)"),
+             (n - n_cal - n_pp - n_rec, "for the reason their evidence gives" if "evidence" in merged.columns
               else "(the run records no reason)")]
     parts = [(k, why) for k, why in parts if k]
     if len(parts) == 1:
@@ -1332,8 +1353,8 @@ def claims(ctx, pdf):
     fig.text(0.08, 0.965, "Claims — what each formula lets you say", fontsize=15, weight="bold",
              color=INK)
     # three wrapped lines at most: the axes title below clears them
-    _text_lines(fig, [("dim", "identified = level 3c (a named context-list entry) · neutral = 4a (the neutral "
-                              "established among the run's declared reagent channels) · ion = 4b (the ion "
+    _text_lines(fig, [("dim", "identified = 2c / 3c (3c: one known compound, on 4b or 4a) · neutral = 4a "
+                              "(a positive fact) or 4b (by exclusion) · ion = 4c (the ion "
                               "composition; neutral / adduct open) · tentative = 5a, 5b or no level. Reagent and "
                               "not assessed (NA) are buckets beside the claims; the tier is shown beside them, "
                               "unchanged.")],
@@ -1433,8 +1454,9 @@ def claims(ctx, pdf):
             lines.append(("m", f"{float(r['mz']):>9.4f}  {nf[:16]:<17}{ad[:15]:<16}{str(r['tier']):<11}"
                                f"{lvs:<7}{cl[i]:<12}{last:>7}"))
     lines += [("gap", 0.6), ("h", "Reading this page"), ("gap", 0.3),
-              ("b", "• The claim is read from the evidence level alone (Evidence levels page): identified = a "
-                    "named context-list entry names the neutral (the ion established and the split pinned); "
+              ("b", "• The claim is read from the evidence level alone (Evidence levels page): identified = the "
+                    "neutral formula has exactly one compound in the name universe, named by a lifting source "
+                    "(the ion established and the split pinned: 3c), or the formula permits one structure (2c); "
                     "neutral = the neutral is established by a positive fact among the run's declared "
                     "reagent channels, with no named identity; ion = the ion composition is established, the "
                     "neutral / adduct split or the process stays open; tentative = a competitor ion is left, "
@@ -1486,13 +1508,14 @@ def evidence_levels(ctx, pdf):
     n_all = max(len(merged), 1)
     fig = plt.figure(figsize=A4)
     fig.text(0.08, 0.965, "Evidence levels", fontsize=15, weight="bold", color=INK)
-    _text_lines(fig, [("dim", f"What the evidence behind each committed formula is worth -- {SCALE_NAME}; 3c "
-                              "best; 1 and 2 (an authentic standard, a library spectrum) are never assigned")],
+    _text_lines(fig, [("dim", f"What the evidence behind each committed formula is worth -- {SCALE_NAME}; 2c "
+                              "ranks highest; 1 and the other level-2 codes (a standard, a library spectrum, MS2 diagnostics) are "
+                              "never assigned")],
                 y0=0.948, dy=0.0155, size=9.5)
     ax = fig.add_axes([0.11, 0.70, 0.80, 0.18])
     levels = [*EV.LEVELS, *EV.BUCKETS]
     vals = [counts.get(k, 0) for k in levels]
-    ax.bar(range(len(levels)), vals, color=[_LEVEL_COLOUR.get(k, "#B0B0B0") for k in levels], width=0.6)
+    ax.bar(range(len(levels)), vals, color=[_LEVEL_COLOUR.get(k, _SC.LEVEL_COLOUR_OTHER) for k in levels], width=0.6)
     for i, v in enumerate(vals):
         if v:
             ax.text(i, v, f"{v}", ha="center", va="bottom", fontsize=8)
@@ -1542,11 +1565,19 @@ def evidence_levels(ctx, pdf):
               ("b", "• A level rates one (neutral, adduct) pair over the run's files. Step 1: is the ion "
                     "established -- is any competitor ion left in the calibrated window once the isotope "
                     "tests have run (5a when one is)? Step 2: is the neutral / adduct split pinned, and by "
-                    "what? Then a positive fact (an own isotope line of the neutral's elements, the 15N "
-                    "label, or an NH4 adduct tracking its parent) lifts a pinned split to 4a, and a named "
-                    "context-list entry naming the neutral to 3c."),
-              ("b", "• 4b is the ion: its composition is established, the split is open or pinned without a "
-                    "positive fact. 5b is a reading a check rejected, or one with nothing to enumerate or test."),
+                    "what? Then a positive fact lifts a pinned split to 4a; a pinned split (4b or 4a) whose "
+                    "neutral formula has exactly one compound in the installed name universe, named by a "
+                    "lifting source, reads 3c (no positive fact needed; on a TOF with tof_3c_base = 4a only "
+                    "on 4a; with no universe installed nothing reaches 3c by name, but the level option rule = legacy "
+                    "keeps the pre-universe 3c). A split fact (the 15N "
+                    "label, a route, the same-air partner) "
+                    "measures the split; an ion fact (an own isotope line) confirms the ion only, and its split "
+                    "stays by exclusion (fact_family). NH4 tracking is a tag only: it pins nothing."),
+              ("b", "• 4b is the neutral by exclusion: the split is pinned and no positive fact is testable "
+                    "(every name is a candidate unless the formula has exactly one named compound: then 3c, "
+                    "on 4b). 4c is the ion only: the split is open or the channel "
+                    "reads the ion only. 5b is a reading a check rejected, or one with nothing to enumerate or "
+                    "test."),
               ("b", "• Each merged row carries the reasons (evidence), what would lift it (would_lift), the "
                     "competitors left and the tags -- facts that never unlock a level (routes, partners, "
                     "ladders, class lists, gate outcomes); routes, ladders and partners can anchor the "
@@ -1998,10 +2029,13 @@ def _sample_preview(samples, *, n_rows: int = 8, n_cover: int = 5, n_residual: i
 
 
 def _residual_floor_text(r: dict) -> str:
-    """'5× the sample's noise edge' / '1000 cps' / both, from the residual block's
-    `floor` record (`batch_summary.json['selection']['residual']`)."""
+    """'S/N ≥ 5' / '1000 cps' / both, from the residual block's `floor` record
+    (`batch_summary.json['selection']['residual']`; a run before the coverage rule
+    recorded an edge multiple, `min_x_edge`)."""
     f = r.get("floor") or {}
     parts = []
+    if f.get("min_sn") is not None:
+        parts.append(f"S/N ≥{f['min_sn']:g}")
     if f.get("min_x_edge") is not None:
         parts.append(f"{f['min_x_edge']:g}× the sample's noise edge")
     if f.get("min_cps") is not None:
@@ -2018,13 +2052,13 @@ def _residual_cover_text(bsel: dict) -> str:
         return ""
     k, nb = r.get("k", 0), r.get("n_bins_residual", 0)
     if not nb:
-        return (f" Residual stage: none of the {r.get('n_uncovered', 0)} bins in no assigned "
-                f"file reached the floor ({_residual_floor_text(r)}) unexplained — no extra file.")
-    return (f" Residual stage: {nb} of the {r.get('n_uncovered', 0)} bins in no assigned file "
-            f"reach {_residual_floor_text(r)} unexplained"
+        return (f" Residual stage: none of the {r.get('n_uncovered', 0)} bright units in no assigned "
+                f"file ({_residual_floor_text(r)}) is unexplained — no extra file.")
+    return (f" Residual stage: {nb} of the {r.get('n_uncovered', 0)} units bright "
+            f"({_residual_floor_text(r)}) in no assigned file are unexplained"
             + (f" ({r['n_sidelobe']} confirmed sidelobe(s) dropped)" if r.get("n_sidelobe") else "")
             + f"; {k} extra file(s), each where "
-            f"its bins stand at ≥{r.get('frac_of_max', 0.5):.0%} of their maximum, cover "
+            f"its units are bright at ≥{r.get('frac_of_max', 0.5):.0%} of their maximum S/N, cover "
             f"{r.get('coverage_of_residual', 0):.0%} of them (stopped on "
             f"{r.get('stop_reason', '?')}).")
 
@@ -2062,9 +2096,9 @@ def _selection_lines(ctx) -> list:
         out.append(("b", f"• Episode stage: {e.get('n_episodes', 0)} short bright episode(s) "
                          f"({u.get('n_episodic', 0)} bins present in {u.get('min_n', 3)}–"
                          f"{u.get('n_max', 19)} samples at ≥{u.get('min_lift', 5):g}× their baseline "
-                         f"and ≥{u.get('bright_x_edge', 3):g}× the sample's noise edge, grouped by time "
-                         f"overlap). Coverage rule: every such bin peaking at ≥{e.get('min_x_edge', 5):g}× "
-                         f"the edge ({e.get('n_qualifying_bins', 0)}) has its peak spectrum assigned, with "
+                         f"and detected at S/N ≥{u.get('bright_sn', 3):g} at their peak, grouped by time "
+                         f"overlap). Coverage rule: every such unit peaking at S/N ≥{e.get('min_sn', 5):g} "
+                         f"({e.get('n_qualifying_bins', 0)}) has its peak spectrum assigned, with "
                          f"its episode's peak sample and up to {u.get('n_neighbours', 2)} neighbours: "
                          f"{e.get('n_wanted', 0)} wanted file(s), {e.get('n_free', 0)} already selected, "
                          f"{e.get('k', 0)} added ("
@@ -2076,17 +2110,29 @@ def _selection_lines(ctx) -> list:
                              "wanted file(s) out: the coverage rule does not hold for this run."))
     r = b.get("residual") or {}
     if r:
-        out.append(("b", f"• Residual stage: of the {r.get('n_uncovered', 0)} universe bins in no "
-                         f"assigned file, {r.get('n_explained', 0)} are explained by the "
-                         f"whole-batch stamp and {r.get('n_below_floor', 0)} never reach the "
-                         f"floor ({_residual_floor_text(r)}); the remaining "
-                         f"{r.get('n_bins_residual', 0)} were targeted — a sample counts for a "
-                         f"bin only where the bin stands at ≥{r.get('frac_of_max', 0.5):.0%} of "
-                         f"its maximum (and above that file's admission gate); "
+        cap = r.get("k_max")
+        out.append(("b", f"• Residual stage: of the {r.get('n_universe', 0)} units bright "
+                         f"({_residual_floor_text(r)}) somewhere, {r.get('n_uncovered', 0)} were bright in no "
+                         f"assigned file; {r.get('n_explained', 0)} are explained by the "
+                         f"whole-batch stamp, {r.get('n_below_floor', 0)} sit under an absolute floor; the "
+                         f"remaining {r.get('n_bins_residual', 0)} were targeted — a sample counts for a "
+                         f"unit only where it is bright at ≥{r.get('frac_of_max', 0.5):.0%} of "
+                         f"its maximum S/N (and above that file's admission gate); "
                          f"{r.get('k', 0)} extra file(s) cover {r.get('coverage_of_residual', 0):.0%} "
-                         f"of them, stopped on '{r.get('stop_reason', '?')}' "
-                         f"(k_max {r.get('k_max', '?')}). Merged rows carry `stage` = cover | "
-                         "residual (the stage that first held the ion)."))
+                         f"of them, stopped on '{r.get('stop_reason', '?')}' ("
+                         + ("no cap" if cap is None else f"cap {cap}")
+                         + "). Merged rows carry `stage` = cover | residual (the stage that first held the ion)."))
+        rule = b.get("rule") or {}
+        if rule:
+            nh = rule.get("not_held") or {}
+            last = list((rule.get("held") or {}).values())[-1:] or [{"share": 1.0}]
+            out.append(("b", f"• Coverage rule: {rule.get('n_universe', 0)} units reach S/N "
+                             f"≥{rule.get('bright_sn', 5):g} in some spectrum; {last[0]['share']:.1%} are held "
+                             "(bright in an assigned spectrum)"
+                             + ("." if not nh.get("n") else
+                                f"; {nh['n']} are not ("
+                                + ", ".join(f"{k} {v}" for k, v in (nh.get("by_reason") or {}).items())
+                                + "; tables/rule_not_held.csv).")))
         if r.get("n_sidelobe") or r.get("n_suspect"):
             out.append(("b", f"• Sidelobe guard: {r.get('n_sidelobe', 0)} candidate bin(s) whose height "
                              "ratio to a ≥100× brighter neighbour within 12 mDa is locked across "

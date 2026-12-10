@@ -168,6 +168,8 @@ def test_the_batch_run_takes_the_trace_first_path(ts, tmp_path):
     assert os.path.exists(tmp_path / "tables" / "traces.csv")
     js = json.load(open(tmp_path / "batch_summary.json"))
     assert js["trace_first"]["n_traces"] == tf["n_traces"]
+    # the brightness record is written on the trace-first path too (not only the cover's)
+    assert js["selection"]["brightness"]["n_rows"] == len(ts)
 
 
 def test_the_trace_sample_stays_at_the_class_fallback_on_an_orbitrap_batch(ts, tmp_path):
@@ -245,6 +247,32 @@ def test_the_width_model_is_fitted_from_profile_segments_not_declared():
         # and the dedup cell follows the instrument instead of one constant
         wide, narrow = res.dedup_ppm(600.0), res.dedup_ppm(200.0)
         assert (wide > 1.3 * narrow) if exponent > 1.2 else (abs(wide - narrow) < 0.1 * narrow)
+
+
+def test_a_clipped_exponent_keeps_the_model_on_the_measured_peaks():
+    """Undersampled low-mass profiles can flatten the fitted slope below the 0.5 bound (or a
+    noisy fit can push it above 2.5). The exponent is held at the bound, and the width scale
+    must then be refitted at that slope: keeping the unclipped fit's intercept moved the model
+    20x off every measured peak (per-peak R ~ 4 100, model R(200) = 323)."""
+    for r_peak, slope in ((4100.0, -0.08), (90000.0, 3.2)):
+        mzs = np.geomspace(60, 600, 40)
+        peaks = pd.DataFrame({"peak_id": [f"p{i}" for i in range(len(mzs))], "mz": mzs, "height": 100.0})
+
+        def server(_sid, lo, hi, r_peak=r_peak, slope=slope):
+            m = 0.5 * (lo + hi)
+            fwhm = (150.0 / r_peak) * (m / 150.0) ** slope           # R = r_peak at m/z 150
+            x = np.linspace(lo, hi, int(np.clip((hi - lo) / (fwhm / 10.0), 51, 4001)))
+            return pd.DataFrame({"mz": x, "intensity": np.exp(-0.5 * ((x - m) / (fwhm / 2.3548)) ** 2)})
+
+        msgs = []
+        res = TFT.measure_resolution(None, "s", peaks=peaks, fetch_peaks=lambda *a, **k: peaks,
+                                     get_spectrum=server, log=msgs.append)
+        assert res is not None and res.exponent in (0.5, 2.5)
+        assert any("outside 0.5-2.5" in m for m in msgs)
+        # the model goes through the measured peaks: its R at their median m/z sits inside the per-peak spread
+        lo, hi = res.r_spread
+        m_mid = float(np.exp(np.mean(np.log(mzs[(mzs > 70) & (mzs < 520)]))))
+        assert 0.8 * lo <= res.r_at(m_mid) <= 1.25 * hi, (res.r_at(m_mid), res.r_spread)
 
 
 def test_a_measurement_that_cannot_be_made_returns_none_rather_than_raising():
@@ -574,8 +602,11 @@ def test_under_trace_first_the_vote_class_is_read_off_the_ledger_the_engine_retu
     vote class must be the one of the ledger the engine RETURNED (as the per-file
     stage before 0.10.0 read it): a blended exact-mass reading with one plausible
     ion in the window is unconfirmed (class 0) -- read off the merged ledger it
-    sees no resolvability and counts as formula confirmed (class 1)."""
+    sees no resolvability and counts as formula confirmed (class 1). On an
+    Orbitrap-class width model: a TOF's vote reads no resolvability at all
+    (evidence._tof_vote_class_of)."""
     from peaky.assignment import evidence as EV
+    rpw = 60000.0
     seen = {}
     real_run = A.run
 
@@ -591,13 +622,13 @@ def test_under_trace_first_the_vote_class_is_read_off_the_ledger_the_engine_retu
     monkeypatch.setattr(A, "run", run_blended)
     monkeypatch.setattr(IO, "connect", lambda *a, **k: SimpleNamespace(name="stub-client"))
     AB.run(peaks=ts, ts_peaks=ts, reagent="NO3", batch="test batch", out_dir=str(tmp_path), trace_first=True,
-           resolving_power=6500.0, residual=False, n_jobs=1, log=lambda *a: None)
+           resolving_power=rpw, residual=False, n_jobs=1, log=lambda *a: None)
     assert "resolvability" in pd.read_csv(tmp_path / "tables" / "traces.csv").columns
     led = seen["ledger"]
     hal = seen["stats"].get("reagent_halogen", EV.DETECT_HALOGEN)
-    own = EV.vote_classes(EV.trim(led), resolution=6500.0, halogen=hal)
+    own = EV.vote_classes(EV.trim(led), resolution=rpw, halogen=hal)
     # the same ledger without the measurement: what a read of the merged ledger sees
-    unmeasured = EV.vote_classes(EV.trim(led.drop(columns=["resolvability"])), resolution=6500.0, halogen=hal)
+    unmeasured = EV.vote_classes(EV.trim(led.drop(columns=["resolvability"])), resolution=rpw, halogen=hal)
     m0 = led[led["role"].astype(str) == "M0"]
     want = {(round(float(z), 6), n, a): int(c) for z, n, a, c in
             zip(m0["mz"], m0["neutral_formula"], m0["adduct"], own.reindex(m0.index))}
@@ -611,3 +642,29 @@ def test_under_trace_first_the_vote_class_is_read_off_the_ledger_the_engine_retu
     assert flipped.any() and (own[flipped] == 0).all()
     assert any(want[k] == 0 for k in got if (k in want))
     assert "__own_vote_class" not in pd.read_csv(tmp_path / "per_file" / "traces-test-batch_ledger.csv").columns
+
+
+def test_under_trace_first_the_residual_picks_run_in_full(ts, tmp_path, monkeypatch):
+    """Trace-first's residual picks are full runs (their scope is _residual_scope_keep, not
+    targeted assignment): no per-file run is handed target_windows, and the record says targeting was off."""
+    from peaky.assignment import ledger as L
+    calls = {}
+    real_run = A.run
+
+    def spy(sid, context="ambient-air", **kw):
+        calls[sid] = kw.get("target_windows")
+        if kw.get("peaks") is not None:              # the trace sample (offline): the real engine
+            return real_run(sid, context=context, **kw)
+        sub = ts[ts["sample_item_id"] == sid].reset_index(drop=True)
+        led = L.new_ledger(pd.DataFrame({"peak_id": [f"{sid}_{i}" for i in range(len(sub))], "mz": sub["mz"],
+                                         "height": sub["height"]}))
+        return {"ledger": led, "stats": {"noise_edge_cps": 1.0}, "plausibility_audit": []}
+    monkeypatch.setattr(A, "run", spy)
+    monkeypatch.setattr(IO, "connect", lambda *a, **k: SimpleNamespace(name="stub-client"))
+    AB.run(peaks=ts, ts_peaks=ts, reagent="NO3", batch="test batch", out_dir=str(tmp_path), trace_first=True,
+           resolving_power=6500.0, residual=True, n_jobs=1, log=lambda *a: None)
+    summ = json.load(open(tmp_path / "batch_summary.json"))
+    picks = summ["selection"].get("residual", {}).get("sample_ids") or []
+    assert picks, summ["selection"].get("residual")              # the case is live: residual picks exist
+    assert all(calls.get(s, "missing") is None for s in picks), {s: calls.get(s, "missing") for s in picks}
+    assert summ["selection"]["targeted"]["applied"] is False and summ["selection"]["targeted"]["n_picks"] == 0

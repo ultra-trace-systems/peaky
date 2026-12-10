@@ -1,0 +1,3526 @@
+{
+ "schema_version": 2,
+ "id": "norman_sle_s28_eubiocides",
+ "system": "biocides",
+ "label": "EU biocidal active substances, NORMAN priority list (NORMAN-SLE S28 EUBIOCIDES, Rüdel 2018)",
+ "data_version": "NORMAN-SLE-S28.0.1.1",
+ "polarity": "both",
+ "native_detection": "regulatory list (ECHA Biocidal Products Regulation status, January 2018); not a measurement",
+ "always_active": false,
+ "applies_to_contexts": [
+  "biocides",
+  "antifouling",
+  "marine",
+  "consumer_products",
+  "indoor_air",
+  "urban_air"
+ ],
+ "roles": [
+  "name"
+ ],
+ "family_scope": "compound",
+ "source": {
+  "kind": "norman-sle",
+  "doi": "10.5281/zenodo.3542001",
+  "concept_doi": "10.5281/zenodo.2648819",
+  "record_id": 3542001,
+  "version": "NORMAN-SLE-S28.0.1.1",
+  "file": "EUBIOCIDES_30072018.csv",
+  "bytes": 60870,
+  "md5": "9345c6be8f0c996cac228ad5270d1012",
+  "retrieved_utc": "2026-11-05T11:14:15Z",
+  "licence": "CC-BY-4.0",
+  "url": "https://zenodo.org/api/records/3542001/files/EUBIOCIDES_30072018.csv/content",
+  "encoding": "utf-8",
+  "publication_date": "2018-07-30"
+ },
+ "importer": {
+  "name": "peaky.lists.importers.eubiocides",
+  "version": "0.1.0"
+ },
+ "references": [
+  {
+   "authors": "Rüdel, H.",
+   "title": "S28 | EUBIOCIDES | Biocides from the NORMAN Priority List",
+   "publisher": "NORMAN Suspect List Exchange, Zenodo",
+   "year": 2018,
+   "doi": "10.5281/zenodo.2648819",
+   "version": "NORMAN-SLE-S28.0.1.1"
+  },
+  {
+   "authors": "Mohammed Taha, H.; Aalizadeh, R.; Alygizakis, N.; et al.",
+   "title": "The NORMAN Suspect List Exchange (NORMAN-SLE): facilitating European and worldwide collaboration on suspect screening in high resolution mass spectrometry",
+   "publisher": "Environ. Sci. Eur. 34, 104",
+   "year": 2022,
+   "doi": "10.1186/s12302-022-00680-6"
+  }
+ ],
+ "provenance": {
+  "attribution": "NORMAN Suspect List Exchange, S28 | EUBIOCIDES | Biocides from the NORMAN Priority List (H. Rüdel, Fraunhofer IME, 2018), https://doi.org/10.5281/zenodo.2648819, CC-BY-4.0. Formulas re-derived in Hill notation; masses recomputed by peaky; entries that are not a neutral molecule over peaky's mass table are listed under provenance.excluded.",
+  "extracted_from": "EUBIOCIDES_30072018.csv",
+  "verification": "Zenodo record file entry (size + md5) and the importer's constants; exact header asserted",
+  "excluded": [
+   {
+    "formula_raw": "-",
+    "name": "C12-16-Alkyldimethylbenzylammonium chlorides",
+    "dtxsid": "DTXSID6028492",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C22H48ClN",
+    "name": "Didecyldimethylammonium chloride",
+    "dtxsid": "DTXSID9032537",
+    "reason": "DBE -1 < 0, an ion or a salt"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Quaternary ammonium compounds, benzyl-C12-18-alkyldimethyl, chlorides",
+    "dtxsid": "DTXSID4028460",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C3Cl2N3NaO3",
+    "name": "Sodium dichloroisocyanurate",
+    "dtxsid": "DTXSID3024994",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "C3H4Cl2N3NaO5",
+    "name": "Sodium dichloro-s-triazinetrione dihydrate",
+    "dtxsid": "DTXSID0029761",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Quaternary ammonium compounds, benzyl-C12-14-alkyldimethyl, chlorides",
+    "dtxsid": "DTXSID60108995",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "C12-14-Alkyl(ethylbenzyl)dimethylammonium chlorides",
+    "dtxsid": "DTXSID70872938",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Quaternary ammonium compounds, di-C8-10-alkyldimethyl, chlorides",
+    "dtxsid": "DTXSID7051266",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Polihexanide",
+    "dtxsid": "DTXSID2035726",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Bio-Perge",
+    "dtxsid": "DTXSID4044246",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C5H4NNaOS",
+    "name": "Sodium (2-pyridylthio)-N-oxide",
+    "dtxsid": "DTXSID3042390",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Poly(oxy-?1,?2-?ethanediyl)?, ?-?[2-?(didecylmethylammoni?o)?ethyl]?-??-?hydroxy-",
+    "dtxsid": "DTXSID10892933",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C7H7ClNNaO2S",
+    "name": "Chloramine-T",
+    "dtxsid": "DTXSID6040321",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Amines, n-C10-16-alkyltrimethylenedi-, reaction products with chloroacetic acid",
+    "dtxsid": "DTXSID00904115",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Betadine",
+    "dtxsid": "DTXSID8035712",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C8H24O12P2S",
+    "name": "Tetrakis(hydroxymethyl)phosphonium sulfate",
+    "dtxsid": "DTXSID0021331",
+    "reason": "DBE -2 < 0, an ion or a salt"
+   },
+   {
+    "formula_raw": "C3H6NNaS2",
+    "name": "Sodium dimethyldithiocarbamate",
+    "dtxsid": "DTXSID6027050",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "C26H58ClNO3Si",
+    "name": "N,N-Dimethyl-N-(3-(trimethoxysilyl)propyl) octadecan-1-aminium chloride",
+    "dtxsid": "DTXSID4035542",
+    "reason": "DBE -1 < 0, an ion or a salt"
+   },
+   {
+    "formula_raw": "C3H6KNS2",
+    "name": "Potassium dimethyldithiocarbamate",
+    "dtxsid": "DTXSID7034834",
+    "reason": "element K not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Spinosad",
+    "dtxsid": "DTXSID7032478",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "(C12-C18)Alkyldimethylbenzylammonium saccharinate",
+    "dtxsid": "DTXSID1048041",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Creosote",
+    "dtxsid": "DTXSID2023987",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C2H4NNaS2",
+    "name": "Metam-sodium",
+    "dtxsid": "DTXSID2029167",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "C6H7KO2",
+    "name": "2E,4E-Potassium sorbate",
+    "dtxsid": "DTXSID7027835",
+    "reason": "element K not in the mass table"
+   },
+   {
+    "formula_raw": "C6H12KN2O2",
+    "name": "Diazene, 1-?cyclohexyl-?2-?hydroxy-?, 1-?oxide, potassium salt (1:1)",
+    "dtxsid": "DTXSID70892934",
+    "reason": "element K not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "DDACarbonate",
+    "dtxsid": "DTXSID40904114",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Coconut trimethylammonium chloride",
+    "dtxsid": "DTXSID6048044",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C12H22CuN4O4",
+    "name": "Copper(2+) bis(1-cyclohexyl-2-oxohydrazin-1-olate)",
+    "dtxsid": "DTXSID0048054",
+    "reason": "element Cu not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "C10-16-Alkyldimethylamines oxides",
+    "dtxsid": "DTXSID1028992",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C10H8CuN2O2S2",
+    "name": "Copper Omadine",
+    "dtxsid": "DTXSID3047398",
+    "reason": "element Cu not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "N-Methylneodecanamide",
+    "dtxsid": "DTXSID5032440",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "C19H15NaO4",
+    "name": "Sodium warfarin",
+    "dtxsid": "DTXSID7035010",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "C7H6ClNaO",
+    "name": "Sodium 4-chloro-3-methylphenolate",
+    "dtxsid": "DTXSID7035696",
+    "reason": "element Na not in the mass table"
+   },
+   {
+    "formula_raw": "C18H15Sn",
+    "name": "Fentin",
+    "dtxsid": "DTXSID9058153",
+    "reason": "element Sn not in the mass table"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Quaternary ammonium compounds, di-C8-18-alkyldimethyl, chlorides",
+    "dtxsid": "DTXSID80104792",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   },
+   {
+    "formula_raw": "-",
+    "name": "Benzalkonium chloride",
+    "dtxsid": "DTXSID9034317",
+    "reason": "no formula (mixture / UVCB, no single structure)"
+   }
+  ],
+  "n_excluded": 36,
+  "mass_warnings": [],
+  "n_mass_warnings": 0,
+  "product_types": {
+   "1": "human hygiene",
+   "2": "disinfectants not for direct human/animal use",
+   "3": "veterinary hygiene",
+   "4": "food and feed area",
+   "5": "drinking water",
+   "6": "preservatives for products during storage",
+   "7": "film preservatives",
+   "8": "wood preservatives",
+   "9": "fibre, leather, rubber and polymerised materials",
+   "10": "construction material preservatives",
+   "11": "liquid-cooling and processing systems",
+   "12": "slimicides",
+   "13": "working or cutting fluids",
+   "14": "rodenticides",
+   "15": "avicides",
+   "16": "molluscicides, vermicides",
+   "17": "piscicides",
+   "18": "insecticides, acaricides",
+   "19": "repellents and attractants",
+   "20": "other vertebrates",
+   "21": "antifouling products",
+   "22": "embalming and taxidermist fluids"
+  },
+  "caveat": "a regulatory list of biocidal active substances: a name is a context-list entry (level 3c at most), never evidence by itself; isomers are open, and one formula may carry two names (the list holds both 2-phenoxyethanol and benzyl methyl ether, C8H10O2); the product-type and product-count columns are the January 2018 EU status"
+ },
+ "n_species": 124,
+ "species": [
+  {
+   "formula": "C8H12INO2",
+   "name": "3-Iodo-2-propynyl-N-butylcarbamate",
+   "inchikey": "WYVVKGNFXHOCQV-UHFFFAOYSA-N",
+   "inchikey_block": "WYVVKGNFXHOCQV",
+   "cas": "55406-53-6",
+   "ids": {
+    "dtxsid": "DTXSID0028038"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     6,
+     8,
+     13
+    ],
+    "in_review": [
+     7,
+     9,
+     10
+    ],
+    "approved_labels": [
+     "preservatives for products during storage",
+     "wood preservatives",
+     "working or cutting fluids"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 764,
+    "eu": 2011
+   }
+  },
+  {
+   "formula": "C18H41N3",
+   "name": "1,3-Propanediamine, N-(3-aminopropyl)-N-dodecyl-",
+   "inchikey": "NYNKJVPRTLBJNQ-UHFFFAOYSA-N",
+   "inchikey_block": "NYNKJVPRTLBJNQ",
+   "cas": "2372-82-9",
+   "ids": {
+    "dtxsid": "DTXSID3041243"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     3,
+     4,
+     6,
+     8,
+     11,
+     12,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 789,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C11H17Cl2NOS",
+   "name": "4,5-Dichloro-2-octyl-3(2H)-isothiazolone",
+   "inchikey": "PORQOHRXAJJKGK-UHFFFAOYSA-N",
+   "inchikey_block": "PORQOHRXAJJKGK",
+   "cas": "64359-81-5",
+   "ids": {
+    "dtxsid": "DTXSID5032315"
+   },
+   "radical": false,
+   "acronym": "DCOIT",
+   "product_types": {
+    "approved": [
+     8,
+     21
+    ],
+    "in_review": [
+     7,
+     9,
+     10,
+     11
+    ],
+    "approved_labels": [
+     "wood preservatives",
+     "antifouling products"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 304,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C3Cl3N3O3",
+   "name": "Symclosene",
+   "inchikey": "YRIZYWQGELRKNT-UHFFFAOYSA-N",
+   "inchikey_block": "YRIZYWQGELRKNT",
+   "cas": "87-90-1",
+   "ids": {
+    "dtxsid": "DTXSID2026523"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     3,
+     4,
+     5,
+     11,
+     12
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 936,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C4H4ClNOS",
+   "name": "5-Chloro-2-methyl-3(2H)-isothiazolone",
+   "inchikey": "DHNRXBZYEKSXIM-UHFFFAOYSA-N",
+   "inchikey_block": "DHNRXBZYEKSXIM",
+   "cas": "26172-55-4",
+   "ids": {
+    "dtxsid": "DTXSID9034286"
+   },
+   "radical": false,
+   "acronym": "CMI",
+   "product_types": {
+    "approved": [
+     2,
+     4,
+     6,
+     11,
+     12,
+     13
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "disinfectants not for direct human/animal use",
+     "food and feed area",
+     "preservatives for products during storage",
+     "liquid-cooling and processing systems",
+     "slimicides",
+     "working or cutting fluids"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 2200,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C7H5NOS",
+   "name": "1,2-Benzisothiazolin-3-one",
+   "inchikey": "DMSMPAJRVJJAGA-UHFFFAOYSA-N",
+   "inchikey_block": "DMSMPAJRVJJAGA",
+   "cas": "2634-33-5",
+   "ids": {
+    "dtxsid": "DTXSID5032523"
+   },
+   "radical": false,
+   "acronym": "BIT",
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     6,
+     9,
+     10,
+     11,
+     12,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 1014,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C11H19NOS",
+   "name": "Octhilinone",
+   "inchikey": "JPMIIZHYYWMHDT-UHFFFAOYSA-N",
+   "inchikey_block": "JPMIIZHYYWMHDT",
+   "cas": "26530-20-1",
+   "ids": {
+    "dtxsid": "DTXSID1025805"
+   },
+   "radical": false,
+   "acronym": "OIT",
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [
+     6,
+     7,
+     9,
+     10,
+     11,
+     13
+    ],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 1223,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C3H2Br2N2O",
+   "name": "2,2-Dibromo-3-nitrilopropionamide",
+   "inchikey": "UUIVKBHZENILKB-UHFFFAOYSA-N",
+   "inchikey_block": "UUIVKBHZENILKB",
+   "cas": "10222-01-2",
+   "ids": {
+    "dtxsid": "DTXSID5032361"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     4,
+     6,
+     11,
+     12,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 470,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C16H22ClN3O",
+   "name": "Tebuconazole",
+   "inchikey": "PXMNMQRDXWABCY-UHFFFAOYSA-N",
+   "inchikey_block": "PXMNMQRDXWABCY",
+   "cas": "107534-96-3",
+   "ids": {
+    "dtxsid": "DTXSID9032113"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     7,
+     8,
+     10
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "film preservatives",
+     "wood preservatives",
+     "construction material preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 27,
+    "eu": 331
+   }
+  },
+  {
+   "formula": "C15H17Cl2N3O2",
+   "name": "Propiconazole",
+   "inchikey": "STJLVHWMYQXCPB-UHFFFAOYSA-N",
+   "inchikey_block": "STJLVHWMYQXCPB",
+   "cas": "60207-90-1",
+   "ids": {
+    "dtxsid": "DTXSID8024280"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     7,
+     8,
+     9
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "film preservatives",
+     "wood preservatives",
+     "fibre, leather, rubber and polymerised materials"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 132,
+    "eu": 1448
+   }
+  },
+  {
+   "formula": "C8H10O2",
+   "name": "2-Phenoxyethanol",
+   "inchikey": "QCDWFXQBSFUVSP-UHFFFAOYSA-N",
+   "inchikey_block": "QCDWFXQBSFUVSP",
+   "cas": "122-99-6",
+   "ids": {
+    "dtxsid": "DTXSID9021976"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     1,
+     2,
+     4,
+     6,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 128,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C4H10O4",
+   "name": "1,2-Bis[hydroxymethoxy]ethane",
+   "inchikey": "BXGYYDRIMBPOMN-UHFFFAOYSA-N",
+   "inchikey_block": "BXGYYDRIMBPOMN",
+   "cas": "3586-55-8",
+   "ids": {
+    "dtxsid": "DTXSID5041225"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     6,
+     11,
+     12,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 493,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C3H6BrNO4",
+   "name": "Bronopol",
+   "inchikey": "LVDKZNITIUWNER-UHFFFAOYSA-N",
+   "inchikey_block": "LVDKZNITIUWNER",
+   "cas": "52-51-7",
+   "ids": {
+    "dtxsid": "DTXSID8024652"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     6,
+     9,
+     11,
+     12,
+     22
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 941,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C8H14N4O6",
+   "name": "Tetramethylol acetylenediurea",
+   "inchikey": "UUGLSEIATNSHRI-UHFFFAOYSA-N",
+   "inchikey_block": "UUGLSEIATNSHRI",
+   "cas": "5395-50-6",
+   "ids": {
+    "dtxsid": "DTXSID8063830"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     6,
+     11,
+     12,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 225,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C7H7ClO",
+   "name": "4-Chloro-3-methylphenol",
+   "inchikey": "CFKMVGJGLGKFKI-UHFFFAOYSA-N",
+   "inchikey_block": "CFKMVGJGLGKFKI",
+   "cas": "59-50-7",
+   "ids": {
+    "dtxsid": "DTXSID4021717"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     1,
+     2,
+     3,
+     6,
+     9,
+     13
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "human hygiene",
+     "disinfectants not for direct human/animal use",
+     "veterinary hygiene",
+     "preservatives for products during storage",
+     "fibre, leather, rubber and polymerised materials",
+     "working or cutting fluids"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 146,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H18N2O2",
+   "name": "Methylenebis(5-methyloxazolidine)",
+   "inchikey": "BNKGKERDFRIJPU-UHFFFAOYSA-N",
+   "inchikey_block": "BNKGKERDFRIJPU",
+   "cas": "66204-44-2",
+   "ids": {
+    "dtxsid": "DTXSID5051234"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     6,
+     11,
+     12,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 309,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H7N3S",
+   "name": "Thiabendazole",
+   "inchikey": "WJCNZQLZVWNLKY-UHFFFAOYSA-N",
+   "inchikey_block": "WJCNZQLZVWNLKY",
+   "cas": "148-79-8",
+   "ids": {
+    "dtxsid": "DTXSID0021337"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [
+     7,
+     9,
+     10
+    ],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 77,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C3H8O",
+   "name": "Isopropanol",
+   "inchikey": "KFZMGEQAYNKOFK-UHFFFAOYSA-N",
+   "inchikey_block": "KFZMGEQAYNKOFK",
+   "cas": "67-63-0",
+   "ids": {
+    "dtxsid": "DTXSID7020762"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     1,
+     2,
+     4
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "human hygiene",
+     "disinfectants not for direct human/animal use",
+     "food and feed area"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 1148,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C34H54Cl2N10O14",
+   "name": "D-Gluconic acid, compd with N,N''-bis(4-chlorophenyl)-3,12-diimino-2,4,11,13-tetraazatetradecanediimidamide (2:1)",
+   "inchikey": "YZIYKJHYYHPJIB-UUPCJSQJSA-N",
+   "inchikey_block": "YZIYKJHYYHPJIB",
+   "cas": "18472-51-0",
+   "ids": {
+    "dtxsid": "DTXSID5034519"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     1,
+     2,
+     3
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 257,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H27N3O3",
+   "name": "Hexahydro-1,3,5-tris(2-hydroxypropyl)-s-triazine",
+   "inchikey": "QUGSRMKLRLHUHU-UHFFFAOYSA-N",
+   "inchikey_block": "QUGSRMKLRLHUHU",
+   "cas": "25254-50-6",
+   "ids": {
+    "dtxsid": "DTXSID4042042"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     6,
+     11,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 115,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C4H5NOS",
+   "name": "2-Methyl-3(2H)-isothiazolone",
+   "inchikey": "BEGLCMHJXHIJLR-UHFFFAOYSA-N",
+   "inchikey_block": "BEGLCMHJXHIJLR",
+   "cas": "2682-20-4",
+   "ids": {
+    "dtxsid": "DTXSID2034259"
+   },
+   "radical": false,
+   "acronym": "MIT",
+   "product_types": {
+    "approved": [
+     11,
+     12,
+     13
+    ],
+    "in_review": [
+     6
+    ],
+    "approved_labels": [
+     "liquid-cooling and processing systems",
+     "slimicides",
+     "working or cutting fluids"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 539,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C5H6BrClN2O2",
+   "name": "1-Bromo-3-chloro-5,5-dimethylhydantoin",
+   "inchikey": "PIEXCQIOSMOEOU-UHFFFAOYSA-N",
+   "inchikey_block": "PIEXCQIOSMOEOU",
+   "cas": "16079-88-2",
+   "ids": {
+    "dtxsid": "DTXSID3032591"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     11,
+     12
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 211,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C3H8O",
+   "name": "1-Propanol",
+   "inchikey": "BDERNNFJNOPAEC-UHFFFAOYSA-N",
+   "inchikey_block": "BDERNNFJNOPAEC",
+   "cas": "71-23-8",
+   "ids": {
+    "dtxsid": "DTXSID2021739"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     1,
+     2,
+     4
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "human hygiene",
+     "disinfectants not for direct human/animal use",
+     "food and feed area"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 770,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C8H8I2O2S",
+   "name": "Diiodomethyl 4-methylphenyl sulfone",
+   "inchikey": "XOILGBPDXMVFIP-UHFFFAOYSA-N",
+   "inchikey_block": "XOILGBPDXMVFIP",
+   "cas": "20018-09-1",
+   "ids": {
+    "dtxsid": "DTXSID3032541"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6,
+     7,
+     9,
+     10
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 25,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C8H16O3",
+   "name": "Octaneperoxoic acid",
+   "inchikey": "CVXHBROPWMVEQO-UHFFFAOYSA-N",
+   "inchikey_block": "CVXHBROPWMVEQO",
+   "cas": "33734-57-5",
+   "ids": {
+    "dtxsid": "DTXSID7074618"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     3,
+     4
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 22,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H8Cl2O2",
+   "name": "Soneclosan",
+   "inchikey": "BYNQFCJOHGOKSS-UHFFFAOYSA-N",
+   "inchikey_block": "BYNQFCJOHGOKSS",
+   "cas": "3380-30-1",
+   "ids": {
+    "dtxsid": "DTXSID80187464"
+   },
+   "radical": false,
+   "acronym": "DCPP",
+   "product_types": {
+    "approved": [
+     1,
+     2,
+     4
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "human hygiene",
+     "disinfectants not for direct human/animal use",
+     "food and feed area"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 19,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C22H19Cl2NO3",
+   "name": "Cypermethrin",
+   "inchikey": "KAATUXNTWXVJKI-UHFFFAOYSA-N",
+   "inchikey_block": "KAATUXNTWXVJKI",
+   "cas": "52315-07-8",
+   "ids": {
+    "dtxsid": "DTXSID1023998"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [
+     18
+    ],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 521,
+    "eu": 60
+   }
+  },
+  {
+   "formula": "C5H10N2S2",
+   "name": "Dazomet",
+   "inchikey": "QAYICIQNSGETAS-UHFFFAOYSA-N",
+   "inchikey_block": "QAYICIQNSGETAS",
+   "cas": "533-74-4",
+   "ids": {
+    "dtxsid": "DTXSID7024902"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [
+     6,
+     12
+    ],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 27,
+    "eu": 2
+   }
+  },
+  {
+   "formula": "CHN",
+   "name": "Hydrogen cyanide",
+   "inchikey": "LELOWRISYMNNSU-UHFFFAOYSA-N",
+   "inchikey_block": "LELOWRISYMNNSU",
+   "cas": "74-90-8",
+   "ids": {
+    "dtxsid": "DTXSID9024148"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8,
+     14,
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives",
+     "rodenticides",
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 1,
+    "eu": 6
+   }
+  },
+  {
+   "formula": "C25H28O3",
+   "name": "Etofenprox",
+   "inchikey": "YREQHYQNNWYQCJ-UHFFFAOYSA-N",
+   "inchikey_block": "YREQHYQNNWYQCJ",
+   "cas": "80844-07-1",
+   "ids": {
+    "dtxsid": "DTXSID9032610"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8,
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives",
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 66,
+    "eu": 16
+   }
+  },
+  {
+   "formula": "F2O2S",
+   "name": "Sulfuryl fluoride",
+   "inchikey": "OBTWBSRJZRCYQV-UHFFFAOYSA-N",
+   "inchikey_block": "OBTWBSRJZRCYQV",
+   "cas": "2699-79-8",
+   "ids": {
+    "dtxsid": "DTXSID9034945"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8,
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives",
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 22
+   }
+  },
+  {
+   "formula": "C9H9N3O2",
+   "name": "Carbendazim",
+   "inchikey": "TWFZGCMQGLPBSX-UHFFFAOYSA-N",
+   "inchikey_block": "TWFZGCMQGLPBSX",
+   "cas": "10605-21-7",
+   "ids": {
+    "dtxsid": "DTXSID4024729"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     7,
+     9,
+     10
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 201,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H19N5S",
+   "name": "Terbutryn",
+   "inchikey": "IROINLKCQGIITA-UHFFFAOYSA-N",
+   "inchikey_block": "IROINLKCQGIITA",
+   "cas": "886-50-0",
+   "ids": {
+    "dtxsid": "DTXSID3024318"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     7,
+     9,
+     10
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 293,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C21H20Cl2O3",
+   "name": "Permethrin",
+   "inchikey": "RLLPVAHGXHCWKJ-UHFFFAOYSA-N",
+   "inchikey_block": "RLLPVAHGXHCWKJ",
+   "cas": "52645-53-1",
+   "ids": {
+    "dtxsid": "DTXSID8022292"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8,
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives",
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 781,
+    "eu": 1
+   }
+  },
+  {
+   "formula": "C10H13Cl2FN2O2S2",
+   "name": "Tolylfluanid",
+   "inchikey": "HYVWIQDYBVKITD-UHFFFAOYSA-N",
+   "inchikey_block": "HYVWIQDYBVKITD",
+   "cas": "731-27-1",
+   "ids": {
+    "dtxsid": "DTXSID8042478"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     7,
+     8,
+     21
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "film preservatives",
+     "wood preservatives",
+     "antifouling products"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 87,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H17NO",
+   "name": "DEET",
+   "inchikey": "MMOXZBCLCQITDF-UHFFFAOYSA-N",
+   "inchikey_block": "MMOXZBCLCQITDF",
+   "cas": "134-62-3",
+   "ids": {
+    "dtxsid": "DTXSID2021995"
+   },
+   "radical": false,
+   "acronym": "DEET",
+   "product_types": {
+    "approved": [
+     19
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "repellents and attractants"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 36,
+    "eu": 427
+   }
+  },
+  {
+   "formula": "C18H20F4O3",
+   "name": "Metofluthrin",
+   "inchikey": "KVIZNNVXXNFLMU-DUVUQDDDSA-N",
+   "inchikey_block": "KVIZNNVXXNFLMU",
+   "cas": "240494-70-6",
+   "ids": {
+    "dtxsid": "DTXSID4034738"
+   },
+   "radical": false,
+   "acronym": "different CAS 240494-71-7",
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [
+     19
+    ],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 5
+   }
+  },
+  {
+   "formula": "C22H19Br2NO3",
+   "name": "Deltamethrin",
+   "inchikey": "OWZREIFADZCYQD-NSHGMRRFSA-N",
+   "inchikey_block": "OWZREIFADZCYQD",
+   "cas": "52918-63-5",
+   "ids": {
+    "dtxsid": "DTXSID8020381"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 60,
+    "eu": 169
+   }
+  },
+  {
+   "formula": "C9H10ClN5O2",
+   "name": "Imidacloprid",
+   "inchikey": "YWTYJOPNNQFBPC-UHFFFAOYSA-N",
+   "inchikey_block": "YWTYJOPNNQFBPC",
+   "cas": "138261-41-3",
+   "ids": {
+    "dtxsid": "DTXSID5032442"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 4,
+    "eu": 145
+   }
+  },
+  {
+   "formula": "C30H23BrO4",
+   "name": "Bromadiolone",
+   "inchikey": "OWNRRUFOJXFKCU-UHFFFAOYSA-N",
+   "inchikey_block": "OWNRRUFOJXFKCU",
+   "cas": "28772-56-7",
+   "ids": {
+    "dtxsid": "DTXSID9032589"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 94,
+    "eu": 1200
+   }
+  },
+  {
+   "formula": "CH2O",
+   "name": "Formaldehyde",
+   "inchikey": "WSFSSNUMVMOOMR-UHFFFAOYSA-N",
+   "inchikey_block": "WSFSSNUMVMOOMR",
+   "cas": "50-00-0",
+   "ids": {
+    "dtxsid": "DTXSID7020637"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     3,
+     22
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 325,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H10Cl2N2O",
+   "name": "Diuron",
+   "inchikey": "XMTQQYYKAHVGBJ-UHFFFAOYSA-N",
+   "inchikey_block": "XMTQQYYKAHVGBJ",
+   "cas": "330-54-1",
+   "ids": {
+    "dtxsid": "DTXSID0020446"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     7,
+     10
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 163,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C13H11ClO",
+   "name": "Clorophene",
+   "inchikey": "NCKMMSIFQUPKCK-UHFFFAOYSA-N",
+   "inchikey_block": "NCKMMSIFQUPKCK",
+   "cas": "120-32-1",
+   "ids": {
+    "dtxsid": "DTXSID5020154"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     2,
+     3
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 10,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C15H11BrClF3N2O",
+   "name": "Chlorfenapyr",
+   "inchikey": "CWFOCCVIPCEQCK-UHFFFAOYSA-N",
+   "inchikey_block": "CWFOCCVIPCEQCK",
+   "cas": "122453-73-0",
+   "ids": {
+    "dtxsid": "DTXSID9032533"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [
+     18
+    ],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 14,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C14H15NO5",
+   "name": "Phthalimidoperoxycaproic acid",
+   "inchikey": "UZJGVXSQDRSSHU-UHFFFAOYSA-N",
+   "inchikey_block": "UZJGVXSQDRSSHU",
+   "cas": "128275-31-0",
+   "ids": {
+    "dtxsid": "DTXSID60155848"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     1,
+     2
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 33,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H18N2O",
+   "name": "Isoproturon",
+   "inchikey": "PUIYMUZLKQOUOZ-UHFFFAOYSA-N",
+   "inchikey_block": "PUIYMUZLKQOUOZ",
+   "cas": "34123-59-6",
+   "ids": {
+    "dtxsid": "DTXSID1042077"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     7,
+     10
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 19,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H16Cl2N4",
+   "name": "N-(3-Chloroallyl)hexaminium chloride",
+   "inchikey": "UKHVLWKBNNSRRR-TYYBGVCCSA-M",
+   "inchikey_block": "UKHVLWKBNNSRRR",
+   "cas": "4080-31-3",
+   "ids": {
+    "dtxsid": "DTXSID5024760"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6,
+     12,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 13,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C7H6O2",
+   "name": "Benzoic acid",
+   "inchikey": "WPYMKLBDIGXBTP-UHFFFAOYSA-N",
+   "inchikey_block": "WPYMKLBDIGXBTP",
+   "cas": "65-85-0",
+   "ids": {
+    "dtxsid": "DTXSID6020143"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     3,
+     4
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "veterinary hygiene",
+     "food and feed area"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 11,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H11Cl2FN2O2S2",
+   "name": "Dichlofluanid",
+   "inchikey": "WURGXGVFSMYFCG-UHFFFAOYSA-N",
+   "inchikey_block": "WURGXGVFSMYFCG",
+   "cas": "1085-98-9",
+   "ids": {
+    "dtxsid": "DTXSID5041851"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8,
+     21
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives",
+     "antifouling products"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 51,
+    "eu": 2
+   }
+  },
+  {
+   "formula": "C9H4Cl3NO2S",
+   "name": "Folpet",
+   "inchikey": "HKIOYBQGHSTUDB-UHFFFAOYSA-N",
+   "inchikey_block": "HKIOYBQGHSTUDB",
+   "cas": "133-07-3",
+   "ids": {
+    "dtxsid": "DTXSID0021385"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     6,
+     7,
+     9
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "preservatives for products during storage",
+     "film preservatives",
+     "fibre, leather, rubber and polymerised materials"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 2,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H4Cl2F6N4OS",
+   "name": "Fipronil",
+   "inchikey": "ZOCSXAVNDGMNBV-UHFFFAOYSA-N",
+   "inchikey_block": "ZOCSXAVNDGMNBV",
+   "cas": "120068-37-3",
+   "ids": {
+    "dtxsid": "DTXSID4034609"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 21,
+    "eu": 67
+   }
+  },
+  {
+   "formula": "C8H10ClN5O3S",
+   "name": "Thiamethoxam",
+   "inchikey": "NWWZPOKUUAIXIW-UHFFFAOYSA-N",
+   "inchikey_block": "NWWZPOKUUAIXIW",
+   "cas": "153719-23-4",
+   "ids": {
+    "dtxsid": "DTXSID2034962"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8,
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives",
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C23H26O3",
+   "name": "Phenothrin [(1R)-trans- isomer]",
+   "inchikey": "SBNFWQZLDJGRLK-RTWAWAEBSA-N",
+   "inchikey_block": "SBNFWQZLDJGRLK",
+   "cas": "26046-85-5",
+   "ids": {
+    "dtxsid": "DTXSID1058347"
+   },
+   "radical": false,
+   "acronym": "other CAS 26046-85-5",
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 26,
+    "eu": 21
+   }
+  },
+  {
+   "formula": "C6H8ClN5O2S",
+   "name": "Clothianidin",
+   "inchikey": "PGOOBECODWQEAB-UHFFFAOYSA-N",
+   "inchikey_block": "PGOOBECODWQEAB",
+   "cas": "210880-92-5",
+   "ids": {
+    "dtxsid": "DTXSID2034465"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8,
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives",
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C31H24O3",
+   "name": "Difenacoum",
+   "inchikey": "FVQITOLOYMWVFU-UHFFFAOYSA-N",
+   "inchikey_block": "FVQITOLOYMWVFU",
+   "cas": "56073-07-5",
+   "ids": {
+    "dtxsid": "DTXSID2058128"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 142,
+    "eu": 980
+   }
+  },
+  {
+   "formula": "C31H23BrO3",
+   "name": "Brodifacoum",
+   "inchikey": "VEUZZDOCACZPRY-UHFFFAOYSA-N",
+   "inchikey_block": "VEUZZDOCACZPRY",
+   "cas": "56073-10-0",
+   "ids": {
+    "dtxsid": "DTXSID5032529"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 145,
+    "eu": 740
+   }
+  },
+  {
+   "formula": "C31H23BrO2S",
+   "name": "Difethialone",
+   "inchikey": "JHELOZJAKXYVBE-UHFFFAOYSA-N",
+   "inchikey_block": "JHELOZJAKXYVBE",
+   "cas": "104653-34-1",
+   "ids": {
+    "dtxsid": "DTXSID4032374"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 25,
+    "eu": 169
+   }
+  },
+  {
+   "formula": "C8H11Cl3O6",
+   "name": "Chloralose",
+   "inchikey": "OJYGBLRPYBAHRT-IPQSZEQASA-N",
+   "inchikey_block": "OJYGBLRPYBAHRT",
+   "cas": "15879-93-3",
+   "ids": {
+    "dtxsid": "DTXSID4020088"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 43,
+    "eu": 127
+   }
+  },
+  {
+   "formula": "C22H17ClF3N3O7",
+   "name": "Indoxacarb",
+   "inchikey": "VBCVPMMZEGZULK-NRFANRHFSA-N",
+   "inchikey_block": "VBCVPMMZEGZULK",
+   "cas": "173584-44-6",
+   "ids": {
+    "dtxsid": "DTXSID1032690"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 54
+   }
+  },
+  {
+   "formula": "C48H72O14",
+   "name": "Abamectin B1a",
+   "inchikey": "RRZXIRBKKLTSOM-XPNPUAGNSA-N",
+   "inchikey_block": "RRZXIRBKKLTSOM",
+   "cas": "65195-55-3",
+   "ids": {
+    "dtxsid": "DTXSID9058238"
+   },
+   "radical": false,
+   "acronym": "see different CAS 71751-41-2",
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 17
+   }
+  },
+  {
+   "formula": "C13H30ClN3",
+   "name": "Dodecylguanidine hydrochloride",
+   "inchikey": "CGMKPKRNUNDACU-UHFFFAOYSA-N",
+   "inchikey_block": "CGMKPKRNUNDACU",
+   "cas": "13590-97-1",
+   "ids": {
+    "dtxsid": "DTXSID0035954"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6,
+     11
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 22,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H6N2S3",
+   "name": "2-(Thiocyanomethylthio)benzothiazole",
+   "inchikey": "TUBQDCKAWGHZPF-UHFFFAOYSA-N",
+   "inchikey_block": "TUBQDCKAWGHZPF",
+   "cas": "21564-17-0",
+   "ids": {
+    "dtxsid": "DTXSID6032647"
+   },
+   "radical": false,
+   "acronym": "TCMTB",
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     9,
+     12
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 62,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C23H15ClO3",
+   "name": "Chlorophacinone",
+   "inchikey": "UDHXJZHVNHGCEC-UHFFFAOYSA-N",
+   "inchikey_block": "UDHXJZHVNHGCEC",
+   "cas": "3691-35-8",
+   "ids": {
+    "dtxsid": "DTXSID2032348"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 15,
+    "eu": 49
+   }
+  },
+  {
+   "formula": "C19H16O3",
+   "name": "Coumatetralyl",
+   "inchikey": "ULSLJYXHZDTLQK-UHFFFAOYSA-N",
+   "inchikey_block": "ULSLJYXHZDTLQK",
+   "cas": "5836-29-3",
+   "ids": {
+    "dtxsid": "DTXSID8041799"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 15,
+    "eu": 61
+   }
+  },
+  {
+   "formula": "C17H19NO4",
+   "name": "Fenoxycarb",
+   "inchikey": "HJUFTIJOISQSKQ-UHFFFAOYSA-N",
+   "inchikey_block": "HJUFTIJOISQSKQ",
+   "cas": "72490-01-8",
+   "ids": {
+    "dtxsid": "DTXSID7032393"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 3,
+    "eu": 2
+   }
+  },
+  {
+   "formula": "C19H16O4",
+   "name": "Warfarin",
+   "inchikey": "PJVWKTKQMONHTI-UHFFFAOYSA-N",
+   "inchikey_block": "PJVWKTKQMONHTI",
+   "cas": "81-81-2",
+   "ids": {
+    "dtxsid": "DTXSID5023742"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 58,
+    "eu": 22
+   }
+  },
+  {
+   "formula": "C16H28O2",
+   "name": "Prodenialure B",
+   "inchikey": "ZZGJZGSVLNSDPG-FDTUMDBZSA-N",
+   "inchikey_block": "ZZGJZGSVLNSDPG",
+   "cas": "30507-70-1",
+   "ids": {
+    "dtxsid": "DTXSID60858786"
+   },
+   "radical": false,
+   "acronym": "ZE-TDA",
+   "product_types": {
+    "approved": [
+     19
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "repellents and attractants"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 7
+   }
+  },
+  {
+   "formula": "C23H22ClF3O2",
+   "name": "Bifenthrin",
+   "inchikey": "OMFRMAHOUUJSGP-JHEGMOCKSA-N",
+   "inchikey_block": "OMFRMAHOUUJSGP",
+   "cas": "82657-04-3",
+   "ids": {
+    "dtxsid": "DTXSID9020160"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 5
+   }
+  },
+  {
+   "formula": "C33H25F3O4",
+   "name": "Flocoumafen",
+   "inchikey": "KKBGNYHHEIAGOH-UHFFFAOYSA-N",
+   "inchikey_block": "KKBGNYHHEIAGOH",
+   "cas": "90035-08-8",
+   "ids": {
+    "dtxsid": "DTXSID1058212"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     14
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "rodenticides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 4,
+    "eu": 68
+   }
+  },
+  {
+   "formula": "C19H30O5",
+   "name": "Piperonyl butoxide",
+   "inchikey": "FIPWRIJSWJWJAI-UHFFFAOYSA-N",
+   "inchikey_block": "FIPWRIJSWJWJAI",
+   "cas": "51-03-6",
+   "ids": {
+    "dtxsid": "DTXSID1021166"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     18
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 1068,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H10ClN2O5PS",
+   "name": "Azamethiphos",
+   "inchikey": "VNKBTWQZTQIWDV-UHFFFAOYSA-N",
+   "inchikey_block": "VNKBTWQZTQIWDV",
+   "cas": "35575-96-3",
+   "ids": {
+    "dtxsid": "DTXSID9034818"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     18
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 155,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C6H10N6",
+   "name": "Cyromazine",
+   "inchikey": "LVQDKIWDGQRHTE-UHFFFAOYSA-N",
+   "inchikey_block": "LVQDKIWDGQRHTE",
+   "cas": "66215-27-8",
+   "ids": {
+    "dtxsid": "DTXSID6023999"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     18
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 124,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C3H2N2S2",
+   "name": "Methylene bis(thiocyanate)",
+   "inchikey": "JWZXKXIUSSIAMR-UHFFFAOYSA-N",
+   "inchikey_block": "JWZXKXIUSSIAMR",
+   "cas": "6317-18-6",
+   "ids": {
+    "dtxsid": "DTXSID8025599"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     12
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 18,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C7H12N2O4",
+   "name": "1,3-Dimethylol-5,5-dimethylhydantoin",
+   "inchikey": "WSDISUOETYTPRL-UHFFFAOYSA-N",
+   "inchikey_block": "WSDISUOETYTPRL",
+   "cas": "6440-58-0",
+   "ids": {
+    "dtxsid": "DTXSID8035217"
+   },
+   "radical": false,
+   "acronym": "DMDMH",
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 39,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C22H19Cl2NO3",
+   "name": "alpha-Cypermethrin",
+   "inchikey": "KAATUXNTWXVJKI-WSTZPKSXSA-N",
+   "inchikey_block": "KAATUXNTWXVJKI",
+   "cas": "67375-30-8",
+   "ids": {
+    "dtxsid": "DTXSID7041201"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 40,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C22H18Cl2FNO3",
+   "name": "Cyfluthrin",
+   "inchikey": "QQODLKZGRKWIFG-UHFFFAOYSA-N",
+   "inchikey_block": "QQODLKZGRKWIFG",
+   "cas": "68359-37-5",
+   "ids": {
+    "dtxsid": "DTXSID5035957"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 23,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C7H13NO2",
+   "name": "Oxazolidine-E",
+   "inchikey": "ZRCMGIXRGFOXNT-UHFFFAOYSA-N",
+   "inchikey_block": "ZRCMGIXRGFOXNT",
+   "cas": "7747-35-5",
+   "ids": {
+    "dtxsid": "DTXSID3029289"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 19,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C20H19NO3",
+   "name": "Pyriproxyfen",
+   "inchikey": "NHDHVHZZCFYRSB-UHFFFAOYSA-N",
+   "inchikey_block": "NHDHVHZZCFYRSB",
+   "cas": "95737-68-1",
+   "ids": {
+    "dtxsid": "DTXSID1032640"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 62,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C8H10O2",
+   "name": "Methanol, (phenylmethoxy)-",
+   "inchikey": "PETXWIMJICIQTQ-UHFFFAOYSA-N",
+   "inchikey_block": "PETXWIMJICIQTQ",
+   "cas": "14548-60-8",
+   "ids": {
+    "dtxsid": "DTXSID3042136"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 7,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C11H13NO4",
+   "name": "Bendiocarb",
+   "inchikey": "XEGGRYVFLWGFHI-UHFFFAOYSA-N",
+   "inchikey_block": "XEGGRYVFLWGFHI",
+   "cas": "22781-23-3",
+   "ids": {
+    "dtxsid": "DTXSID9032327"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 5,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C23H46",
+   "name": "(Z)-9-Tricosene",
+   "inchikey": "IGOWHGRNPLFNDJ-ZPHPHTNESA-N",
+   "inchikey_block": "IGOWHGRNPLFNDJ",
+   "cas": "27519-02-4",
+   "ids": {
+    "dtxsid": "DTXSID0032653"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     19
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "repellents and attractants"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 1,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H16Cl2N4",
+   "name": "Chloroallyl methenamine chloride",
+   "inchikey": "UKHVLWKBNNSRRR-ODZAUARKSA-M",
+   "inchikey_block": "UKHVLWKBNNSRRR",
+   "cas": "51229-78-8",
+   "ids": {
+    "dtxsid": "DTXSID0035748"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6,
+     13
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 4,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H18N2O2",
+   "name": "4,4-Methylenedimorpholine",
+   "inchikey": "MIFZZKZNMWTHJK-UHFFFAOYSA-N",
+   "inchikey_block": "MIFZZKZNMWTHJK",
+   "cas": "5625-90-1",
+   "ids": {
+    "dtxsid": "DTXSID8052859"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     6,
+     13
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "preservatives for products during storage",
+     "working or cutting fluids"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 7,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C20H33NO",
+   "name": "(2R,6S)-Fenpropimorph",
+   "inchikey": "RYAUSSKQMZRMAI-ALOPSCKCSA-N",
+   "inchikey_block": "RYAUSSKQMZRMAI",
+   "cas": "67564-91-4",
+   "ids": {
+    "dtxsid": "DTXSID4034601"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 4,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C23H19ClF3NO3",
+   "name": "?-Cyhalothrin",
+   "inchikey": "ZXQYGBMAQZUVMI-GCMPRSNUSA-N",
+   "inchikey_block": "ZXQYGBMAQZUVMI",
+   "cas": "91465-08-6",
+   "ids": {
+    "dtxsid": "DTXSID7032559"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     18
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "insecticides, acaricides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 2,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C15H18ClN3O",
+   "name": "Cyproconazole",
+   "inchikey": "UFNOUKDBUJZYDE-UHFFFAOYSA-N",
+   "inchikey_block": "UFNOUKDBUJZYDE",
+   "cas": "94361-06-5",
+   "ids": {
+    "dtxsid": "DTXSID0032601"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 7,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C3H4O",
+   "name": "Acrolein",
+   "inchikey": "HGINCPLSRVDWNT-UHFFFAOYSA-N",
+   "inchikey_block": "HGINCPLSRVDWNT",
+   "cas": "107-02-8",
+   "ids": {
+    "dtxsid": "DTXSID5020023"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     12
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "slimicides"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H9ClN4S",
+   "name": "Thiacloprid",
+   "inchikey": "HOKKPVIRMVDYPB-UVTDQMKNSA-N",
+   "inchikey_block": "HOKKPVIRMVDYPB",
+   "cas": "111988-49-9",
+   "ids": {
+    "dtxsid": "DTXSID7034961"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     8
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "wood preservatives"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C11H22O",
+   "name": "2-Undecanone",
+   "inchikey": "KYWIYKKSMDLRDC-UHFFFAOYSA-N",
+   "inchikey_block": "KYWIYKKSMDLRDC",
+   "cas": "112-12-9",
+   "ids": {
+    "dtxsid": "DTXSID2021943"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     19
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "repellents and attractants"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C11H19N5S",
+   "name": "Cybutryne",
+   "inchikey": "HDHLIWCXDDZUFH-UHFFFAOYSA-N",
+   "inchikey_block": "HDHLIWCXDDZUFH",
+   "cas": "28159-98-0",
+   "ids": {
+    "dtxsid": "DTXSID3032416"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     21
+    ],
+    "approved_labels": []
+   },
+   "phase_out": "phase out 2017",
+   "n_products_2018": {
+    "de": 125,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C6H6Br2N2",
+   "name": "1,2-Dibromo-2,4-dicyanobutane",
+   "inchikey": "DHVLDKHFGIVEIP-UHFFFAOYSA-N",
+   "inchikey_block": "DHVLDKHFGIVEIP",
+   "cas": "35691-65-7",
+   "ids": {
+    "dtxsid": "DTXSID3024944"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [
+     6
+    ],
+    "in_review": [],
+    "approved_labels": [
+     "preservatives for products during storage"
+    ]
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 17,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C6H12N2S4",
+   "name": "Thiram",
+   "inchikey": "KUAZQDVKQLNFPE-UHFFFAOYSA-N",
+   "inchikey_block": "KUAZQDVKQLNFPE",
+   "cas": "137-26-8",
+   "ids": {
+    "dtxsid": "DTXSID5021332"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     9
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 4,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C16H16N2O2S2",
+   "name": "Benzamide, 2,2'-dithiobis[N-methyl-",
+   "inchikey": "JEVCLNJEBFWVPD-UHFFFAOYSA-N",
+   "inchikey_block": "JEVCLNJEBFWVPD",
+   "cas": "2527-58-4",
+   "ids": {
+    "dtxsid": "DTXSID3062495"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [
+     6
+    ],
+    "approved_labels": []
+   },
+   "phase_out": null,
+   "n_products_2018": {
+    "de": 6,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C6H8Cl2N2O2",
+   "name": "1,3-Dichloro-5-ethyl-5-methylhydantoin",
+   "inchikey": "OFTZZDZZNXTWFO-UHFFFAOYSA-N",
+   "inchikey_block": "OFTZZDZZNXTWFO",
+   "cas": "89415-87-2",
+   "ids": {
+    "dtxsid": "DTXSID4035839"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 21,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C13H9Cl3N2O",
+   "name": "Triclocarban",
+   "inchikey": "ICUTUKXCWQYESQ-UHFFFAOYSA-N",
+   "inchikey_block": "ICUTUKXCWQYESQ",
+   "cas": "101-20-2",
+   "ids": {
+    "dtxsid": "DTXSID4026214"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2009",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C21H11ClF6N2O3",
+   "name": "Flufenoxuron",
+   "inchikey": "RYLHNOVXKPXDIP-UHFFFAOYSA-N",
+   "inchikey_block": "RYLHNOVXKPXDIP",
+   "cas": "101463-69-8",
+   "ids": {
+    "dtxsid": "DTXSID1041978"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H6Cl6O4S",
+   "name": "Endosulfan sulfate",
+   "inchikey": "AAPVQEMYVNZIOO-UHFFFAOYSA-N",
+   "inchikey_block": "AAPVQEMYVNZIOO",
+   "cas": "1031-07-8",
+   "ids": {
+    "dtxsid": "DTXSID3037541"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "transformation product of former biocide",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C5H6Cl2N2O2",
+   "name": "1,3-Dichloro-5,5-dimethylhydantoin",
+   "inchikey": "KEQGZUUPPQEDPF-UHFFFAOYSA-N",
+   "inchikey_block": "KEQGZUUPPQEDPF",
+   "cas": "118-52-5",
+   "ids": {
+    "dtxsid": "DTXSID4024985"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H19O6PS2",
+   "name": "Malathion",
+   "inchikey": "JXSJBGJIGXNWCI-UHFFFAOYSA-N",
+   "inchikey_block": "JXSJBGJIGXNWCI",
+   "cas": "121-75-5",
+   "ids": {
+    "dtxsid": "DTXSID4020791"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2008",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C21H38ClN",
+   "name": "Cetylpyridinium chloride",
+   "inchikey": "YMKDRGPMQRFJGP-UHFFFAOYSA-M",
+   "inchikey_block": "YMKDRGPMQRFJGP",
+   "cas": "123-03-5",
+   "ids": {
+    "dtxsid": "DTXSID6041761"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C8H18O6",
+   "name": "2-Butanone peroxide",
+   "inchikey": "WFUGQJXVXHBTEM-UHFFFAOYSA-N",
+   "inchikey_block": "WFUGQJXVXHBTEM",
+   "cas": "1338-23-4",
+   "ids": {
+    "dtxsid": "DTXSID1024671"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2016",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H15N2O3PS",
+   "name": "Phoxim",
+   "inchikey": "ATROHALUCMTWTB-WYMLVPIESA-N",
+   "inchikey_block": "ATROHALUCMTWTB",
+   "cas": "14816-18-3",
+   "ids": {
+    "dtxsid": "DTXSID8034324"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2008",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H13ClN2O",
+   "name": "Chlorotoluron",
+   "inchikey": "JXCGFZXSOMJFOA-UHFFFAOYSA-N",
+   "inchikey_block": "JXCGFZXSOMJFOA",
+   "cas": "15545-48-9",
+   "ids": {
+    "dtxsid": "DTXSID8052853"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2010",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C5H10N2O2S",
+   "name": "Methomyl",
+   "inchikey": "UHXUZOCRWCRNSJ-DAXSKMNVSA-N",
+   "inchikey_block": "UHXUZOCRWCRNSJ",
+   "cas": "16752-77-5",
+   "ids": {
+    "dtxsid": "DTXSID1022267"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2008",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C8Cl4N2",
+   "name": "Chlorothalonil",
+   "inchikey": "CRQQGFGUEAVUIL-UHFFFAOYSA-N",
+   "inchikey_block": "CRQQGFGUEAVUIL",
+   "cas": "1897-45-6",
+   "ids": {
+    "dtxsid": "DTXSID0020319"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2011",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C11H20N3O3PS",
+   "name": "Pirimiphos-methyl",
+   "inchikey": "QHOQHJPRIBSPCY-UHFFFAOYSA-N",
+   "inchikey_block": "QHOQHJPRIBSPCY",
+   "cas": "29232-93-7",
+   "ids": {
+    "dtxsid": "DTXSID0024266"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2008",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H21N2O3PS",
+   "name": "Diazinon",
+   "inchikey": "FHIVAFMUCKRCQO-UHFFFAOYSA-N",
+   "inchikey_block": "FHIVAFMUCKRCQO",
+   "cas": "333-41-5",
+   "ids": {
+    "dtxsid": "DTXSID9020407"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2011",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C12H7Cl3O2",
+   "name": "Triclosan",
+   "inchikey": "XEFQLINVKFYRCS-UHFFFAOYSA-N",
+   "inchikey_block": "XEFQLINVKFYRCS",
+   "cas": "3380-34-5",
+   "ids": {
+    "dtxsid": "DTXSID5032498"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C14H14Cl2N2O",
+   "name": "Imazalil",
+   "inchikey": "PZBPKYOVPCNPJY-UHFFFAOYSA-N",
+   "inchikey_block": "PZBPKYOVPCNPJY",
+   "cas": "35554-44-0",
+   "ids": {
+    "dtxsid": "DTXSID8024151"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H20O2",
+   "name": "p-Menthane-3,8-diol",
+   "inchikey": "LMXFTMYMHGYJEI-UHFFFAOYSA-N",
+   "inchikey_block": "LMXFTMYMHGYJEI",
+   "cas": "42822-86-6",
+   "ids": {
+    "dtxsid": "DTXSID0035744"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C13H9Cl3O2",
+   "name": "Methyl triclosan",
+   "inchikey": "NLYDHBBTVWMLFD-UHFFFAOYSA-N",
+   "inchikey_block": "NLYDHBBTVWMLFD",
+   "cas": "4640-01-1",
+   "ids": {
+    "dtxsid": "DTXSID0047874"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "transformation product of former biocide (triclosan)",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C5H11NO",
+   "name": "4,4-Dimethyloxazolidine",
+   "inchikey": "GUQMDNQYMMRJPY-UHFFFAOYSA-N",
+   "inchikey_block": "GUQMDNQYMMRJPY",
+   "cas": "51200-87-4",
+   "ids": {
+    "dtxsid": "DTXSID0032314"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2015",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C7H7Cl3NO3PS",
+   "name": "Chlorpyrifos-methyl",
+   "inchikey": "HRBKVYFZANMGRE-UHFFFAOYSA-N",
+   "inchikey_block": "HRBKVYFZANMGRE",
+   "cas": "5598-13-0",
+   "ids": {
+    "dtxsid": "DTXSID6032352"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2008",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C9H16ClN5",
+   "name": "Terbutylazine",
+   "inchikey": "FZXISNSWEXTPMF-UHFFFAOYSA-N",
+   "inchikey_block": "FZXISNSWEXTPMF",
+   "cas": "5915-41-3",
+   "ids": {
+    "dtxsid": "DTXSID4027608"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2011",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H16",
+   "name": "D-Limonene",
+   "inchikey": "XMGQYMWWDOXHJM-JTQLQIEISA-N",
+   "inchikey_block": "XMGQYMWWDOXHJM",
+   "cas": "5989-27-5",
+   "ids": {
+    "dtxsid": "DTXSID1020778"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2011",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C5H12NO3PS2",
+   "name": "Dimethoate",
+   "inchikey": "MCWXGJITAZMZEV-UHFFFAOYSA-N",
+   "inchikey_block": "MCWXGJITAZMZEV",
+   "cas": "60-51-5",
+   "ids": {
+    "dtxsid": "DTXSID7020479"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2006",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C4H7Cl2O4P",
+   "name": "Dichlorvos",
+   "inchikey": "OEBRKCOSUFCWJD-UHFFFAOYSA-N",
+   "inchikey_block": "OEBRKCOSUFCWJD",
+   "cas": "62-73-7",
+   "ids": {
+    "dtxsid": "DTXSID5020449"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2012",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C25H22ClNO3",
+   "name": "Esfenvalerate",
+   "inchikey": "NYPJDWWKZLNGGM-RPWUZVMVSA-N",
+   "inchikey_block": "NYPJDWWKZLNGGM",
+   "cas": "66230-04-4",
+   "ids": {
+    "dtxsid": "DTXSID4032667"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2017",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C10H19N5S",
+   "name": "Prometryn",
+   "inchikey": "AAEVYOVXGOFMJO-UHFFFAOYSA-N",
+   "inchikey_block": "AAEVYOVXGOFMJO",
+   "cas": "7287-19-6",
+   "ids": {
+    "dtxsid": "DTXSID4024272"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2011",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C14H14Cl2N2O",
+   "name": "Imazalil",
+   "inchikey": "PZBPKYOVPCNPJY-UHFFFAOYSA-N",
+   "inchikey_block": "PZBPKYOVPCNPJY",
+   "cas": "35554-44-0",
+   "ids": {
+    "dtxsid": "DTXSID8024151"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2009",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C7H5NS2",
+   "name": "2-Mercaptobenzothiazole",
+   "inchikey": "YXIWHUQXZSMYRE-UHFFFAOYSA-N",
+   "inchikey_block": "YXIWHUQXZSMYRE",
+   "cas": "149-30-4",
+   "ids": {
+    "dtxsid": "DTXSID1020807"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2009",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C6H4Cl2",
+   "name": "1,4-Dichlorobenzene",
+   "inchikey": "OCJBOOLMMGQPQU-UHFFFAOYSA-N",
+   "inchikey_block": "OCJBOOLMMGQPQU",
+   "cas": "106-46-7",
+   "ids": {
+    "dtxsid": "DTXSID1020431"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2008",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C14H8O2",
+   "name": "Anthraquinone",
+   "inchikey": "RZVHIXYEVGDQDX-UHFFFAOYSA-N",
+   "inchikey_block": "RZVHIXYEVGDQDX",
+   "cas": "84-65-1",
+   "ids": {
+    "dtxsid": "DTXSID3020095"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2008",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  },
+  {
+   "formula": "C8H9ClO",
+   "name": "4-Chloro-3,5-dimethylphenol",
+   "inchikey": "OSDLLIBGSJNGJE-UHFFFAOYSA-N",
+   "inchikey_block": "OSDLLIBGSJNGJE",
+   "cas": "88-04-0",
+   "ids": {
+    "dtxsid": "DTXSID0032316"
+   },
+   "radical": false,
+   "acronym": null,
+   "product_types": {
+    "approved": [],
+    "in_review": [],
+    "approved_labels": []
+   },
+   "phase_out": "phased out 2009",
+   "n_products_2018": {
+    "de": 0,
+    "eu": 0
+   }
+  }
+ ],
+ "sha256": "18e61aa6ad03d0ec04bc417d2f147531bbf41cbfd970ce773dc42eba154c616e"
+}

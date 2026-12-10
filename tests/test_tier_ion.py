@@ -325,8 +325,9 @@ def test_a_re_read_row_takes_the_ions_level_from_the_pair_it_replaced():
     CU.prefer_amine_over_ammonium(m, log=lambda *a, **k: None)
     out = EV.stamp_merged(m, _pairs()).set_index("neutral_formula")
     a = out.loc["C9H19NO"]
-    assert (a["evidence_level"], a["claim"]) == ("4b", "ion")
-    assert a["evidence"].startswith("4b · ion: unique in the calibrated window · split: open -- batch-level "
+    assert (a["evidence_level"], a["claim"]) == ("4c", "ion")         # the ion only (the level gradient)
+    assert a["ion_only_why"].startswith("batch-level re-read: split open; the pooled pair C9H16O [M+NH4]+ holds")
+    assert a["evidence"].startswith("4c (ion formula only) · ion: unique in the calibrated window · split: open -- batch-level "
                                     "re-read of the pooled pair C9H16O [M+NH4]+, the same ion (that pair's "
                                     "split: open -- amine default")
     assert a["would_lift"].startswith("split not pinned: batch-level re-read of the pooled pair C9H16O")
@@ -351,7 +352,7 @@ def test_a_re_read_pair_pinned_in_the_pool_reads_open_on_the_merged_row():
                  "NH4 adduct tracks its parent (r 0.70) · positive fact: NH4 adduct tracks its parent · named "
                  "list: none · context source: c · tags: none")
     r = EV.stamp_merged(m, pinned).iloc[0]
-    assert (r["evidence_level"], r["claim"]) == ("4b", "ion")
+    assert (r["evidence_level"], r["claim"]) == ("4c", "ion")
     assert "split: open -- batch-level re-read of the pooled pair C9H16O [M+NH4]+, the same ion (that pair's " \
            "split: PINNED -- NH4 adduct tracks its parent (r 0.70))" in r["evidence"]
     assert "positive fact: none" in r["evidence"]

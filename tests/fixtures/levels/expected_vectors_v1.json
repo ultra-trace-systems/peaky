@@ -1,12 +1,12 @@
 {
  "v1_nitrate": {
   "n": 1850,
-  "order": "3c/4a/4b/5a/5b/reagent/NA",
-  "vector": "9/186/299/879/476/1/0"
+  "order": "2c/3b/3c/4a/4b/4c/5a/5b/reagent/NA",
+  "vector": "0/0/0/189/189/117/878/476/1/0"
  },
  "v1_uronium": {
   "n": 1161,
-  "order": "3c/4a/4b/5a/5b/reagent/NA",
-  "vector": "17/75/913/140/16/0/0"
+  "order": "2c/3b/3c/4a/4b/4c/5a/5b/reagent/NA",
+  "vector": "0/0/0/81/297/627/140/16/0/0"
  }
 }

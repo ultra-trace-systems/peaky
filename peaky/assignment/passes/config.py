@@ -77,6 +77,12 @@ class PassConfig:
     # can never be scored); match_compounds keeps its 5 ppm window so it still
     # attributes real 29Si/81Br satellites, and the z-gate owns ppm rejection.
     search_ppm: float = 3.0  # grid enumeration tolerance
+    # On a TOF-class run (instrument_class 'tof') the grid reaches at least this far: a weak TOF line's centroid
+    # moves from file to file, and the truth-set lines of four field nitrate / bromide TOF batches sat within 2-3 ppm
+    # of their own median in half the files, 6-9 ppm in 80 %, 11-18 ppm in 90 % -- a 3 ppm grid gave no candidate in
+    # nearly half of them ("no candidate in box"). The z-gate still owns ppm rejection. None = the grid stays at
+    # search_ppm (assign.run applies it once the class is known).
+    tof_search_ppm: float | None = 8.0
     # Pass 3 runs in two halves: the profile's own contaminant families early,
     # and the families opened by DETECTED GKA series structure after passes
     # 4/5/7 (`pass3_series`). Series detection itself stays in the early half,
@@ -115,7 +121,7 @@ class PassConfig:
     # (assign_batch sets it once per batch; None on a single-sample run) -- and
     # the sample's instrument class ('orbi' / 'tof' / None, from its scoring
     # snapshot; assign.run sets it). Both runtime. The tier pass keys its
-    # counting-detector floor on them (tiers.tof_assign_floor, C46): a TOF M0
+    # counting-detector floor on them (tiers.tof_assign_floor): a TOF M0
     # under k_detect x the batch's typical edge cannot be tier Assigned -- a
     # file whose own edge sits far under the batch's (a 5x lower total ion
     # count) otherwise lets handful-of-ions centroids through every gate.
@@ -128,6 +134,11 @@ class PassConfig:
     # (`assign.instrument_class_of`). Distinct from `instrument_type`, which is the
     # scoring snapshot's raw label ('orbi' / 'tof' / None).
     instrument_class: str | None = None
+    # The run's own analyte channels (assign.run: the declared / detected adducts
+    # before any side channel joins). Runtime. Read by the TOF nitrate-cluster
+    # relabel (passes.core._nitrate_cluster_reading), which reads an [M-H]-
+    # winner as its [M+NO3]- cluster only where that cluster is a run channel.
+    run_adducts: tuple = ()
     # The run's peak-width model (chem.resolution.Resolution; assign.run stamps
     # the one its `resolvability` stage reads, None without one). Runtime. The
     # commit contract's blend guard (satellites.LineGate) reads it on every
@@ -146,6 +157,28 @@ class PassConfig:
     # Runs only when instrument_class is 'orbitrap' and never on a trace sample.
     # The defaults are chem.sidelobes' constants (one source of truth).
     sidelobe_guard: bool = True
+    # commit_winners attaches an arbitration winner's isotope lines only where the parent peak holds that
+    # winner's ion formula, keeps a line attached in one commit_winners call on its first parent and takes the
+    # lines in the order of their parent's eff_score (CLI --iso-child-owner). False: any M0 on the parent takes
+    # them. Limits: it guards commit_winners' children loop only, and the kept-line set lives for ONE call, not
+    # one pass: pass 3 calls commit_winners once per family and once per halogen set, and the ledger moves an
+    # already attached line to a new parent without a word, so a line can still move between families within
+    # pass 3 and between passes; the other attachers (residual's isotope-pair pass, the director routes,
+    # siloxane, acid clusters, cleanup, postprocess) are not covered; a parent's own `isotopologues` list still
+    # names every line scored for it. On, the single-file run's stats carry `iso_child_owner_counts`: the
+    # children not attached, by first reason (already_taken, parent_not_m0, not_own_ion,
+    # no_ion_parent_not_committed; passes.core.ISO_CHILD_OWNER_KEYS), summed over the file's calls.
+    iso_child_owner: bool = False
+    # Exact eff_score ties in arbitration and in commit_winners' commit order (CLI --stable-ties). Off, the order
+    # among exactly equal scores is whatever the installed pandas / numpy quicksort gives (it can reorder exactly
+    # tied rows even in small groups), so two environments can label a tied peak differently; on, a stable sort
+    # lets the input order decide. Limits: it covers the three eff_score sorts in passes/core.py only; two other
+    # score sorts keep the default sort, both on ion_score: cleanup.recover_isotope_gated's candidate order and
+    # reflists.rescue_unexplained_by_reflist's base-line pick. On, the single-file run's stats carry
+    # `stable_ties_counts`: the rows in an exact eff_score tie per sort (arbitrate and arbitrate_c13_resort
+    # counted within one peak, commit_order over a call's winners) and their sum tied_rows
+    # (passes.core.STABLE_TIES_KEYS); the counting decides nothing.
+    stable_ties: bool = False
     sidelobe_ratio: float = _SL.SIDELOBE_RATIO
     sidelobe_band_fwhm: tuple = _SL.SIDELOBE_BAND_FWHM
     sidelobe_narrow: float = _SL.SIDELOBE_NARROW
@@ -206,6 +239,13 @@ class PassConfig:
     # still honours a numeric occurrence_min) -- without it a batch the resolver
     # switched off would be re-admitted by the raw knob at every gated site.
     occurrence_resolved: bool = False
+    # THE BRIGHTNESS PATH of the admission gate (assignment/admission.py): a row whose
+    # `brightness_sn` (the S/N the line scorer judges it at; assign.run stamps it with
+    # sampling.ledger_brightness) reaches this is eligible whatever its height -- the
+    # rule, every peak at S/N >= 5 in any spectrum is assigned. The value is
+    # sampling.BRIGHT_SN (a test keeps the two equal); a batch sets its own bright bar
+    # here; None switches the path off.
+    admit_bright_sn: float | None = 5.0
     limit_per_peak: int = 25
     workers: int = 12
     # confidence thresholds (on the RAW min(ion,compound) score)
@@ -214,7 +254,8 @@ class PassConfig:
     tau_low: float = 0.70
     tau_suspect: float = 0.50
     complexity_cap: float = 0.20
-    require_iso_for_high: bool = True
+    # (require_iso_for_high was removed: no code read it -- High always needs an observed isotope line,
+    # core.confidence_label's n_iso >= 1; replay.rebuild_run_args skips the key in an old manifest)
     series_ppm: float = 3.0
     series_min_score: float = 0.60
     series_max_iter: int = 3  # iterative GKA: chain confirmed members as anchors
@@ -284,11 +325,24 @@ class PassConfig:
     # the carried scale. None = nothing carried (no axis correction, or one applied at
     # 1 ppm or more). Runtime: assign.run stamps it per sample.
     axis_edge_carry: dict | None = None
-    # C42: once calibrate() accepts a mass trend, assign.run re-scores the file
+    # The batch axis that owns the m/z-dependent centre (assign_batch._axis_trend_owner): 'tof_axis' when a TOF batch
+    # APPLIED an m/z-dependent axis (a hinge, a line, a self-calibrated form, batch.tofaxis / tofselfcal). calibrate()
+    # then fits no ppm = a + b*1000/mz trend of its own: on the corrected m/z it would correct the same trend twice (and
+    # a survivor-biased backbone sees ~0 there). None = calibrate's own rule, unchanged. Runtime: the batch stamps it.
+    axis_trend_owner: str | None = None
+    # The TOF batch's mass-error model (assignment.tof_error.build: its centroid constant k, measured on the batch's
+    # isolated repeat readings, the leave-one-out sigma s_ion of the calibrants of its applied axis, the axis span and
+    # growth, the cap, the gate's z_accept). On a TOF-class run every gate band is judged per reading at max(the
+    # calibrated sigma, min(cap, sqrt(s_ion^2 + growth^2 + k^2/SNR))) above the model's S/N floor
+    # (passes.core.cal_sigma_at), and the scorer and the TOF grid follow it. None (no model, or not a TOF): every
+    # reader exactly as before. Runtime: the batch stamps it.
+    tof_error: dict | None = None
+    # Once calibrate() accepts a mass trend, assign.run re-scores the file
     # from pass 0 with every candidate line judged against the trend's centre at
     # its own m/z (io_mascope.set_scoring_trend) instead of the one constant
-    # offset. False: the run fits no scoring trend of its own (the pre-C42
-    # behaviour); a trend a stand-in inherited with its snapshot still applies.
+    # offset. False: the run fits no scoring trend of its own (the behaviour
+    # before the mass-trend re-score); a trend a stand-in inherited with its
+    # snapshot still applies.
     score_at_trend: bool = True
     # The SELF-CENTRE (assignment/selfcentre.py): an Orbitrap-class file scored locally
     # with no centre of its own -- fewer than io_mascope.MIN_OFFSET_ANCHORS anchors and no
@@ -309,11 +363,33 @@ class PassConfig:
     # the reliability gate and the per-row blend / untested conditions. Carried to every per-file run (workers
     # included) and the merge; the run manifest records it.
     isotope_guard: str = "note"
+    # Merge the predicted isotope lines one picked peak holds before the local scorer matches them (CLI --iso-merge;
+    # io.local_scoring module note "Unresolved fine structure"): sub-lines of one nominal mass closer than the
+    # bimodality threshold at the run's width model (cfg.width_model; without one an Orbitrap at R 240k at m/z 200)
+    # -- 81Br / 37Cl, 13C2 / 18O, 13C / 15N where the analyser cannot separate them -- become one line at the apex
+    # of the members' summed profile (apex m/z, apex height as the share), in every read mode (for an area read the
+    # stated approximation). False (default): every predicted line is matched on its
+    # own (the behaviour before). Carried to every per-file run (workers included); the run manifest records it and
+    # the per-file stats record the width it merged at (`iso_merge`).
+    iso_merge: bool = False
+    # Two optional readings of an ABSENT predicted isotope line (io.local_scoring module note "Two optional readings
+    # of an absent predicted line"); each default off (the fit's charge as before), independent of the other:
+    # iso_absence_pdet (CLI --iso-absence-pdet on): on an Orbitrap-class run a line the fit charges as absent is
+    # weighted pr x p_det(natural share x M0 S/N) instead of pr (a weight can only fall); other classes: not applied.
+    # iso_absence_reagent_line (CLI --iso-absence-reagent-line on): on a TOF-class run the reagent's own heavy-halogen
+    # line (81Br of [M+Br]- for a Br-free neutral) is left out of the score under a taller unmatched peak within
+    # 1 FWHM; other classes: not applied. Carried to every per-file run; the per-file stats record each when on.
+    iso_absence_pdet: bool = False
+    iso_absence_reagent_line: bool = False
     # the response the run fitted (iso_response.fit's dict) -- runtime, read by the 13C carbon clamps
     iso_response_fit: dict | None = None
     # the run reads its isotope lines by area (iso_response "auto" / "area" in force, or inherited) --
     # runtime: a 13C carbon clamp then clears only where the height AND the area reading contradict
     iso_area: bool = False
+    # the run's TOF M+1 model (assignment/tof_m1.py; a TOF-class run only) -- runtime: fitted once from the
+    # committed M0s before the pre-pass-4 carbon clamp (or the isotope audit, whichever reads it first) and
+    # never re-estimated; the TOF 13C clamps, the sweeper's attach cap and the scorer's minor-line ceiling read it
+    tof_m1_model: dict | None = None
     # absolute floor (mDa) on the trend sigma, active only where it exceeds the
     # ppm sigma (below ~m/z 120 at sigma 0.25 ppm) -- see masscal.ABS_FLOOR_MDA
     # for the physics. This field is the single runtime owner of the value; the
@@ -379,6 +455,18 @@ class PassConfig:
     # worker and is part of the reproducibility fingerprint; what each file
     # actually opened is in its stats (`side_channels`).
     side_channels: tuple | None = None
+    # CARRIED-OVER CHANNELS: the cluster channel of another reagent the BATCH found in its own spectra
+    # (batch.tofaxis.carryover: a bromide TOF's NO3-), scored in pass 0 only, for `carried_readings` -- the
+    # (neutral, adduct, identity) clusters the batch's probe located -- and never by the organic passes nor for
+    # the known species (assign.run resolves their mechanisms apart from `mechanism_ids`). Empty = none.
+    carried_channels: tuple = ()
+    carried_readings: tuple = ()
+    # ACID-CLUSTER side channels the run requested (chemistry.ACID_CLUSTER_CHANNELS, e.g. the nitrate
+    # reagent's [M+HNO3+NO3]-): assign.run moves a requested one whose base channel is a run channel here,
+    # outside `mechanism_ids` (a decomposition alias has no mechanism); pass 3 opens it per file on the
+    # file's own evidence (assignment/acid_clusters.py). Runtime: derived from `side_channels` per sample.
+    acid_cluster_channels: tuple = ()
+    carried_mechanism_ids: list | None = None   # assign.run: the carried channels' resolved mechanisms
     # Reference-list selection prior: a candidate neutral on an ACTIVE reference
     # peaklist (a published product of the sample's chemistry, or a known
     # contaminant) is far more likely real than a mass-coincidence monster of
@@ -419,8 +507,9 @@ class PassConfig:
     # asdict()/pickle/deepcopy are unaffected.
     RUNTIME_FIELDS: ClassVar[tuple[str, ...]] = (
         "mechanism_ids", "prior_offset", "reagent_element", "noise_edge_cps",
-        "noise_edge_batch_cps", "instrument_type",          # C46: the batch and assign.run stamp them
+        "noise_edge_batch_cps", "instrument_type",          # the batch and assign.run stamp them
         "instrument_class", "trace_sample",                 # the batch / assign.run stamp them too
+        "run_adducts",                                      # assign.run: the run's analyte channels
         "width_model",                                      # assign.run: the run's peak-width model
         # passes.calibrate fits these onto the cfg during a run: they are the
         # calibration's OUTPUT, not user knobs. The pipeline now hands the same
@@ -433,8 +522,12 @@ class PassConfig:
         "cal_a", "cal_b", "cal_sigma_trend", "cal_mz_lo", "cal_mz_hi", "cal_trend_n",
         "cal_mu", "cal_sigma",
         "axis_edge_carry",                                  # assign.run: the batch axis model's
+        "axis_trend_owner",                                 # the batch: its applied TOF axis owns the trend
+        "tof_error",                                        # the batch: its TOF error model (assignment.tof_error)
         "occurrence_threshold", "occurrence_resolved",
-        "iso_response_fit", "iso_area")
+        "iso_response_fit", "iso_area", "tof_m1_model",
+        "carried_channels", "carried_readings", "carried_mechanism_ids",   # the batch's data (tofaxis.carryover)
+        "acid_cluster_channels")                            # assign.run: from `side_channels`
 
     @property
     def height_cutoff_x_edge_resolved(self) -> float:

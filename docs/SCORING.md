@@ -309,6 +309,12 @@ All thresholds are the named constants from `local_scoring.py` (see §4).
    **`ierr ≤ INTENSITY_TOLERANCE` (0.4)** (= mascope_tools
    `ISOTOPE_MATCHING_INTENSITY_TOLERANCE`). A peak in the mass window with the
    wrong abundance is **not** attributed — it stays unmatched.
+   With `--iso-merge` (`PassConfig.iso_merge`, off by default) the sub-lines
+   of one nominal mass that one picked peak holds are merged before this
+   match (`local_scoring` module note "Unresolved fine structure"). The
+   merge acts on every instrument class, and only with the local scorer
+   (with `PEAKY_LOCAL_SCORING=0` the run warns and nothing is merged).
+   Recommended setting: on for Orbitrap-class runs; off for TOF-class runs.
 
 6. **Score the ion** (`score_pattern_v2`). One score per ion, on
    `(obs_ppm − centre, obs_int, obs_snr, pred_rel)` -- `centre` the sample's
@@ -326,6 +332,18 @@ All thresholds are the named constants from `local_scoring.py` (see §4).
    of that ion, and so is `ion_score_massfree`: the same score with every
    matched line's error at the centre -- the isotope pattern alone, which the
    calibration picks its trend backbone by.
+   Two optional readings of an absent line, each off by default, change only
+   the miss-penalty term, each on its own instrument class only (on the
+   other class it is not applied): `--iso-absence-pdet on` (Orbitrap-class
+   runs) weights a charged line by its detection probability at its predicted
+   S/N; `--iso-absence-reagent-line on` (TOF-class runs with a width model;
+   not applied without one) leaves the reagent's own 81Br / 37Cl line out
+   under an unmatched peak at least as tall within 1 FWHM (`local_scoring`
+   module note "Two optional readings of an absent predicted line"). Off, the
+   score is as described here. Recommended setting: the
+   reagent-line reading on for TOF-class runs; the detection-weighted reading
+   off, since in a data comparison it let wrong formulas whose Cl or S lines
+   were absent gain score.
 
 7. **Categorize** (`_category`). `score ≥ PROBABLE_THRESHOLD (0.8)` → `probable`;
    `≥ POSSIBLE_THRESHOLD (0.4)` → `possible`; else `unlikely`. Bands on the fit's

@@ -1544,18 +1544,18 @@ BATCH_CONFIG_KEYS = (
 
 def levelled_before_scale(frame: pd.DataFrame) -> pd.Series | None:
     """The rows carrying a level letter when `frame` was levelled on a scale
-    before the evidence scale (it carries `evidence_axes` / `level_reason`, or
-    a letter this scale does not define) -- every such letter reads as no level
-    here, the shared ones included; None for a ledger on this scale (or with no
-    level at all)."""
+    before the evidence scale (`scale.levelled_before_scale`: it carries an old
+    level column, a letter this scale does not define, or a reused code -- the
+    trunk 4c -- without the column of the release that emits it) -- every such
+    letter reads as no level here, the shared ones included; None for a ledger
+    on this scale (or with no level at all)."""
     if "evidence_level" not in frame.columns:
         return None
-    from peaky.assignment import evidence as EV
+    from peaky.assignment.levels import scale as SC
 
     text = frame["evidence_level"].astype(object)
     lettered = text.notna() & text.astype(str).str.strip().ne("")
-    unknown = lettered & ~text.astype(str).str.strip().isin(set(EV.LEVEL_ORDER) | set(EV.BUCKETS))
-    if unknown.any() or {"evidence_axes", "level_reason"} & set(frame.columns):
+    if SC.levelled_before_scale(frame):
         return lettered
     return None
 

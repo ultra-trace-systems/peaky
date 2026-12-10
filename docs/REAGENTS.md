@@ -98,7 +98,22 @@ peaks  ──► resolve('auto', peaks)              name/alias ──► resolv
    adducts `[M+^NH4]⁺`/`[M+H]⁺`, `label_isotope=None`), **`NH4_14N`** (unlabelled
    ammonium, pos, TIC, adducts `[M+NH4]⁺`/`[M+H]⁺`, the `uronium` context: every
    main-channel commit is the reagent-N isobar of the amine X+NH3, settled by the
-   batch's amine gate -- `cleanup.prefer_amine_over_ammonium`).
+   batch's amine gate -- `cleanup.prefer_amine_over_ammonium`), **`PAM`** (`PAm`,
+   protonated n-propylamine, pos, TIC, adducts `[M+H]⁺`/`[M+C3H7NH3]⁺`, context
+   `aminium`; provisional).
+
+   > **Propylamine (`PAm`, server mechanism `[M+C3H7NH3]+`).** Analytes cluster onto
+   > the reagent ion C₃H₁₀N⁺ (+60.0808); only bases stronger than propylamine take
+   > the proton (`[M+H]⁺`), so that channel is mostly other amines, which is why the
+   > `aminium` context lifts uronium's H/C ceiling from 2.6 to 3.0 (trimethylamine
+   > C₃H₉N is 3.0). The cluster's N is isobaric with analyte N (X·C₃H₁₀N⁺ = `[M+H]⁺`
+   > of X+C₃H₉N), so the channel is in `tiers.N_DONOR_ADDUCTS` and the reagent-N
+   > hydrocarbon re-read, like urea and NH₄⁺. The reagent ions [(C₃H₉N)ₙ+H]⁺
+   > (60.081, 119.154, ...) are labelled by `build_library("propylamine")`. The
+   > evidence levels read the profile's own tables (docs/EVIDENCE_LEVELS.md §4, §6):
+   > the reagent ions, their clusters and the shipped PAm reference ions go to the
+   > reagent bucket, and an N-free neutral read as `[M+H]⁺` keeps its split open
+   > (4c) -- a declared chemistry rule with no PAm truth set behind it.
 
    > **Iodide is a soft adduct source with a monoisotopic reagent.** Most analytes
    > appear as the `[M+I]⁻` cluster; strong acids also deprotonate to `[M-H]⁻` (both
@@ -266,6 +281,7 @@ on the run's own polarity only. Nothing is opened by polarity.
 | profile | `side_channels` | why |
 | --- | --- | --- |
 | `UR` | `[M+NH4]⁺` | the urea source makes ammonium adducts; the batch's amine gate decides each reading (below) |
+| `NO3` | `[M+HNO3+NO3]⁻` | the acid cluster Y·HNO₃·NO₃⁻; a decomposition alias with no server mechanism, opened per file on the file's own evidence and acted on only on a TOF-class run (below) |
 | every other built-in | none | — |
 
 - **Uronium `[M+NH4]⁺` rides with the amine gate.** The ammonium adduct of a
@@ -290,11 +306,72 @@ on the run's own polarity only. Nothing is opened by polarity.
   neutral is also read on `[M+H]⁺` or on the urea adduct, or anchors a series;
   the tier reads the ion and stays with the other rules
   ([ASSIGNMENT_DETAIL.md](ASSIGNMENT_DETAIL.md), reagent-N isobar).
+- **Nitrate `[M+HNO3+NO3]⁻` opens per file, on evidence** (`assignment/acid_clusters.py`;
+  `chemistry.ACID_CLUSTER_CHANNELS`). A nitrate source can make its analytes' HNO₃·NO₃⁻
+  clusters as well as their NO₃⁻ clusters, but not every source keeps them, so the
+  profile only asks for the channel. The ion Y·HNO₃·NO₃⁻ is exactly the ion of the
+  organonitrate reading (Y + HNO₃) `[M+NO3]⁻`: no MS1 measurement tells them apart,
+  no ¹³C or M+1-excess term is used, and no formula class is refused for its
+  nitrogen. `assign.run` routes the channel past the server-mechanism check (it never
+  enters `mechanism_ids` or the adducts every pass scores; `PassConfig.acid_cluster_
+  channels`) to pass 3, where each file runs a gate on the anchors passes 0-2
+  committed on `[M+NO3]⁻` (C ≥ 1, one per neutral; an anchor Y whose Y − HNO₃ is
+  also an anchor is left out, so no second-order cluster is opened):
+  - **the pair count** — picked peaks above the height gate within W (`series_ppm`,
+    or z_accept × the TOF error model's sigma at the partner's S/N) of each anchor's
+    *observed* m/z + HNO₃, so an axis offset common to both lines cancels;
+  - **the null** — the same count at 14 symmetric decoy offsets, 4 mDa apart,
+    starting beyond the picker's own minimum spacing (the 5th-percentile adjacent-
+    peak spacing at the partners' median m/z, never inside ±12 mDa); a decoy within
+    that spacing of an anchor's d = 0 partner is not counted for that anchor, and the
+    decoy rate carries one pseudo-hit, so it is never 0;
+  - **the specificity** — the same count at the nitrogen sibling offsets HNO₂,
+    NO₂−H, NO₃−H and NO−H. A dense organonitrate population pairs its members at
+    those offsets as readily as at HNO₃ (on an ambient nitrate TOF the plain test
+    opened 31 of 40 files at HNO₃ and 35 of 40 at HNO₂; on an ambient Orbitrap
+    nitrate batch 8 of 8 at every offset), while a cluster's siblings come only
+    second-hand, through the analytes' own ±O / ±H₂O ladder.
+
+  The file opens when obs ≥ 4, Poisson p(obs | decoys) ≤ 1e-3, obs ≥ 2 × the decoy
+  expectation and spec = HNO₃ excess / max(0.5, the largest sibling excess) ≥ 1.5.
+  Measured with these rules at pass-3 time: on a chamber α-pinene + O₃ nitrate TOF
+  bench 12 of 18 files open on the four days at +25 to −25 °C (spec 1.51-4.8; the
+  closed ones at 1.08-1.45) and 1 of 6 at −50 °C (4 pairs, on N-bearing anchors); on
+  an ambient nitrate TOF 0 of 40 (spec at most 1.32); on an ambient Orbitrap nitrate
+  batch 0 of 8 (at most 0.86).
+  In an open file **on a TOF-class run** one rule prints one reading per ion: an
+  anchor's unexplained +HNO₃ partner, scored as Y + HNO₃ under `[M+NO3]⁻` on that very
+  peak at ≥ `series_min_score`, is committed as neutral Y, adduct `[M+HNO3+NO3]⁻`,
+  method `cluster:HNO3` (pass 3, before any family); after every proposer a committed
+  (Y + HNO₃) `[M+NO3]⁻` or (Y + 2 HNO₃) `[M-H]⁻` at the partner position is relabelled
+  the same way (the `acid_clusters` stage; ion, scores, ppm and tier inputs
+  unchanged; a pass-0 known species keeps its reading). A partner committed to any
+  other ion is never displaced. Both forms carry the organonitrate reading in
+  `alternatives` and the file's gate numbers in their commentary. On an Orbitrap or
+  unknown-class run the gate is computed and recorded (`acted: false`) and no row
+  changes. The per-ion identity stays uncertain -- the gate says the channel is
+  present in the file, not which ion is a cluster -- so a cluster row is never a
+  second channel, route or anchor of Y and reads at most `ion` on the evidence scale
+  ([EVIDENCE_LEVELS.md](EVIDENCE_LEVELS.md) §6.1). The labelled `NO3_15N` profile
+  declares no acid cluster. **What it does not reach:** a cluster whose anchor the
+  file never committed (on the −50 °C bench day the pinonic-acid cluster at m/z
+  309.09 has no committed C10H16O3 anchor and no fitted TOF axis).
+  The record: each file's stats carry `acid_clusters` (`n_anchors`, `n_anchors_N`,
+  `n_chained`, `obs`, `decoy_mean`, `decoy_max`, `rank`, `p`, `excess`, `siblings`,
+  `spec`, `p_sibling`, `open`, `acted`, `why`, `window`, `shadow_ppm`, `decoys_mda`,
+  `curve`, `hits_on_N_anchors`, `committed`, `relabelled`, `conflicts`, `unscored`,
+  `readings`), an acting file lists the channel in its `side_channels`, and
+  `batch_summary.json['acid_clusters']` pools them (`requested`, `source`,
+  `thresholds`, `files_total` / `files_open` / `files_acted`, `obs`,
+  `decoy_expected`, `committed`, `relabelled`, `conflicts`, `curve`, `merged_rows`).
+  `--side-channels none` closes it.
 - **The opt-in.** `--side-channels ADDUCT ...` on `peaky assign`, `batch` and
   `pool` (`PassConfig.side_channels`; `pipeline.run_batch(side_channels=)`)
   opens exactly the channels named instead of the profile's;
   `--side-channels none` closes them all, the uronium one included. Each must
-  be a channel the server can score (`io_mascope.ADDUCT_TO_MECH`). A channel of
+  be a channel the server can score (`io_mascope.ADDUCT_TO_MECH`) or an acid
+  cluster (`chemistry.ACID_CLUSTER_CHANNELS`, whose base channel must be one of the
+  run's analyte channels -- refused otherwise, e.g. on a bromide run). A channel of
   the other polarity is skipped and logged; a labelled-ammonium run keeps
   `[M+NH4]⁺` and `[M+Na]⁺` closed even when asked (the ¹⁴N impurity satellite
   and the Na / ¹⁵NH₄ twin, §3 above). A `--reagent-config` profile declares its
@@ -339,7 +416,7 @@ on the run's own polarity only. Nothing is opened by polarity.
 
 3. **Pick the cluster-library key** (`reagent_for_adducts`). From the analyte
    adducts: `^NH4` → `"ammonium15N"` (`_AMMONIUM_15N_KEY`); `CH4N2O` → `"urea"`;
-   `Br` → `"Br"`; `I` → `"I"`; `Cl` → `"Cl"`. (`"EasyIC"` is selected by the
+   `C3H7NH3` → `"propylamine"`; `Br` → `"Br"`; `I` → `"I"`; `Cl` → `"Cl"`. (`"EasyIC"` is selected by the
    charge-transfer profile rather than by an adduct.) This is the
    **cluster-library key, not** the arbitration `reagent_element` (a molecular
    reagent puts no halogen in the neutral, so `assign.run` sets `reagent_element`
@@ -356,7 +433,7 @@ on the run's own polarity only. Nothing is opened by polarity.
      **Br/Cl only**: for iodine the IOₓ⁻ anions are ion-identical to the `[M-H]⁻`
      deprotonation of the iodine oxyacids (IO₃⁻ **is** iodic acid's dominant
      channel — the NPF tracer), so they are left for pass-0 `reactive_iodine`
-     (the HNO₃/NO₃⁻ ruling, applied to iodine oxides).
+     (the HNO₃/NO₃⁻ rule, applied to iodine oxides).
    - **iodine only:** the pure-iodine-oxide background clusters `_IODINE_BACKGROUND`
      (`I₂O⁻` ~2M cps, `I₃O⁻`) — bright, time-stable source ions. The time-VARYING
      poly-iodide ions (HOI₂⁻ 55×, I₂NO₂⁻ 2.3× over the 2026-07-21 batch) are
@@ -477,7 +554,7 @@ on the run's own polarity only. Nothing is opened by polarity.
   radical anion (e.g. the Br₂⁻· di-bromide, the I₂⁻· di-iodide — the brightest ion
   in an iodide source). All are pure reagent → labeled, not left in the residual.
 - **Iodide reagent-acid clusters are the analyte channel, not reagent.** Exactly
-  like the Br organic-acid ruling: `[HNO3+I]⁻` (189.90), `[H2O2+I]⁻` (160.91),
+  like the Br organic-acid rule: `[HNO3+I]⁻` (189.90), `[H2O2+I]⁻` (160.91),
   `[HCOOH+I]⁻` (172.91) are the `[M+I]⁻` analyte reading of HNO₃/H₂O₂/formic acid
   (server-confirmed), so they are **left for assignment**, not stolen into the
   cluster library. Only `H2O` clusters onto the iodide core (`_CLUSTER_NEUTRALS`).

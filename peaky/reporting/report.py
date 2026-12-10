@@ -28,7 +28,8 @@ from peaky.assignment import ledger as L
 from peaky.assignment import mass_only as MO
 from peaky.assignment import tiers as T
 
-__version__ = "0.5.0"  # the evidence scale of peaky 0.10.0 (the level columns, By claim over six keys)
+__version__ = "0.6.3"  # the Read me names 2c, not 3c, the best assigned level; 0.6.2: fact families in the Read me (fact_kind 'ion: ... | split: ...', fact_family), the 4a words; 0.6.1: the 13C (+-2 C not excluded) kind in the fact_kind Read me; 0.6.0 level gradient: the 4c chip, ion_only_why / fact_kind in the Read me, the old-scale test from levels.scale; 0.5.3: the 2c chip; 0.5.2: the 5b reason fields (levels.scale.REASON_COLUMNS) in the level columns and the Read me
+# 0.5.1: the level vocabulary from levels.scale (2a-2c, 3a, 3b, 3d known, never assigned); 0.5.0: the evidence scale of peaky 0.10.0 (the level columns, By claim over six keys)
                        # (history) By claim sheet; solvent-cluster method legend; Below-assignability sheet
 
 
@@ -83,12 +84,12 @@ _RESIDUAL_INTERPRETATION = {
 # ---------------------------------------------------------------------------
 # the evidence scale (docs/EVIDENCE_LEVELS.md): reading a ledger's level columns
 # ---------------------------------------------------------------------------
-#: the level tokens the scale defines: LEVEL_ORDER (1 and 2 never assigned) + the
+#: the level tokens the scale defines: LEVEL_ORDER (only LEVELS assigned today) + the
 #: two buckets. Any other token in `evidence_level` is a level of a scale before
 #: this one (a ledger written by an older peaky).
 KNOWN_LEVELS = frozenset(EV.LEVEL_ORDER) | frozenset(EV.BUCKETS)
 #: columns only a ledger levelled before the scale carries
-OLD_LEVEL_COLUMNS = ("evidence_axes", "level_reason", "n_plausible_structures")
+OLD_LEVEL_COLUMNS = EV.RESERVED_OLD_COLUMNS
 #: the long text columns the scale writes beside `evidence_level` and `claim`
 LEVEL_TEXT_COLUMNS = tuple(c for c in EV.COLUMNS if c not in ("evidence_level", "claim"))
 #: where a sheet shows the level: the claim, the level, then its text columns
@@ -123,7 +124,8 @@ def scale_view(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
       turns into NaN; a row whose `claim` says "not assessed" gets its ``NA``
       back (docs/OUTPUTS.md: read the claim column to tell NA from no level).
     - A ledger levelled on a scale before this one (it carries `evidence_axes`
-      / `level_reason`, or a level letter this scale does not define): EVERY
+      / `level_reason`, a level letter this scale does not define, or a 4c
+      without `ion_only_why`, the pre-0.10.0 trunk letter): EVERY
       level letter reads as no level (`OLD_SCALE_NO_LEVEL`) -- the letters both
       scales share too, since an old 4a is not a 4a of this scale -- and the
       stored claim, read on the old scale, is dropped: every claim re-reads
@@ -142,7 +144,9 @@ def scale_view(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     if "claim" in out.columns:
         na_claim = out["claim"].astype(object).map(lambda v: not _blank(v) and str(v) == EV.CLAIM_NA)
         lv = lv.where(~(lv.isna() & na_claim), "NA")
-    old = bool((lv.notna() & ~lv.isin(KNOWN_LEVELS)).any()) or any(c in out.columns for c in OLD_LEVEL_COLUMNS)
+    # the old-scale test is the scale's (`scale.levelled_before_scale`): an old column, an unknown letter, or a reused
+    # code (the trunk 4c) without the column of the release that emits it -- a 0.12.0 4c is never blanked
+    old = EV.SCALE.levelled_before_scale(out.drop(columns=["evidence_level"]).assign(evidence_level=lv))
     unknown = lv.notna() if old else pd.Series(False, index=lv.index)
     if old:
         info.update(old_scale=True, n_unknown=int(unknown.sum()),
@@ -210,8 +214,8 @@ def _claims(m0: pd.DataFrame) -> pd.Series:
 
 
 def claim_levels(claim: str) -> str:
-    """The levels behind a claim, best first: '1 2 3c' (1 and 2 never assigned) /
-    '4a' / '4b' / '5a 5b, no level' / 'reagent' / 'NA'."""
+    """The levels behind a claim, best first: '1 2a 2b 2c 3a 3c' (2c, 3c assigned today) /
+    '3b 3d 4a 4b' (3d never assigned) / '4c' / '5a 5b, no level' / 'reagent' / 'NA'."""
     if claim == "identified":
         return " ".join(lv for lv in EV.LEVEL_ORDER if lv in EV.CLAIM_IDENTIFIED)
     if claim == "neutral":
@@ -704,10 +708,10 @@ _LEVEL_LEGEND = [(lv, EV.LEVEL_MEANING[lv]) for lv in [*EV.LEVEL_ORDER, *EV.BUCK
 #: the Read me rows of the level's columns
 _LEVEL_COLUMN_LEGEND = [
     ("evidence_level", "What the evidence behind a committed formula is worth on " + SCALE_NAME
-     + ": 3c (best assigned) .. 5b, plus the reagent bucket and NA (not assessed on this "
-     "instrument class). Levels 1 (authentic standard) and 2 (library / MS2 spectrum) are "
-     "defined and never assigned. Computed per (neutral, adduct) on M0 rows only; the tier "
-     "is not an input. See docs/EVIDENCE_LEVELS.md."),
+     + ": 2c (best assigned) .. 5b, plus the reagent bucket and NA (not assessed on this "
+     "instrument class). Level 1 (authentic standard) and the other level-2 codes (library "
+     "spectrum, MS2 diagnostics) are defined and never assigned; 2c is assigned. Computed per "
+     "(neutral, adduct) on M0 rows only; the tier is not an input. See docs/EVIDENCE_LEVELS.md."),
     ("evidence", "The level's reasons in one line, segments joined by ' · ': the level, how the ion "
      "is established, whether the neutral / adduct split is pinned and how, the positive fact, "
      "the named list entry, how the context lists were activated and the tags."),
@@ -724,6 +728,32 @@ _LEVEL_COLUMN_LEGEND = [
      "named entry, reflist:<id> for a class entry; registry:<family> likewise)."),
     ("context_source", "How those lists were activated (always active, a keyword in the batch / "
      "dataset / reagent label name, or the pass-0 registry)."),
+    ("test_set", "The truth check the row's level was validated on: 'orbitrap' on an Orbitrap-class row, "
+     "'tof-provisional' on a TOF-class row (provisional until the TOF test set passes the same truth check as the "
+     "Orbitrap's); empty where the class is not assessed or the row has no level."),
+    ("rejected_by", "On a 5b row: what argued against the reading, as '|'-joined tokens of the closed "
+     "why_code list (a measured test that contradicted it, e.g. contradicted_carbon_count, or "
+     "chemistry_rule: a declared plausibility rule, not a measurement). Empty off 5b."),
+    ("rejected_note", "The note of each rejected_by token, in the same order, joined by ' || ' (the check's "
+     "own text, the setter's name)."),
+    ("untested", "On a 5b row: what could not be run, as '|'-joined why_code tokens (e.g. "
+     "outside_enumerable_space, setter_not_found). Empty off 5b."),
+    ("untested_why", "The note of each untested token, in the same order, joined by ' || '."),
+    ("ceilings", "The 5a ceilings in force on the reading ('|'-joined why_code tokens: low_confidence, "
+     "fluorine_ladder_incomplete, axis_extrapolated, silicon_unresolved, off_axis_window): not established, "
+     "never a rejection. Written on a 5a row only (where the ceiling is in force)."),
+    ("ion_only_why", "On a 4c row (the ion formula only): why -- 'ion-only channel', 'acid cluster', "
+     "'record-made row', 'batch-level re-read' or 'split open', then the detail (for an open split, how it is "
+     "open). Empty off 4c."),
+    ("fact_kind", "On a 4a, 3c, 2c or 3b row: the kinds of the positive facts behind the row, each family before "
+     "its kinds, e.g. 'ion: 13C, 34S | split: 15N label'. Ion facts (own isotope lines: 13C, 34S, 37Cl, 81Br, Si, "
+     "18O, 15N line, 2H) confirm the ion formula and cannot tell the neutral / adduct split; split facts (15N label, "
+     "tracking, route, same-air, MS2 release) show which neutral on which adduct made the ion. A 13C fact whose "
+     "reading admits more carbon counts than the formula's reads '13C line in band (count not resolved)' (still a "
+     "4a fact). Empty below 4a."),
+    ("fact_family", "On a 4a, 3c, 2c or 3b row: the families of its facts -- 'ion', 'split' or 'ion|split'. A 4a, "
+     "3c or 2c row with ion facts only reads 'ion confirmed by a measured line, split by exclusion'; one with a "
+     "split fact 'split measured'. Words only: the level and the claim do not read it. Empty below 4a."),
     ("NA (the token)", "Written literally. Spreadsheet and pandas readers may show it as empty: the claim "
      "column ('not assessed') tells it apart from a row with no level."),
 ]
@@ -822,8 +852,10 @@ def legend_sheet(*, claims: bool = False, mass_only: bool = False) -> pd.DataFra
     if claims:
         rows = [
             ("Claims", "claim", "What a committed formula lets you say, read from its "
-             "evidence_level: identified (level 3c; 1 and 2 are never assigned), neutral "
-             "(4a), ion (4b), tentative (5a, 5b or no level). Two buckets sit beside the "
+             "evidence_level: identified (levels 2c and 3c; levels 1 and 2 from standards or spectra are never "
+             "assigned), neutral (3b; 4a with a positive fact -- the split measured, or the ion confirmed by a "
+             "measured line with the split by exclusion; 4b by exclusion), ion (4c), tentative (5a, 5b or no level). "
+             "Two buckets sit beside the "
              "claims, never folded into them: reagent (a reagent ion or cluster) and not "
              "assessed (NA). The tier is a separate verdict from the same columns and can "
              "disagree; the By claim sheet lists where."),
@@ -868,12 +900,12 @@ _FILL = {
 }
 
 
-# evidence levels (docs/EVIDENCE_LEVELS.md): named (3c) green, neutral established
-# (4a) light green, ion only (4b) blue, a competitor left (5a) amber, rejected (5b)
+# evidence levels (docs/EVIDENCE_LEVELS.md): named (2c, 3c) green, neutral with a positive
+# fact (4a) or by exclusion (4b) light green, ion only (4c) blue, a competitor left (5a) amber, rejected (5b)
 # red; the reagent and not-assessed buckets grey. Read only on a level column, so
 # "NA" or "4a" elsewhere is never coloured
-_LEVEL_CHIP = {"1": "good", "2": "good", "3c": "good", "4a": "okay", "4b": "info",
-               "5a": "warn", "5b": "bad", "reagent": "neutral", "NA": "neutral"}
+_LEVEL_CHIP = {"1": "good", "2": "good", "2c": "good", "3b": "okay", "3c": "good", "4a": "okay", "4b": "okay",
+               "4c": "info", "5a": "warn", "5b": "bad", "reagent": "neutral", "NA": "neutral"}
 _LEVEL_COLS = ("evidence_level", "level")
 
 

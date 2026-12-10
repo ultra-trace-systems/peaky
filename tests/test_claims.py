@@ -106,14 +106,15 @@ def _run_batch(tmp_path, monkeypatch, *, corroborate=None, lines=None, resolving
 
 # --------------------------------------------------------------------------- the mapping
 @pytest.mark.parametrize("level, claim", [
-    ("1", "identified"), ("2", "identified"), ("3c", "identified"),
-    ("4a", "neutral"), ("4b", "ion"),
+    ("1", "identified"), ("2a", "identified"), ("2b", "identified"), ("2c", "identified"), ("3a", "identified"),
+    ("3c", "identified"), ("3b", "neutral"), ("3d", "neutral"),
+    ("4a", "neutral"), ("4b", "neutral"), ("4c", "ion"),       # the level gradient: 4b the neutral by exclusion, 4c the ion
     ("5a", "tentative"), ("5b", "tentative"),
     ("reagent", "reagent"), ("NA", "not assessed"),
     (None, "tentative"), (np.nan, "tentative"), (pd.NA, "tentative"), ("", "tentative"),
     ("nan", "tentative"), ("6", "tentative"), (" 4a ", "neutral"),
-    # a level of the pre-0.10.0 decision is no level of the scale
-    ("2b", "tentative"), ("3a", "tentative"), ("4c", "tentative"), ("4d", "tentative"),
+    # a code of the pre-0.10.0 decision this scale does not define is no level (level 2 has grades only)
+    ("2", "tentative"), ("4d", "tentative"),
 ])
 def test_claim_class_reads_every_level(level, claim):
     assert EV.claim_class(level) == claim
@@ -126,9 +127,13 @@ def test_the_claim_sets_cover_the_scale_once():
     assert not any(a & b for i, a in enumerate(sets) for b in sets[i + 1:])
     assert EV.CLAIM_IDENTIFIED | EV.CLAIM_NEUTRAL | EV.CLAIM_ION == set(EV.LEVEL_ORDER) - {"5a", "5b"}
     assert set(EV.CLAIM_MEANING) == set(EV.CLAIM_KEYS)
+    # the five 5b reason fields sit before the claim; the level gradient's columns after them (fact_family:
+    # the fact families)
     assert EV.COLUMNS[-1] == "claim" and EV.COLUMNS == (
-        "evidence_level", "evidence", "would_lift", "competitors_left", "tags", "context", "context_source", "claim")
-    assert EV.LEVELS == ["3c", "4a", "4b", "5a", "5b"] and EV.BUCKETS == ["reagent", "NA"]
+        "evidence_level", "evidence", "would_lift", "competitors_left", "tags", "context", "context_source",
+        "test_set", "rejected_by", "rejected_note", "untested", "untested_why", "ceilings", "ion_only_why",
+        "fact_kind", "fact_family", "claim")
+    assert EV.LEVELS == ["2c", "3b", "3c", "4a", "4b", "4c", "5a", "5b"] and EV.BUCKETS == ["reagent", "NA"]
 
 
 def test_summarize_claims_keeps_zeros_in_order_and_skips_na():
@@ -175,8 +180,9 @@ def test_the_stage_log_line_carries_the_claims():
 
 # --------------------------------------------------------------------------- merged
 def test_stamp_merged_gives_every_row_a_claim():
-    pairs = pd.DataFrame({"neutral_formula": ["C10H16O4"], "adduct": ["[M-H]-"], "evidence_level": ["4b"],
-                          "evidence": ["4b · x"], "would_lift": [""], "competitors_left": [""], "tags": [""],
+    pairs = pd.DataFrame({"neutral_formula": ["C10H16O4"], "adduct": ["[M-H]-"], "evidence_level": ["4c"],
+                          "evidence": ["4c (ion formula only) · x"], "would_lift": [""], "competitors_left": [""],
+                          "tags": [""], "ion_only_why": ["split open: x"],
                           "context": [""], "context_source": [""], "claim": ["ion"]})
     merged = pd.DataFrame([
         dict(mz=199.09, neutral_formula="C10H16O4", adduct="[M-H]-", tier="Assigned"),
@@ -202,7 +208,7 @@ def test_claims_summary_counts_ion_only_rows_under_their_own_key():
         "neutral_formula": ["C10H16O4", "C7H12O4", "C8H12O4", "C10H16O4", "C5H8O3"],
         "adduct": ["[M-H]-", "[M-H]-", "[M-H]-", "[M]-.", "[M-H]-"],
         "tier": ["Assigned", "Candidate", "Assigned", "Candidate", "Assigned"],
-        "evidence_level": ["3c", "4a", "5b", "4b", pd.NA],
+        "evidence_level": ["3c", "4a", "5b", "4c", pd.NA],
         "ion_only_of": [pd.NA, pd.NA, pd.NA, "A", pd.NA],
         "stage": ["cover", "cover", "residual", "cover", "residual"],
     })
@@ -289,7 +295,10 @@ def test_the_vote_class_is_not_the_claim():
     while no level of the scale is read for it, and the scale's claim sets are
     not the vote's."""
     assert AB._evidence_class("5b", "corroborated") == 2 and AB._evidence_class("4c", "") == 1
-    assert EV._VOTE_GOOD != EV.CLAIM_IDENTIFIED and EV._VOTE_MID != EV.CLAIM_ION
+    # since scale 0.11.0 retired 4c / 4d the vote's class-1 set is {4b}, the same letters as the claim 'ion' -- but a trunk
+    # code, not the scale's: the vote never reads a scale code (3c is no trunk code: class 0, claim identified)
+    assert EV._VOTE_GOOD != EV.CLAIM_IDENTIFIED
+    assert EV._vote_class_of("3c", "") == 0 and EV.claim_class("3c") == "identified"
     assert not hasattr(AB, "EVIDENCE_CLASS_GOOD") and not hasattr(AB, "_level_text")
 
 
@@ -369,7 +378,7 @@ def test_publish_batch_reads_the_claims_off_an_older_merged_ledger(tmp_path, cap
     """A batch_summary.json written before the 'claims' key: the published
     config's merged tally is read off the merged ledger's levels."""
     quiet = {"log": lambda *a: None}
-    merged = pd.DataFrame({"evidence_level": ["3c", "4b", "5a", None]})
+    merged = pd.DataFrame({"evidence_level": ["3c", "4c", "5a", None], "ion_only_why": ["", "split open: x", "", ""]})
     derived = {"merged": {**dict.fromkeys(EV.CLAIM_KEYS, 0), "identified": 1, "ion": 1, "tentative": 2}}
     assert PUB.batch_config({"merged_tiers": {"Assigned": 4}}, merged=merged, **quiet)["claims"] == derived
     stamped = merged.assign(claim=["identified", "ion", "ion", "tentative"])

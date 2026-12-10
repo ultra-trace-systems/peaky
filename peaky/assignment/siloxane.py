@@ -30,9 +30,9 @@ import pandas as pd
 
 from peaky.chem import chemistry as C
 from peaky.assignment import ledger as L
-from peaky.assignment.passes import PassConfig, z_of, _mech_to_adduct, _f
+from peaky.assignment.passes import PassConfig, peak_snr, z_of, _mech_to_adduct, _f
 
-__version__ = "0.2.0"  # work set + seed test draw from the admission gate
+__version__ = "0.2.1"  # the pin's z at the reading's S/N on a TOF error model (passes.peak_snr); 0.2.0 work set + seed test draw from the admission gate
 
 SILOXANE_UNIT = "C2H6OSi"
 UNIT_MASS = C.neutral_mass(SILOXANE_UNIT)        # 74.01879
@@ -162,7 +162,8 @@ def assign_siloxane_ladder(client, sample_id: str, ledger: pd.DataFrame,
         if sub.empty:
             continue
         # on-trend only (calibrated); Si-isotope envelope must corroborate
-        sub["z"] = sub.apply(lambda r: z_of(r["ppm_error"], cfg, r["sample_peak_mz"]), axis=1)
+        sub["z"] = sub.apply(lambda r: z_of(r["ppm_error"], cfg, r["sample_peak_mz"],
+                                            peak_snr(ledger, r["sample_peak_id"], cfg)), axis=1)
         sub = sub[sub["z"].notna() & (sub["z"] <= cfg.cal_z_pattern)]
         sub["si_ok"] = sub.apply(
             lambda r: (r["compound_formula"], r["ion_formula"]) in si_confirmed, axis=1)

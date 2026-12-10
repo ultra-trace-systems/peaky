@@ -47,6 +47,8 @@ def _require_creds() -> None:
     (before any expensive work). Process env vars satisfy this without a file."""
     from peaky.io import io_mascope as IO
 
+    if os.environ.get("PEAKY_REPLAY_DIR"):        # a replay (peaky/io/replay.py) needs and reads no .env
+        return
     if os.environ.get("MASCOPE_URL") and os.environ.get("MASCOPE_ACCESS_TOKEN"):
         return
     path = IO._find_env()
@@ -83,16 +85,27 @@ def _friendly_hint(s: str) -> str | None:
 
 
 def _run_guarded(fn) -> int:
+    from peaky.io import replay as RP
     try:
         fn()
         return 0
     except SystemExit:
         raise
+    except (RP.ReplayMiss, RP.ReplayCorrupt, RP.ReplayCacheAccess, RP.ReplayRefused) as e:   # a replay stopped
+        print(f"\nREPLAY STOPPED: {type(e).__name__}: {e}", file=sys.stderr)
+        return 3
+    except RP.RecordExists as e:
+        print(f"\nRECORD REFUSED: {e}", file=sys.stderr)
+        return 2
     except Exception as e:                       # noqa: BLE001 — CLI boundary
         hint = _friendly_server_error(e)
         msg = f"\nERROR: {hint}\n  (raw: {type(e).__name__}: {e})" if hint \
             else f"\nERROR: {type(e).__name__}: {e}"
         print(msg, file=sys.stderr)
+        if hint is None:
+            # an unexpected error (no server hint): the traceback, so a batch crash can be located
+            import traceback
+            traceback.print_exc(file=sys.stderr)
         return 1
 
 
@@ -228,6 +241,7 @@ CORROBORATE_IGNORED = ("[levels] --corroborate ({n} source(s)) is ignored here: 
 
 
 def cmd_assign(args) -> None:
+    _apply_universe_flags(args)
     _require_creds()
     from peaky.assignment import assign
     from peaky.io import io_mascope
@@ -247,8 +261,18 @@ def cmd_assign(args) -> None:
         cfg.tof_flag_mz = args.tof_flag_mz
     if getattr(args, "no_sidelobe_guard", False):
         cfg.sidelobe_guard = False
+    if getattr(args, "iso_child_owner", False):
+        cfg.iso_child_owner = True
+    if getattr(args, "stable_ties", False):
+        cfg.stable_ties = True
     if getattr(args, "iso_response", None):
         cfg.iso_response = args.iso_response
+    if getattr(args, "iso_merge", False):
+        cfg.iso_merge = True
+    if getattr(args, "iso_absence_pdet", None) == "on":
+        cfg.iso_absence_pdet = True
+    if getattr(args, "iso_absence_reagent_line", None) == "on":
+        cfg.iso_absence_reagent_line = True
     if getattr(args, "isotope_guard", None):
         cfg.isotope_guard = args.isotope_guard
     profiles.apply_height_cutoff_x_edge(cfg, prof,
@@ -407,13 +431,26 @@ def _write_assign_outputs(args, out, base) -> None:
 
 def _sidelobe_cfg(args) -> dict:
     """{'cfg': a PassConfig with the side-lobe guard off (--no-sidelobe-guard), the isotope-line scoring chosen
-    (--iso-response) and / or the isotope guard's mode (--isotope-guard)} when any was given, else {} (the run
+    (--iso-response), the predicted-line merge (--iso-merge), the absent-line readings (--iso-absence-pdet,
+    --iso-absence-reagent-line), the isotope guard's mode (--isotope-guard) and / or
+    the isotope-child owner test (--iso-child-owner) and / or the stable tie order (--stable-ties)} when any was
+    given, else {} (the run
     builds its default PassConfig)."""
     kw = {}
     if getattr(args, "no_sidelobe_guard", False):
         kw["sidelobe_guard"] = False
+    if getattr(args, "iso_child_owner", False):
+        kw["iso_child_owner"] = True
+    if getattr(args, "stable_ties", False):
+        kw["stable_ties"] = True
     if getattr(args, "iso_response", None):
         kw["iso_response"] = args.iso_response
+    if getattr(args, "iso_merge", False):
+        kw["iso_merge"] = True
+    if getattr(args, "iso_absence_pdet", None) == "on":
+        kw["iso_absence_pdet"] = True
+    if getattr(args, "iso_absence_reagent_line", None) == "on":
+        kw["iso_absence_reagent_line"] = True
     if getattr(args, "isotope_guard", None):
         kw["isotope_guard"] = args.isotope_guard
     if not kw:
@@ -422,10 +459,37 @@ def _sidelobe_cfg(args) -> dict:
     return {"cfg": passes.PassConfig(**kw)}
 
 
+def _reference_ions_arg(args) -> None:
+    """`--reference-ions`: hand the run's extra axis references to every reader (and spawned worker)."""
+    path = getattr(args, "reference_ions", None)
+    if path:
+        import os
+        from peaky.chem import reference_ions as RI
+        if not os.path.exists(path):
+            raise SystemExit(f"--reference-ions: no such file {path!r}")
+        os.environ[RI.EXTRA_ENV] = os.path.abspath(path)
+
+
 def cmd_batch(args) -> None:
+    _apply_universe_flags(args)
+    if getattr(args, "cross_set_strict", False) and not (getattr(args, "corroborate", None) or []):
+        sys.exit("peaky batch: --cross-set-strict needs at least one --corroborate source -- without one "
+                 "the switch would decide nothing.")
+    if getattr(args, "cross_set_strict_scope", None) and not getattr(args, "cross_set_strict", False):
+        sys.exit("peaky batch: --cross-set-strict-scope is valid only with --cross-set-strict -- it says where "
+                 "the strict rule reads the partner's tier, and decides nothing without it.")
+    if getattr(args, "cross_set_strict", False):
+        # a TOF partner whose merged ledger or list-roles record cannot be read is refused before any work
+        from peaky.assignment import evidence as _EV
+        for src in getattr(args, "corroborate", None) or []:
+            problem = _EV.cross_strict_source_problem(src)
+            if problem:
+                sys.exit(f"peaky batch: {problem}")
     _require_creds()
+    _reference_ions_arg(args)
     from peaky import pipeline as PL
     from peaky import progress as PG
+    from peaky.batch import slices as SL
 
     side = _side_channels_arg(getattr(args, "side_channels", None))   # stops on a bad adduct, before any work
     with PG.open_progress(f"peaky \u00b7 batch {args.batch}", flag=args.progress) as prog:
@@ -435,21 +499,28 @@ def cmd_batch(args) -> None:
                            config=args.reagent_config, k_min=args.k_min,
                            k_max=args.k_max, min_gain=args.min_gain,
                            residual=args.residual,
-                           residual_min_x_edge=args.residual_min_x_edge,
+                           bright_sn=args.bright_sn, targeted=args.targeted,
                            residual_min_cps=args.residual_min_cps,
                            residual_k_max=args.residual_k_max,
-                           episodes=args.episodes, episode_min_x_edge=args.episode_min_x_edge,
+                           episodes=args.episodes,
                            k_episode_max=args.k_episode_max,
                            episode_evidence=args.episode_evidence,
+                           evidence_topup=getattr(args, "evidence_topup", False),
+                           evidence_topup_tof=getattr(args, "evidence_topup_tof", False),
                            occurrence_min=args.occurrence_min,
                            height_cutoff_x_edge=args.height_cutoff_x_edge,
                            height_cutoff_cps=args.height_cutoff, n_jobs=args.jobs,
                            side_channels=side,
                            rolling_centre=getattr(args, "rolling_centre", False),
+                           trace_label_order=getattr(args, "trace_label_order", "files"),
                            trace_first=getattr(args, "trace_first", False),
                            resolving_power=getattr(args, "resolving_power", None),
                            trace_episodes=getattr(args, "trace_episodes", False),
                            corroborate=list(getattr(args, "corroborate", []) or []),
+                           **({"cross_set_strict": True} if getattr(args, "cross_set_strict", False) else {}),
+                           # the scope only when it is not the default: a record without it reads "row"
+                           **({"cross_set_strict_scope": args.cross_set_strict_scope}
+                              if getattr(args, "cross_set_strict_scope", None) not in (None, "row") else {}),
                            tof_flag_mz=getattr(args, "tof_flag_mz", None),
                            mass_axis=getattr(args, "mass_axis", "auto"),
                            axis_fingerprints=getattr(args, "axis_fingerprints", "auto"),
@@ -457,7 +528,13 @@ def cmd_batch(args) -> None:
                            lists=getattr(args, "lists", None),
                            tier_calibration=getattr(args, "tier_calibration", None),
                            tier_calibration_lent=getattr(args, "tier_calibration_lent", False),
-                           isotopologue_rows=not getattr(args, "no_isotopologue_gate", False), log=prog,
+                           **({"tier_calibration_force": True} if getattr(args, "tier_calibration_force", False)
+                              else {}),
+                           context=getattr(args, "context", None),
+                           isotopologue_rows=not getattr(args, "no_isotopologue_gate", False),
+                           slice_above=getattr(args, "slice_above", SL.SLICE_ABOVE_MIN),
+                           slice_min=getattr(args, "slice_min", SL.SLICE_MIN),
+                           refresh_slice_cache=getattr(args, "refresh_slice_cache", False), log=prog,
                            **_sidelobe_cfg(args))
         # the window's final numbers come from the RETURNED summary, never from
         # parsing the log -- exact by construction.
@@ -476,6 +553,10 @@ def cmd_batch(args) -> None:
 
 
 def cmd_pool(args) -> None:
+    _apply_universe_flags(args)
+    if getattr(args, "cross_set_strict", False) or getattr(args, "cross_set_strict_scope", None):
+        sys.exit("peaky pool: --cross-set-strict (and --cross-set-strict-scope) is refused -- pool takes no --corroborate source, so the "
+                 "switch would decide nothing. Use it on `peaky batch` with --corroborate RUN_DIR.")
     _require_creds()
     from peaky import pipeline as PL
     from peaky import progress as PG
@@ -490,19 +571,25 @@ def cmd_pool(args) -> None:
             do_report=not args.no_report,
             per_group_reports=not args.no_group_reports, config=args.reagent_config,
             k_min=args.k_min, k_max=args.k_max, min_gain=args.min_gain,
-            residual=args.residual, residual_min_x_edge=args.residual_min_x_edge,
+            residual=args.residual, bright_sn=args.bright_sn, targeted=args.targeted,
             residual_min_cps=args.residual_min_cps, residual_k_max=args.residual_k_max,
+            episodes=args.episodes, k_episode_max=args.k_episode_max,
+            k_episode_group_max=args.k_episode_group_max, episode_scope=args.episode_scope,
+            episode_evidence=args.episode_evidence, episode_full_search=args.episode_full_search,
+            evidence_topup=args.evidence_topup, evidence_topup_tof=args.evidence_topup_tof,
             occurrence_min=args.occurrence_min,
             height_cutoff_x_edge=args.height_cutoff_x_edge,
             height_cutoff_cps=args.height_cutoff, n_jobs=args.jobs,
             side_channels=side,
             rolling_centre=getattr(args, "rolling_centre", False),
+            trace_label_order=getattr(args, "trace_label_order", "files"),
             tof_flag_mz=getattr(args, "tof_flag_mz", None),
             mass_axis=getattr(args, "mass_axis", "auto"),
             axis_fingerprints=getattr(args, "axis_fingerprints", "auto"),
             axis_fingerprint_dir=getattr(args, "axis_fingerprint_dir", None),
             tier_calibration=getattr(args, "tier_calibration", None),
             tier_calibration_lent=getattr(args, "tier_calibration_lent", False),
+            **({"tier_calibration_force": True} if getattr(args, "tier_calibration_force", False) else {}),
             isotopologue_rows=not getattr(args, "no_isotopologue_gate", False), log=prog,
             **_sidelobe_cfg(args))
         prog.finish((res.get("assign") or {}).get("summary"))
@@ -561,10 +648,31 @@ def cmd_relevel(args) -> None:
         rec = CF.load(args.tier_calibration) if args.tier_calibration else None
         if args.tier_calibration_lent and rec is None:
             sys.exit("[relevel] --tier-calibration-lent needs --tier-calibration PATH")
-        out = CF.relevel_run(args.run_dir, rec, out_dir=args.out, lent_ok=args.tier_calibration_lent, log=print)
+        force = bool(getattr(args, "tier_calibration_force", False))
+        if force and rec is None:
+            sys.exit("[relevel] --tier-calibration-force needs --tier-calibration PATH")
+        from peaky.assignment.levels import universe as UV
+        ukw = dict(universe=getattr(args, "universe", None), universe_roles=getattr(args, "universe_roles", None),
+                   level_options=_level_options_arg(args) or None)
+        if getattr(args, "names_only", False):
+            if rec is not None:
+                sys.exit("[relevel] --names-only re-names the run's own levels: no --tier-calibration")
+            if getattr(args, "partner", None) or getattr(args, "without_partner", False):
+                sys.exit("[relevel] --names-only re-derives no level: no --partner / --without-partner")
+            out = CF.rename_run(args.run_dir, out_dir=args.out, log=print, **ukw)
+            print(f"[relevel] names-only -> {args.out} ({out['n_pairs']} pairs; {out['n_level_changed']} moved; "
+                  f"universe {(out.get('universe') or {}).get('version')})")
+            return
+        out = CF.relevel_run(args.run_dir, rec, out_dir=args.out, lent_ok=args.tier_calibration_lent, log=print,
+                             hc0_table=getattr(args, "hc0_table", None), **ukw,
+                             partner=getattr(args, "partner", None) or None,
+                             without_partner=bool(getattr(args, "without_partner", False)),
+                             **({"force": True} if force else {}))
     except CF.CalibrationError as e:
         sys.exit(f"[relevel] {e}")
     print(f"[relevel] -> {args.out} ({out['n_pairs']} pairs; read as {out['read_as']}"
+          + (" (FORCED: the transfer check's refusal overridden)" if (out.get("transfer") or {}).get("overridden")
+             else "")
           + (f"; {out['reason']}" if out["reason"] else "") + ")")
 
 
@@ -2016,12 +2124,18 @@ def cmd_mcp(args) -> None:
     server-side; only small tool results cross the MCP boundary."""
     _require_creds()
     from peaky import mcp_server
+    from peaky.assignment import reflists as RL
+    # assign_sample / run_batch start NEW runs and take no --list-roles: names only, as `peaky assign | batch | pool`
+    # without the flag; set for the server and its workers, recorded by every run
+    os.environ[RL.LIST_ROLES_ENV] = RL.CLI_DEFAULT_LIST_ROLES
     # Banner on STDERR: on the stdio transport stdout carries JSON-RPC frames
     # only — a stray line there can corrupt the MCP protocol stream.
     where = "" if args.transport == "stdio" else f" at {args.host}:{args.port}"   # stdio binds no port
     print(f"[mcp] peaky MCP server on {args.transport}{where} (Ctrl-C to stop)", file=sys.stderr)
     print("[mcp] tools: health, list_workspaces/datasets/batches/samples, "
           "certify_neutrals, assign_sample, run_batch, job_status, list_jobs",
+          file=sys.stderr)
+    print(f"[mcp] list roles: {RL.CLI_DEFAULT_LIST_ROLES} (names only: the lists never steer assignment)",
           file=sys.stderr)
     mcp_server.serve(host=args.host, port=args.port, transport=args.transport)
 
@@ -2046,54 +2160,94 @@ def _add_selection_args(sp) -> None:
                          f"{SS.MIN_GAIN * 100:g}%%)")
     # the residual stage (sampling.py, THE RESIDUAL STAGE): a second, targeted
     # selection after the cover's merge, over the bins no assigned file holds
+    sp.add_argument("--bright-sn", type=float, default=SS.BRIGHT_SN, metavar="SN",
+                    help="THE COVERAGE RULE: every m/z unit that reaches this S/N (the line scorer's: "
+                         "the server's S/N where the file's column passes the banded test, else the "
+                         f"counting S/N) in any spectrum is held in an assigned spectrum where it is "
+                         f"bright, or named with its reason in batch_summary.json['selection']['rule'] "
+                         f"(default {SS.BRIGHT_SN:g})")
     sp.add_argument("--residual", action=argparse.BooleanOptionalAction,
                     default=SS.RESIDUAL_DEFAULT,
-                    help="after the cover is assigned and merged, target the bins that are "
-                         "in NO assigned file, unexplained by the whole-batch stamp and "
-                         "bright somewhere (see --residual-min-x-edge): the fewest extra "
-                         "samples in which each such bin stands at >= "
+                    help="after the cover is assigned and merged, target the units that are bright "
+                         "(--bright-sn) somewhere but bright in NO assigned file, unexplained by the "
+                         "whole-batch stamp and not confirmed sidelobes: the fewest extra samples in "
+                         "which each such unit is bright at >= "
                          # argparse %-expands help text, so a literal percent is %%
-                         f"{SS.RESIDUAL_FRAC_OF_MAX * 100:g}%% of its maximum are assigned too, "
+                         f"{SS.RESIDUAL_FRAC_OF_MAX * 100:g}%% of its maximum S/N are assigned too, "
                          "and the merge, the trace reconciliation and the time-series "
                          "stamp include them (merged rows carry `stage` = cover | "
                          f"residual). {'ON' if SS.RESIDUAL_DEFAULT else 'OFF'} by default; "
                          "--no-residual reproduces the cover-only run exactly.")
-    sp.add_argument("--residual-min-x-edge", type=float, default=SS.RESIDUAL_MIN_X_EDGE,
-                    help="brightness floor of the residual stage: a bin is targeted only if "
-                         "somewhere in the batch it reaches this multiple of THAT sample's "
-                         f"noise edge (default {SS.RESIDUAL_MIN_X_EDGE:g}; raised to the "
-                         "run's own admission-gate multiple when that is higher, so no "
-                         "sample is assigned for a bin its gate would drop)")
+    sp.add_argument("--targeted", action=argparse.BooleanOptionalAction, default=SS.TARGETED_DEFAULT,
+                    help="assign the extra picks (the episode stage's files, the residual stage's files, a "
+                         "selected time slice) TARGETED: each searches formulas only around the units it was "
+                         "picked for (their isotope envelope and channel partners), every peak of the file "
+                         "still visible to the scoring; the cover's files stay full runs. "
+                         f"{'ON' if SS.TARGETED_DEFAULT else 'OFF'} by default; --no-targeted assigns every "
+                         "pick in full")
+    sp.add_argument("--residual-min-x-edge", action=_Retired, help=argparse.SUPPRESS,
+                    replacement="--bright-sn (the residual stage's floor is the coverage rule's S/N, not an "
+                                "edge multiple)")
     sp.add_argument("--residual-min-cps", type=float, default=None,
-                    help="ABSOLUTE floor for the residual stage in cps (overrides "
-                         "--residual-min-x-edge; default: none, edge-relative)")
+                    help="an ABSOLUTE floor for the residual stage in cps: a target's maximum must "
+                         "also reach it (default: none)")
     sp.add_argument("--residual-k-max", type=int, default=SS.RESIDUAL_K_MAX,
-                    help="budget of the residual stage: at most this many extra samples "
-                         f"(default {SS.RESIDUAL_K_MAX}); a stage that hits it while still "
-                         "gaining is recorded in batch_summary.json['selection']['residual']")
+                    help="optional safety cap on the residual stage's extra samples (default: none). "
+                         "A cap that leaves a bright target out breaks the coverage rule and is flagged "
+                         "in batch_summary.json['selection']['residual'] and ['rule']")
 
 
-def _add_episode_args(sp) -> None:
+class _Retired(argparse.Action):
+    """A flag that no longer exists: using it stops with what replaced it (`replacement=`)."""
+
+    def __init__(self, option_strings, dest, replacement: str = "", **kw):
+        kw.setdefault("nargs", "?")
+        super().__init__(option_strings, dest, **kw)
+        self.replacement = replacement
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error(f"{option_string} was retired with the coverage rule: use {self.replacement}")
+
+
+def _add_slice_args(sp) -> None:
+    """The long-file time-slice knobs (batch/slices.py, docs/SAMPLING.md §3f): `batch` only. A file longer than
+    --slice-above joins the coverage rule as --slice-min slices beside its average (assign_batch.run)."""
+    from peaky.batch import slices as _SL
+
+    sp.add_argument("--slice-above", type=float, default=_SL.SLICE_ABOVE_MIN, metavar="MIN",
+                    help="a file (sample item) longer than MIN minutes is cut into time slices of --slice-min "
+                         f"minutes, each a virtual sample read from the server's per-peak time series "
+                         f"(default {_SL.SLICE_ABOVE_MIN:g}; 0 = off). The slices join the coverage rule "
+                         "beside the file average: a unit bright only in a slice is assigned from that slice")
+    sp.add_argument("--slice-min", type=float, default=_SL.SLICE_MIN, metavar="MIN",
+                    help=f"length of a time slice in minutes (default {_SL.SLICE_MIN:g}; 0 = off); a tail "
+                         f"under {_SL.SLICE_TAIL_MIN_FRAC:g} of a slice joins the last slice")
+    sp.add_argument("--refresh-slice-cache", action="store_true",
+                    help="discard the cached slice reads and the time-series ledger's refusals of every sliced "
+                         "sample and read them again (the cache is otherwise kept while the server's peak list "
+                         "of the sample is unchanged)")
+
+
+def _add_episode_args(sp, *, default: bool) -> None:
     """The episode stage's switch, coverage threshold and optional cap (sampling.py, THE EPISODE STAGE): `batch`
-    only (the pooled path assigns the pool's own selection)."""
+    (on by default, sampling.EPISODE_DEFAULT) and `pool` (off, sampling.EPISODE_POOL_DEFAULT;
+    `_add_pool_episode_args` adds the pool's per-group cap and scope)."""
     from peaky.batch import sampling as SS
 
     sp.add_argument("--episodes", action=argparse.BooleanOptionalAction,
-                    default=SS.EPISODE_DEFAULT,
+                    default=default,
                     help="right after the cover, give every short bright EPISODE of the batch "
-                         "(bins present in 3 to max(19, 1%% of the samples) samples, "
-                         f"lift >= {SS.EPISODE_MIN_LIFT:g}, peak >= {SS.EPISODE_BRIGHT_X_EDGE:g}x the "
-                         "sample's noise edge, grouped by time overlap) that holds a bin peaking at >= "
-                         "--episode-min-x-edge its peak sample, that bin's own peak sample and up to "
+                         "(units present in 3 to max(19, 1%% of the samples) samples, "
+                         f"lift >= {SS.EPISODE_MIN_LIFT:g}, detected at S/N >= {SS.EPISODE_BRIGHT_SN:g} at their "
+                         "peak, grouped by time overlap) that holds a unit peaking at S/N >= "
+                         "--bright-sn its peak sample, that unit's own peak sample and up to "
                          f"{SS.EPISODE_NEIGHBOURS} neighbours, assigned with the cover's files "
                          "(tables/episodes.csv; per-file rows flagged `episode`). "
-                         f"{'ON' if SS.EPISODE_DEFAULT else 'OFF'} by default; --no-episodes "
-                         "reproduces the run without the stage exactly.")
-    sp.add_argument("--episode-min-x-edge", type=float, default=SS.EPISODE_MIN_X_EDGE, metavar="X",
-                    help="the episode stage's coverage rule: every episodic bin whose peak reaches "
-                         f"X times that sample's noise edge (default {SS.EPISODE_MIN_X_EDGE:g}) has its "
-                         "peak spectrum assigned, with its episode's peak file and up to "
-                         f"{SS.EPISODE_NEIGHBOURS} neighbours; no budget (fainter bins may be lost)")
+                         + ("ON by default here; --no-episodes reproduces the run without the stage exactly."
+                            if default else
+                            "OFF by default here (--episodes opts in); --no-episodes is the default run."))
+    sp.add_argument("--episode-min-x-edge", action=_Retired, help=argparse.SUPPRESS,
+                    replacement="--bright-sn (an episodic unit qualifies at the coverage rule's S/N)")
     sp.add_argument("--k-episode-max", type=int, default=SS.K_EPISODE_MAX, metavar="N",
                     help="optional safety cap on the files the episode stage adds (default: none). "
                          "A cap that leaves a wanted file out breaks the coverage rule and is flagged "
@@ -2106,6 +2260,45 @@ def _add_episode_args(sp) -> None:
                          "(an isotope line read against it, a rival an isotope fact favours, a hold; never the "
                          "mass window); 'strict' -- Candidate on any failed clause. A Candidate that passes is "
                          "promoted in every mode")
+
+
+def _add_topup_args(sp, *, default: bool) -> None:
+    """The evidence top-up stage's switches (batch/topup.py): `pool` (on by default) and `batch` (off)."""
+    sp.add_argument("--evidence-topup", action=argparse.BooleanOptionalAction, default=default,
+                    help="after the residual stage, give every merged line the files its evidence-level isotope "
+                         "test needs: a line testable in fewer than the levels' file minimum is searched "
+                         "(targeted) in the files where THAT line is brightest, in descending order of its own "
+                         "S/N, until the test has its files or no further file holds it; no file budget "
+                         "(tables/evidence_topup.csv, selected_samples role 'topup', batch_summary.json "
+                         "['selection']['evidence_topup']). A memory guard stops it only as a crash guard, with "
+                         f"a WARNING. {'ON' if default else 'OFF'} by default here; --no-evidence-topup "
+                         "reproduces the run without the stage exactly.")
+    sp.add_argument("--evidence-topup-tof", action="store_true", default=False,
+                    help="also run the evidence top-up on a TOF-class batch with a fitted mass axis (off by "
+                         "default: a targeted TOF read is not evidence at the decoy level measured)")
+
+
+def _add_pool_episode_args(sp) -> None:
+    """The POOLED episode stage's extra knobs (sampling.py, THE POOLED EPISODE STAGE), beside
+    `_add_episode_args` (whose --k-episode-max is then the pool's total cap)."""
+    from peaky.batch import sampling as SS
+
+    sp.add_argument("--k-episode-group-max", type=int, default=SS.K_EPISODE_GROUP_MAX, metavar="N",
+                    help="optional cap on the files the episode stage adds PER GROUP (default: none; "
+                         "--k-episode-max is the pool's total). Uncapped, a pool of many groups can add "
+                         "many files (each one more file assigned and held in memory). A cap that leaves a wanted file out is "
+                         "flagged in batch_summary.json['selection']['episodes'] (by_group)")
+    sp.add_argument("--episode-scope", choices=SS.POOL_EPISODE_SCOPES, default=SS.POOL_EPISODE_SCOPE,
+                    help="where the pool's episodes are found: 'group' (each group's own spectra, as its "
+                         "batch; the default), 'pool' (the whole pool in one time order: a line in a few spectra of "
+                         "several groups counts as episodic there) or 'both' (the groups, then the pool over "
+                         "the units no group holds). 'pool' and 'both' run one episode universe over EVERY "
+                         "pool row: about 5x the memory of 'group' at that step (several GB on a pool of "
+                         "~10 M rows; the run log warns above 2 M rows)")
+    sp.add_argument("--episode-full-search", action="store_true", default=False,
+                    help="assign the episode picks in full (every peak searched, as a cover file) instead of "
+                         "targeted on the units each newly holds plus its episodes' units (the batch's way, "
+                         "the default). A line the cover already holds is then read in the episode files too")
 
 
 def _auto_or_float(v: str):
@@ -2128,6 +2321,52 @@ def _add_rolling_flag(p) -> None:
                         "per ion, as before")
 
 
+def _add_cross_set_strict_flag(p) -> None:
+    p.add_argument("--cross-set-strict", dest="cross_set_strict", action="store_true",
+                   help="only NARROWS the default cross set: a TOF-class --corroborate run dir counts a "
+                        "neutral for the merge vote only when the default rule holds it AND it has a "
+                        "fact of its own on a merged row it holds Assigned (never one at the merged level 5b): "
+                        "an in-band 37Cl / 81Br line of an element E the NEUTRAL carries that is the neutral's "
+                        "-- the neutral holds more than half of the ion's atoms of E, or the line substitutes "
+                        "more atoms of E than the reagent adduct supplies (a 2x81Br line of a mono-bromo "
+                        "neutral's [M+Br]- ion counts, its single 81Br line does not: the reagent could have "
+                        "made it) -- or a curated-list identity of the merged row (a NAMED 'reflist:' or "
+                        "'registry:' entry ('<id> = <name>') of the merged ledger's context column that the "
+                        "levels' listed-token rule counts: an active lift-role source (the roles the partner "
+                        "run recorded), not a generic registry label; a class entry, a generic label and an "
+                        "entry of a count-role or unmapped list never count; the row needs a level of its own, not "
+                        "'reagent' or 'NA', on a pair with no Assigned "
+                        "5b row; a per-file level never counts; it never adds a neutral the default rule "
+                        "lacks). The run's own vote is unchanged. Recorded, with its scope, the members it "
+                        "kept, the neutrals it dropped from the final set (with each source's reason), the "
+                        "sources it could not class or read in full, each with the rule it was read by "
+                        "(read_by): 'default rule' (no width model, an Orbitrap class), 'stored levels' (no "
+                        "per-file ledger with a role column), 'strict rule, lines "
+                        "only' (no evidence_level column, or one blank on every Assigned row) or "
+                        "'strict rule, no curated lists' "
+                        "(no context column), the neutrals of the sources it did not judge by name, and the "
+                        "list roles each judged source was read with, in "
+                        "batch_summary and the run manifest only when on. A TOF-class partner whose "
+                        "merged_ledger.csv is missing, empty or lacks the tier / neutral_formula / adduct column, "
+                        "or whose recorded list roles are damaged, is refused before any work. Needs "
+                        "--corroborate; refused on "
+                        "`peaky pool`. Off (default) = as before")
+    p.add_argument("--cross-set-strict-scope", dest="cross_set_strict_scope", choices=("row", "neutral"),
+                   default=None,
+                   help="with --cross-set-strict only: 'row' (default) -- the merged row that carries the "
+                        "neutral's own line must itself be Assigned; 'neutral' -- the line may sit on any "
+                        "adduct of a neutral the partner holds Assigned on some adduct")
+
+
+def _add_trace_label_order_flag(p) -> None:
+    p.add_argument("--trace-label-order", choices=("files", "vote"), default="files",
+                   help="which label keeps a trace where several merged rows land on one: 'files' "
+                        "(default) ranks the merged row's file count first; 'vote' ranks as the merge's "
+                        "vote ranks ions (regular reading, evidence class, files carrying the ion, ...); "
+                        "under 'vote' batch_summary.json traces records where the two orders keep "
+                        "different labels (n_label_differs, label_differs, label_differs_truncated)")
+
+
 def _add_corroborate_flag(p) -> None:
     p.add_argument("--corroborate", action="append", default=[], metavar="SOURCE",
                    help="a run dir, an out-dir holding one run, or a ledger CSV of the "
@@ -2135,7 +2374,10 @@ def _add_corroborate_flag(p) -> None:
                         "repeatable. It feeds the merge vote's evidence class and (Orbitrap "
                         "run dirs) the other-source partner tag, which never unlocks an "
                         "evidence level but can anchor the series exclusion that lifts a "
-                        "pair out of 5a (docs/EVIDENCE_LEVELS.md). A single sample has neither: "
+                        "pair out of 5a (docs/EVIDENCE_LEVELS.md). On a TOF batch the first "
+                        "TOF-class run dir is the same instrument's other reagent channel on "
+                        "the same air: it registers the TOF axis and gives the cross fact "
+                        "(docs/EVIDENCE_LEVELS.md section 1.3). A single sample has neither: "
                         "`peaky assign` records it and ignores it")
 
 
@@ -2158,10 +2400,12 @@ def _add_side_channels_flag(p) -> None:
 def _side_channels_arg(values):
     """The `--side-channels` values as the cfg stores them: None (flag not given:
     the profile decides), () for `none`, else the tuple of adducts -- each one a
-    channel the server can score (`io_mascope.ADDUCT_TO_MECH`), or the command
-    stops naming the ones it can take."""
+    channel the server can score (`io_mascope.ADDUCT_TO_MECH`) or an acid-cluster
+    decomposition channel (`chemistry.ACID_CLUSTER_CHANNELS`, opened per file on
+    evidence), or the command stops naming the ones it can take."""
     if values is None:
         return None
+    from peaky.chem import chemistry as C
     from peaky.chem import profiles
     from peaky.io import io_mascope as IO
 
@@ -2170,10 +2414,10 @@ def _side_channels_arg(values):
         if len(words) > 1:
             sys.exit("--side-channels: 'none' closes every side channel; give it alone")
         return ()
-    bad = [w for w in words if w not in IO.ADDUCT_TO_MECH]
+    bad = [w for w in words if w not in IO.ADDUCT_TO_MECH and w not in C.ACID_CLUSTER_CHANNELS]
     if bad:
         sys.exit(f"--side-channels: no server mechanism for {', '.join(bad)}; a side channel is "
-                 f"one of {', '.join(IO.ADDUCT_TO_MECH)} (or 'none')")
+                 f"one of {', '.join(list(IO.ADDUCT_TO_MECH) + list(C.ACID_CLUSTER_CHANNELS))} (or 'none')")
     return profiles._side_tuple(words)
 
 
@@ -2208,6 +2452,29 @@ def _add_sidelobe_flag(p) -> None:
                         "'sidelobe_guard'). No effect off an Orbitrap")
 
 
+def _add_iso_child_owner_flag(p) -> None:
+    p.add_argument("--iso-child-owner", action="store_true", default=False,
+                   help="attach an arbitration winner's isotope lines only to a peak that holds that winner's "
+                        "ion formula; a line attached in one commit_winners call keeps its first parent, and "
+                        "lines are taken best parent eff_score first (PassConfig.iso_child_owner; the run "
+                        "manifest records it; a single-file run's stats add iso_child_owner_counts: the "
+                        "lines not attached, by reason). Covers commit_winners' children only, one call at a time: a "
+                        "line can still move between pass-3 families or halogen sets and between passes, the "
+                        "other attaching routes are not covered, and a parent's isotopologues list still names "
+                        "every scored line. Default off: any M0 on the parent peak takes them")
+
+
+def _add_stable_ties_flag(p) -> None:
+    p.add_argument("--stable-ties", action="store_true", default=False,
+                   help="sort exactly equal eff_scores stably, so the input order decides a tie "
+                        "(PassConfig.stable_ties; the run manifest records it; a single-file run's stats add "
+                        "stable_ties_counts: the rows in an exact eff_score tie, per sort). "
+                        "Covers the eff_score sorts of "
+                        "arbitration and commit_winners only, not the ion_score sorts of the isotope-gated "
+                        "recovery and the reference-list rescue. Default off: the order among exact ties is "
+                        "the installed pandas / numpy quicksort's")
+
+
 def _add_iso_response_flag(p) -> None:
     p.add_argument("--iso-response", dest="iso_response", choices=("auto", "area", "off"), default=None,
                    help="how an Orbitrap-class run reads its isotope lines (PassConfig.iso_response): 'auto' "
@@ -2216,6 +2483,149 @@ def _add_iso_response_flag(p) -> None:
                         "reads low in the summed peak list); 'area' by area against the natural abundance; "
                         "'off' by height against the natural abundance (as 0.10.0b1 reads them). The per-file stats "
                         "record 'iso_response'. No effect off an Orbitrap")
+
+
+def _level_options_arg(args) -> dict:
+    """--level-options parsed ('k=v,...' -> {k: v}) and checked before any run starts (levels.universe.text_problems):
+    an item that is not k=v, an option given twice with different values, an unknown key, a retired option
+    (levels.naming.RETIRED_OPTIONS: cluster_split) and a value outside levels.naming.LEVEL_OPTION_VALUES exit with
+    ONE message naming every problem."""
+    from peaky.assignment.levels import universe as UV
+    opts, probs = UV.text_problems(getattr(args, "level_options", None))
+    if probs:
+        sys.exit("[level-options] " + "; ".join(probs))
+    return opts
+
+
+def _add_iso_merge_flag(p) -> None:
+    p.add_argument("--iso-merge", dest="iso_merge", action="store_true", default=False,
+                   help="score the predicted isotope lines one picked peak holds as one line (PassConfig.iso_merge): "
+                        "sub-lines of one nominal mass that the run's width model cannot separate (81Br / 37Cl, "
+                        "13C2 / 18O, 13C / 15N ...) are merged into one line at the apex of the members' summed "
+                        "profile (apex m/z, apex height as the share; in every read mode, for an area read the "
+                        "stated approximation) before matching, instead of each being matched alone to the one merged peak and "
+                        "charged as absent. Without a width model the merge reads an Orbitrap at R 240 000 at "
+                        "m/z 200. Default off (every predicted line matched alone); the per-file stats record "
+                        "'iso_merge'")
+
+
+def _add_iso_absence_flags(p) -> None:
+    p.add_argument("--iso-absence-pdet", dest="iso_absence_pdet", choices=("off", "on"), default=None,
+                   help="on an Orbitrap-class run, weight a predicted isotope line the fit charges as absent by its "
+                        "detection probability at its predicted S/N (natural share x the M0's S/N; an Orbitrap "
+                        "detection curve, half detected at S/N ~5.9) instead of its full share "
+                        "(PassConfig.iso_absence_pdet): a charge can only fall, and only where the S/N-3 gate "
+                        "charges today. Default off; other classes: not applied. The per-file stats record "
+                        "'iso_absence_pdet' when on")
+    p.add_argument("--iso-absence-reagent-line", dest="iso_absence_reagent_line", choices=("off", "on"),
+                   default=None,
+                   help="on a TOF-class run, leave the reagent's own heavy-halogen line (81Br of [M+Br]- for a "
+                        "Br-free neutral; 37Cl of [M+Cl]- likewise) out of the score when it has no matched peak, "
+                        "the fit charges it, and a picked peak no line of the envelope matched (one in the line's "
+                        "own window included), at least as tall as the line's predicted height, lies within 1 FWHM "
+                        "of the run's width model; under --iso-merge only a merged line whose heavy-halogen member "
+                        "carries >= 0.90 of its share "
+                        "(PassConfig.iso_absence_reagent_line). A neutral's own halogen line is never left out. "
+                        "Default off; other classes: not applied. The per-file stats record "
+                        "'iso_absence_reagent_line' when on")
+
+
+def _add_universe_flags(p, *, assign: bool) -> None:
+    """--universe / --universe-roles / --level-options (and on an assignment --list-roles / --reproduce)."""
+    p.add_argument("--universe", default=None, metavar="V|PATH|none",
+                   help="the name universe the levels read (an installed version, a bundle dir, or 'none'); "
+                        "default: the newest installed build (a relevel: the run's recorded version)")
+    p.add_argument("--universe-roles", dest="universe_roles", default=None, metavar="TOML",
+                   help="a roles override merged over data/universe/sources.toml (recorded in the run)")
+    p.add_argument("--level-options", dest="level_options", default=None, metavar="k=v,...",
+                   help="level options (tof_3c_base=4a|4b, inpass_listed=active|all, row_open=on|off, "
+                        "hc0_g6=require|ignore, rule=universe|legacy, hc0_routes=on|off, "
+                        "hc0_vk=on|off, hc0_step1=on|off, hc0_rownull=a_class|r_class|r_tw, "
+                        "own_line_open=on|off (on a urea or EasyIC run a zero-budget Cl opens per row on its own "
+                        "37Cl line where the HC0 table is absent or refused as a whole; row_open=off turns it off too), "
+                        "series_name_hold=on|off (a CH2 series member, >= 4 members, takes no 3c from one named "
+                        "compound), br_own_line_open=on|off (inside own_line_open, on the same runs: a zero-budget Br "
+                        "opens per row on its own merged 81Br / 37Cl lines), label_alone_4b=on|off (on: a pinned reading "
+                        "whose only 4a fact is the 15N label reads 4b), cluster_partner=on|off (off by default: on the "
+                        "plain urea profile of an Orbitrap run a urea cluster open only against its covalent X+urea "
+                        "[M+H]+ reading, and held by nothing else, is settled by its [M+H]+ partner at 4b or better "
+                        "whose time series correlates, after the internal pass so no other row moves), "
+                        "cluster_partner_min_r=<a number in (0, 1]> (default 0.9), cluster_partner_min_points=<an integer "
+                        "from 3 to 1000000> (default 30), cluster_partner_r=cm|raw (default cm: the r with the common "
+                        "trend removed; raw: the r of log heights, kept for comparison); not changed by relevel "
+                        "--names-only; "
+                        "cluster_split is retired and refused)")
+    if assign:
+        p.add_argument("--list-roles", dest="list_roles", default=None, metavar="on|off|none|PARTS",
+                       help="the lists' assignment-time roles: off (default: names only -- the lists name a pinned "
+                            "formula and never steer assignment; the pass-0 registry keeps its roles), on (lists act "
+                            "as prior, exemption, rescue and re-arbitration), none (no pass 0, no list), or parts "
+                            "prior=0,rescue=1,... over on; 'legacy' only with --reproduce RUN")
+        p.add_argument("--reproduce", default=None, metavar="RUN",
+                       help="the old run (pre-switch, no list_roles in its batch_summary) that --list-roles legacy "
+                            "reproduces (refused without --list-roles legacy)")
+
+
+def _apply_universe_flags(args) -> None:
+    """Validate the universe / list-roles flags and hand them to this process and its workers (environment)."""
+    import json
+    import os
+    from peaky.assignment import reflists as RL
+    from peaky.assignment.levels import universe as UV
+    from peaky.lists.universe import schema as SCH
+    spec = getattr(args, "list_roles", None)
+    rep = getattr(args, "reproduce", None)
+    if rep and spec != "legacy":
+        # --reproduce names a pre-switch run, which only 'legacy' reproduces: never a names-only (or other) run
+        # recorded as its reproduction
+        raise SystemExit("--reproduce RUN reproduces a pre-switch run with --list-roles legacy only: give "
+                         f"--list-roles legacy (got {spec or 'no --list-roles'})")
+    from peaky.io import replay as RP
+    if hasattr(args, "list_roles") and not spec and RP.replaying():
+        # a replay record is in force ($PEAKY_REPLAY_DIR, the env route): the record's own --list-roles applies, and
+        # a record made before the names-only default holds none -- the default would be an environment miss
+        rec = (RP.recorded_steering(os.environ[RP.ENV_REPLAY]) or {}).get(RL.LIST_ROLES_ENV)
+        if rec and rec != RP.PRESENT:
+            os.environ[RL.LIST_ROLES_ENV] = rec
+        else:
+            os.environ.pop(RL.LIST_ROLES_ENV, None)
+    elif hasattr(args, "list_roles") and not spec:
+        # a new assignment run without --list-roles: names only; recorded in the run
+        spec = RL.CLI_DEFAULT_LIST_ROLES
+    if spec or rep:
+        rep_key = None
+        if rep:
+            sp = os.path.join(rep, "batch_summary.json")
+            summ = json.load(open(sp)) if os.path.isfile(sp) else {}
+            if summ.get("list_roles"):
+                raise SystemExit("--reproduce: that run already records its list roles; reproduce it with its own "
+                                 f"preset ({summ['list_roles'].get('preset')})")
+            from peaky.reporting import run_identity as RID
+            try:
+                rep_key = RID.run_key(rep)
+            except RID.NoIdentity as e:
+                raise SystemExit(f"--reproduce: {e}")
+        try:
+            RL.parse_list_roles(spec, reproduce=rep_key, new_run=True)
+        except RL.ListRolesError as e:
+            raise SystemExit(f"[list-roles] {e}")
+        os.environ[RL.LIST_ROLES_ENV] = (spec or "on") + (f"|{rep_key}" if rep_key else "")
+    # one source of truth for this process and the batch workers it spawns (they re-read the environment at
+    # import): a flag sets its variable, an absent flag clears it -- an inherited or stale variable never reaches
+    # the workers while this process runs on the defaults (-j1 and -jN agree)
+    for flag, env, val in (("universe", UV.ENV_SPEC, lambda v: v),
+                           ("universe_roles", UV.ENV_ROLES, os.path.abspath),
+                           ("level_options", UV.ENV_OPTIONS, lambda v: v)):
+        if getattr(args, flag, None):
+            os.environ[env] = val(getattr(args, flag))
+        else:
+            os.environ.pop(env, None)
+    try:
+        UV.configure(spec=getattr(args, "universe", None),
+                     roles=SCH.load(args.universe_roles) if getattr(args, "universe_roles", None) else None,
+                     options=_level_options_arg(args) or None)
+    except SCH.RolesError as e:         # e.g. roles that break the licence rule (schema.check_redistribution)
+        raise SystemExit(f"[universe] {e}")
 
 
 def _add_tier_calibration_flags(p) -> None:
@@ -2229,6 +2639,15 @@ def _add_tier_calibration_flags(p) -> None:
     p.add_argument("--tier-calibration-lent", dest="tier_calibration_lent", action="store_true", default=False,
                    help="allow the --tier-calibration json of ANOTHER reagent of the same polarity and "
                         "instrument class over the same days to be lent ('lent'); never implicit")
+    p.add_argument("--tier-calibration-force", dest="tier_calibration_force", action="store_true", default=False,
+                   help="lend the --tier-calibration json's window to the files whose own core and the batch's "
+                        "pooled core both fall short even when the transfer check refuses it; same reagent, "
+                        "polarity and instrument class only (never across reagents, never with a json whose own "
+                        "core contradicts its stated reagent or polarity: charge signs, adducts, ion = neutral + "
+                        "adduct, and a labelled reagent's label). The refusal is recorded as "
+                        "overridden in batch_summary 'levels_calibration' (read_as 'lent', forced true) and the "
+                        "manifest, with per-m/z-bin flatness and scatter warnings that move no level. Needs "
+                        "--tier-calibration")
 
 
 def _add_isotope_guard_flag(p) -> None:
@@ -2367,6 +2786,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pa = sub.add_parser("assign", help="assign one sample")
     pa.add_argument("--sample-id", required=True)
+    _add_universe_flags(pa, assign=True)
     pa.add_argument("--reagent", default="auto",
                     help="reagent profile: auto | Br | Ur | ... — forces the analyte "
                          "channels + default context ('auto' detects from the sample's "
@@ -2402,12 +2822,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_corroborate_flag(pa)
     _add_tof_flag_arg(pa)
     _add_sidelobe_flag(pa)
+    _add_iso_child_owner_flag(pa)
+    _add_stable_ties_flag(pa)
     _add_iso_response_flag(pa)
+    _add_iso_merge_flag(pa)
+    _add_iso_absence_flags(pa)
     _add_isotope_guard_flag(pa)
     _add_progress_flag(pa)
     pa.set_defaults(func=cmd_assign)
 
     pb = sub.add_parser("batch", help="assign + cluster + Van Krevelen + report for a whole batch")
+    _add_universe_flags(pb, assign=True)
     pb.add_argument("--batch", required=True,
                     help="sample-batch name or id (an exact id or exact name wins; "
                          "a unique substring also works; an ambiguous one is refused, "
@@ -2418,6 +2843,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "matches and stops when none names a reagent)")
     pb.add_argument("--reagent-config", default=None,
                     help="JSON/TOML file registering extra reagent profiles")
+    pb.add_argument("--context", default=None,
+                    help="plausibility context (default = the reagent profile's), e.g. 'clean-chamber' for a "
+                         "precursor + oxidant chamber run with no SO2 / NOx / halogen source")
+    pb.add_argument("--reference-ions", default=None, metavar="CSV",
+                    help="extra formula-certain mass-axis references for this run (a chamber's known products, "
+                         "a calibrant it fed): CSV with neutral, channel, identity, grade, anchor, blend_flag "
+                         "[, reagent]; joins the reagent's shipped table (sets PEAKY_REFERENCE_IONS)")
     pb.add_argument("--lists", default=None, metavar="ID[,ID]",
                     help="reference lists to activate by id, beside the ones the batch / dataset "
                          "names unlock (see `peaky lists show`); else $PEAKY_LISTS")
@@ -2430,16 +2862,26 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--subject", default=None, help="optional subject phrase for the VK title")
     pb.add_argument("--no-report", action="store_true", help="skip the PDF report")
     _add_selection_args(pb)
-    _add_episode_args(pb)
+    from peaky.batch import sampling as _SS
+    _add_episode_args(pb, default=_SS.EPISODE_DEFAULT)
+    from peaky.batch import topup as _TU
+    _add_topup_args(pb, default=_TU.BATCH_DEFAULT)
+    _add_slice_args(pb)
     _add_admission_args(pb)
     _add_side_channels_flag(pb)
     _add_rolling_flag(pb)
+    _add_trace_label_order_flag(pb)
     _add_trace_first_flags(pb)
     _add_corroborate_flag(pb)
+    _add_cross_set_strict_flag(pb)
     _add_tof_flag_arg(pb)
     _add_mass_axis_flag(pb)
     _add_sidelobe_flag(pb)
+    _add_iso_child_owner_flag(pb)
+    _add_stable_ties_flag(pb)
     _add_iso_response_flag(pb)
+    _add_iso_merge_flag(pb)
+    _add_iso_absence_flags(pb)
     _add_isotope_guard_flag(pb)
     _add_isotopologue_flag(pb)
     _add_tier_calibration_flags(pb)
@@ -2449,11 +2891,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "1 = the serial path; env PEAKY_JOBS also honored). Output "
                          "is byte-identical to a serial run.")
     _add_progress_flag(pb)
+    _add_record_flag(pb)
     pb.set_defaults(func=cmd_batch)
 
     pp = sub.add_parser("pool",
                         help="pool many same-chemistry batches (regex) into ONE "
                              "unified ledger + whole-pool report + per-group reports")
+    _add_universe_flags(pp, assign=True)
     pp.add_argument("--batches", required=True,
                     help="REGEX over batch names to pool, e.g. "
                          "'HR-CIMS 100-500.*zone' (matches the per-zone batches "
@@ -2482,13 +2926,23 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--no-group-reports", action="store_true",
                     help="only the whole-pool report; skip the per-group ones")
     _add_selection_args(pp)
+    _add_episode_args(pp, default=_SS.EPISODE_POOL_DEFAULT)
+    _add_pool_episode_args(pp)
+    from peaky.batch import topup as _TU
+    _add_topup_args(pp, default=_TU.POOL_DEFAULT)
     _add_admission_args(pp)
     _add_side_channels_flag(pp)
     _add_rolling_flag(pp)
+    _add_trace_label_order_flag(pp)
     _add_tof_flag_arg(pp)
+    _add_cross_set_strict_flag(pp)
     _add_mass_axis_flag(pp)
     _add_sidelobe_flag(pp)
+    _add_iso_child_owner_flag(pp)
+    _add_stable_ties_flag(pp)
     _add_iso_response_flag(pp)
+    _add_iso_merge_flag(pp)
+    _add_iso_absence_flags(pp)
     _add_isotope_guard_flag(pp)
     _add_isotopologue_flag(pp)
     _add_tier_calibration_flags(pp)
@@ -2721,7 +3175,26 @@ def build_parser() -> argparse.ArgumentParser:
     pRl.add_argument("run_dir")
     pRl.add_argument("--out", required=True, help="the new run dir to write (never the run dir itself)")
     _add_tier_calibration_flags(pRl)
+    _add_universe_flags(pRl, assign=False)
+    pRl.add_argument("--names-only", dest="names_only", action="store_true", default=False,
+                     help="re-name the run's levels by the universe rule from its tables/evidence_levels.csv "
+                          "alone (no pass B; memory-light): only the 3c-by-name step and the universe columns move")
+    pRl.add_argument("--hc0-table", dest="hc0_table", default=None, metavar="DIR",
+                     help="an HC0 table dir (hc0_verdicts.csv + hc0_verdicts.json + hc0_row_evidence.csv) stamped "
+                          "with this run's run_key: copied into --out/tables and read by the per-row element "
+                          "opening (level option row_open)")
+    pRl.add_argument("--partner", "--corroborate", dest="partner", action="append", default=None, metavar="RUN_DIR",
+                     help="the run's --corroborate partner where it is now (repeatable; replaces the recorded "
+                          "sources): re-attached to the levels as the batch attached it. Without it the recorded "
+                          "partner is re-attached, and a recorded partner that is not found refuses")
+    pRl.add_argument("--without-partner", dest="without_partner", action="store_true", default=False,
+                     help="relevel without the run's recorded partner (the same-air cross fact, the partner-"
+                          "registered axis span and other-source partners are then not applied; the relevel "
+                          "records that it did not re-attach it)")
     pRl.set_defaults(func=cmd_relevel)
+
+    from peaky.lists.universe import cli as _UCLI
+    _UCLI.add_parsers(sub)
 
     pL = sub.add_parser("lists", help="reference-list snapshots: pin (lock), verify, show, import a "
                                       "source offline (the only verb that touches the network)")
@@ -2928,6 +3401,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="where to write (default: the --run-dir folder itself)")
     p2.set_defaults(func=cmd_ms2)
 
+    _add_replay_parser(sub)
+
     pm = sub.add_parser("mcp", help="run peaky as an MCP server (ChatGPT Developer "
                                     "Mode / Claude Desktop / Cursor)")
     pm.add_argument("--host", default="127.0.0.1",
@@ -2959,6 +3434,8 @@ def resolve_out_dir(explicit: str | None) -> str:
     if explicit:
         return os.path.expanduser(explicit)
     from peaky.io import io_mascope as IO
+    if os.environ.get("PEAKY_REPLAY_DIR"):    # a replay reads no .env (and so no token)
+        return os.path.expanduser(os.environ.get("PEAKY_OUTPUT_DIR") or "~/peaky-output")
     try:                                  # make PEAKY_OUTPUT_DIR from .env visible
         from dotenv import load_dotenv
         load_dotenv(IO._find_env())
@@ -3053,6 +3530,73 @@ def cmd_install_skill(args) -> None:
     print("Restart Claude Code to pick it up. Re-run after editing SKILL.md.")
 
 
+def _add_record_flag(p) -> None:
+    """`--record [DIR]` (batch): record every server answer the run reads, for an
+    offline `peaky replay` (peaky/io/replay.py, docs/REPLAY.md). OFF by default."""
+    p.add_argument("--record", nargs="?", const="auto", default=None, metavar="DIR",
+                   help="record every server answer the run reads (and the run's arguments) so "
+                        "`peaky replay <run dir>` can rerun it offline: into <run dir>/replay/, or "
+                        "into DIR. Off by default (env PEAKY_RECORD_DIR=auto|DIR does the same)")
+
+
+def _add_replay_parser(sub) -> None:
+    pr = sub.add_parser("replay", help="rerun a recorded batch run offline, from its record "
+                                       "(`peaky batch --record`); no server, no credentials")
+    pr.add_argument("run_dir", help="the recorded run folder (holds replay/, run_manifest.json, "
+                                    "batch_summary.json)")
+    pr.add_argument("--samples", nargs="+", default=None, metavar="ID",
+                    help="replay only these sample ids (comma- or space-separated): the cover is "
+                         "not recomputed, the batch noise edge is preset from batch_summary.json "
+                         "and the residual stage is off")
+    pr.add_argument("--jobs", "-j", type=int, default=None,
+                    help="worker processes (default: the recorded run's)")
+    pr.add_argument("--lenient", action="store_true",
+                    help="count a call the record does not hold, where the run's own handler takes "
+                         "the failure (batch_summary.json['replay'] lists them), instead of stopping "
+                         "at the first; a miss no handler takes -- a merge-only file result, the "
+                         "batch series -- still stops the run")
+    pr.add_argument("--from", dest="record_dir", default=None, metavar="DIR",
+                    help="the record dir (default <run_dir>/replay)")
+    pr.add_argument("--out-dir", default=None,
+                    help="base for the new run folder (default: beside run_dir)")
+    pr.add_argument("--no-report", action="store_true", help="skip the PDF report")
+    pr.add_argument("--merge-only", action="store_true",
+                    help="do not assign the files again: serve each file's recorded assignment "
+                         "result and rerun only the batch stages around them (selection, pooled tier "
+                         "calibration, merge, figures)")
+    pr.set_defaults(func=cmd_replay)
+
+
+def cmd_replay(args) -> None:
+    """Offline rerun of a recorded batch (peaky/io/replay.py): never asks for
+    credentials, never opens a connection."""
+    from peaky.io import replay as RP
+
+    samples = [x for v in (args.samples or []) for x in str(v).split(",") if x.strip()] or None
+    try:
+        out = RP.replay_run(args.run_dir, samples=samples, jobs=args.jobs, lenient=args.lenient,
+                            out_dir=args.out_dir, record_dir=args.record_dir,
+                            report=False if args.no_report else None, merge_only=args.merge_only)
+    except RP.ReplayMiss as m:
+        sys.exit(f"\nREPLAY MISS: {m}\n  The record does not hold an answer this run asked for; "
+                 "the run stopped. --lenient counts misses a handler takes instead.")
+    except RP.ReplayCorrupt as c:
+        sys.exit(f"\nREPLAY RECORD DAMAGED: {c}")
+    except RP.ReplayRefused as c:
+        sys.exit(f"\nREPLAY REFUSED: {c}")
+    except RP.ReplayCacheAccess as c:
+        sys.exit(f"\nREPLAY TOUCHED THE DISK CACHE: {c}")
+    r = out["replay"]
+    if not r or r.get("n_served") is None:
+        sys.exit(f"\nREPLAY INCOMPLETE: {out.get('run_dir')} holds no replay record in batch_summary.json; "
+                 "the run did not say what it served, so its outputs are not confirmed")
+    print(f"\n[replay] done -> {out['run_dir']} ({r.get('mode')}: {r.get('n_served')} answers served, "
+          f"{r.get('n_miss')} missed)")
+    if r.get("lists_differ") and not args.lenient:
+        sys.exit("\nREPLAY DIFFERS: the run activated other reference lists than the recorded run "
+                 f"({r['lists_differ']}); the outputs are written but are not the recorded run's")
+
+
 def _force_utf8_io() -> None:
     """Make stdout/stderr emit UTF-8 regardless of the host console codepage, so a
     non-ASCII character in any output never crashes the CLI with UnicodeEncodeError
@@ -3074,6 +3618,15 @@ def main(argv=None) -> int:
         os.environ["MASCOPE_ENV"] = os.path.expanduser(args.env)
     if args.workspace:
         os.environ["MASCOPE_WORKSPACE"] = args.workspace
+    if getattr(args, "record", None):
+        from peaky.io import replay as RP
+        if args.record != RP.RECORD_AUTO:
+            try:                                          # a record is written by one run only
+                RP.check_record_dir(args.record)
+            except RP.RecordExists as e:
+                print(f"\nRECORD REFUSED: {e}", file=sys.stderr)
+                return 2
+        os.environ["PEAKY_RECORD_DIR"] = args.record     # peaky/io/replay.py: connect() records
     return _run_guarded(lambda: args.func(args))
 
 

@@ -1,4 +1,5 @@
 """Offline tests for passes.py arbitration + commit. Run: python3 tests/test_passes.py"""
+import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -53,10 +54,12 @@ check("_mech_to_adduct 14N nitrate -> [M+NO3]-",
       P._mech_to_adduct({"ion_formula": "C6H5N2O6-", "compound_formula": "C6H5NO3"})
       == "[M+NO3]-")
 # EVERY channel of EVERY registered profile must round-trip through
-# _mech_to_adduct. A channel missing from _DIFF_TO_ADDUCT does not raise -- it hits
-# the `.get(diff, "[M-H]-")` default and is silently written to the ledger as a
+# _mech_to_adduct. The diff table used to be hand-written with a `[M-H]-`
+# default, so a channel missing from it was silently written to the ledger as a
 # DEPROTONATION (found on the first iodide batch: [M+I2]- commits reported as
-# [M-H]-, which also inflated the [M-H]- census). This loop is the guard.
+# [M-H]-, which also inflated the [M-H]- census). The table is now built from
+# chemistry.ADDUCT_SHIFTS and an unkeyed diff raises; this loop pins the
+# composition each profile channel is expected to carry.
 from peaky import profiles as _PRF          # noqa: E402
 from peaky import chemistry as _CH          # noqa: E402
 _ADDUCT_DELTA = {          # ion composition minus neutral composition
@@ -68,6 +71,7 @@ _ADDUCT_DELTA = {          # ion composition minus neutral composition
     "[M-H+I2]-": {"H": -1, "I": 2},   # deprotonated-acid . I2 (mixed-sign diff)
     "[M+CO3]-": {"C": 1, "O": 3}, "[M+H]+": {"H": 1}, "[M+NH4]+": {"N": 1, "H": 4},
     "[M+Na]+": {"Na": 1}, "[M+(CH4N2O)H]+": {"C": 1, "H": 5, "N": 2, "O": 1},
+    "[M+C3H7NH3]+": {"C": 3, "H": 10, "N": 1},   # protonated-propylamine cluster
     "[M]+.": {}, "[M-H]+": {"H": -1},   # EasyIC: charge transfer / hydride off
     # EasyIC methyl loss (the methylsiloxane quantifier channel)
     "[M-CH3]+": {"C": -1, "H": -3},
@@ -412,7 +416,7 @@ check("_family_ok rejects half-integer DBE", not P._family_ok("C8H14NO12", fr))
 # ---------- ranges helper ----------
 from peaky import contexts as X  # noqa: E402
 from peaky import isotopes as ISO  # noqa: E402
-pre = ISO.PrescanResult(has_Br=True, estimated_max_C=12)
+pre = ISO.PrescanResult(estimated_max_C=12)
 # Pass1/2: CHO(N) only -- heteroatoms NEVER auto-added from prescan
 r = P.build_ranges(X.get_context("ambient-air"), pre, include_N=True)
 s = P.ranges_to_string(r)
@@ -440,8 +444,15 @@ check("adduct: carbonate on N/Br neutral",
 check("adduct: superoxide", adduct_of("C5H10O", "C5H10O3-") == "[M+O2]-")
 check("adduct: nitrate", adduct_of("C5H10O", "C5H10NO4-") == "[M+NO3]-")
 check("adduct: electron attachment", adduct_of("C5H10O", "C5H10O-") == "[M]-.")
-check("adduct: unknown diff falls back to [M-H]-",
-      adduct_of("C5H10O", "C5H12NaO5-") == "[M-H]-")
+# an unregistered diff used to fall back to "[M-H]-" -- the silent mislabel that
+# wrote urea / [M+I2]- / propylaminium-cluster commits as deprotonations. It
+# now refuses to guess.
+try:
+    _unk = adduct_of("C5H10O", "C5H12NaO5-")
+except P.UnknownAdductError:
+    _unk = "raised"
+check("adduct: an unregistered diff raises, never falls back to [M-H]-",
+      _unk == "raised", _unk)
 
 # ---------- calibrate + z_of ----------
 cal_led = L.new_ledger(pd.DataFrame({
@@ -633,6 +644,16 @@ s = P.commit_winners(led_d, arb_d, pass_no=1, method="cheminfo+grid",
 check("weak M0 displaced into parent's 81Br child (297.016 case)",
       s["iso_displaced"] == 1 and L.role_of(led_d, "A2") == L.ROLE_ISO
       and led_d.loc[led_d.peak_id == "A2", "parent_peak_id"].iloc[0] == "A1", s)
+# ... and the same with PassConfig.iso_child_owner on (the winner commits, so it owns its line)
+led_do = gate_ledger(["A1", "A2"])
+L.commit_assignment(led_do, "A2", neutral_formula="C6H11NO7Si", adduct="[M+CO3]-",
+                    ion_score=0.60, ppm_error=1.5, pass_no=2, method="gka-series",
+                    confidence="Low (series)", commentary="weak own M0")
+s = P.commit_winners(led_do, arb_d, pass_no=1, method="cheminfo+grid", context="ambient-air",
+                     cfg=dataclasses.replace(cfg_cal, iso_child_owner=True), lock=False, min_raw_score=0.5)
+check("weak M0 displaced into parent's 81Br child, iso_child_owner on",
+      s["iso_displaced"] == 1 and L.role_of(led_do, "A2") == L.ROLE_ISO
+      and led_do.loc[led_do.peak_id == "A2", "parent_peak_id"].iloc[0] == "A1", s)
 # a strong existing M0 is NOT displaced
 led_d2 = gate_ledger(["B1", "B2"])
 L.commit_assignment(led_d2, "B2", neutral_formula="C9H14O4", adduct="[M-H]-",

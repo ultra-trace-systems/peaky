@@ -166,6 +166,92 @@ def test_all():
     assert FAIL == 0, f"{FAIL} checks failed"
 
 
+# --- assignment side: the VK exemption for a formula whose own HC0 pattern opens its halogen set ---
+import dataclasses  # noqa: E402
+
+NALED_LIKE = "C4H7Br2Cl2O4P"           # (H+X)/C = (7 + 4) / 4 = 2.75, over the urea-like upper bound 2.6
+
+
+def _lifted(prof, n_br, n_cl):
+    """A context with its Br / Cl caps lifted to an HC0 set (as the whole-cluster dispatch lifts them)."""
+    return dataclasses.replace(prof, max_Br=max(prof.max_Br, n_br), max_Cl=max(prof.max_Cl, n_cl))
+
+
+def test_t18_the_upper_hc_bound_yields_to_the_formulas_own_hc0_set():
+    p = _lifted(X.get_context("uronium"), 2, 2)
+    keep, why = X.filter_by_profile(NALED_LIKE, p)
+    assert not keep and why == "(H+X)/C=2.75 out of (0.4, 2.6)"
+    assert X.filter_by_profile(NALED_LIKE, p, hc0_sets=frozenset({(2, 2)})) == (True, None)
+    # filter_by_context hands the set through (a profile or a context name)
+    assert X.filter_by_context(NALED_LIKE, p, hc0_sets=frozenset({(2, 2)})) == (True, None)
+    assert not X.filter_by_context(NALED_LIKE, p)[0]
+
+
+def test_t18_the_exemption_is_the_exact_set_and_never_the_empty_one():
+    p = _lifted(X.get_context("uronium"), 2, 2)
+    br2cl1 = "C4H8Br2ClO4P"                                            # (8 + 3) / 4 = 2.75, set (2, 1)
+    keep, why = X.filter_by_profile(br2cl1, p, hc0_sets=frozenset({(2, 2)}))
+    assert not keep and why.startswith("(H+X)/C=2.75 out of (0.4, 2.6)")
+    assert X.filter_by_profile(br2cl1, p, hc0_sets=frozenset({(2, 1)}))[0]
+    # (0, 0) never exempts: a halogen-free over-saturated reading keeps its bound
+    hfree = "C4H11O4P"                                                 # 11 / 4 = 2.75
+    assert not X.filter_by_profile(hfree, p, hc0_sets=frozenset({(0, 0)}))[0]
+
+
+def test_t18_only_the_upper_hc_bound_is_lifted():
+    p = _lifted(X.get_context("uronium"), 2, 2)
+    s = frozenset({(2, 2)})
+    low = "C16H2Br2Cl2"                                                # (2 + 4) / 16 = 0.375 < 0.4
+    keep, why = X.filter_by_profile(low, p, hc0_sets=s)
+    assert not keep and why.startswith("(H+X)/C=0.38 out of (0.4")
+    hio = "C4H7Br2Cl2O8P"                                              # O/C 2.0 > 1.5
+    keep, why = X.filter_by_profile(hio, p, hc0_sets=s)
+    assert not keep and why.startswith("O/C=2.00")
+    # the element budget and the minimum carbon scaffold still bind
+    assert X.filter_by_profile(NALED_LIKE, X.get_context("uronium"), hc0_sets=s) == (False, "Cl=2 > 0")
+    smallc = dataclasses.replace(p, min_C_for={"Br": 5})
+    assert not X.filter_by_profile(NALED_LIKE, smallc, hc0_sets=s)[0]
+
+
+def test_t18_contextprofile_fields_are_pinned():
+    """The exemption adds no ContextProfile field: the dataclass fields enter the replay digests."""
+    assert [f.name for f in dataclasses.fields(X.ContextProfile)] == [
+        "label", "description", "polarity", "h_to_c", "o_to_c", "n_to_c", "dbe_to_c", "max_N", "max_S", "max_P",
+        "max_F", "max_Cl", "max_Br", "max_I", "max_Si", "grid_c_max", "grid_o_max", "min_C_for", "reagent_adducts",
+        "source_solvents", "pass3_families", "nox_skeleton", "small_acid_band", "small_acid_band_strict",
+        "hard_element_budget"]
+
+
+def test_t18_the_whole_cluster_family_is_registered_and_gated():
+    fam = X.CONTAMINANT_FAMILIES["halogen_cluster"]
+    assert fam["iso_gate"] == "Br" and fam["iso_gate_also"] == ("Cl",) and fam["route"] == "halogen_cluster"
+    assert fam["add"] == {}                                            # no fixed box: each target sets its own
+    assert X.family_iso_gate("halogen_cluster") == "Br"
+    assert X.HALCLUSTER_CONTEXTS == frozenset({"uronium", "easyic"})
+    # no context declares it: the run-time dispatch alone inserts it
+    assert not any("halogen_cluster" in p.pass3_families for p in X.CONTEXTS.values())
+
+
+def test_t18_an_enumeration_space_fixes_its_hc0_sets_at_construction():
+    from peaky.assignment import degeneracy as DG
+    p = _lifted(X.get_context("uronium"), 2, 2)
+    base = DG.EnumerationSpace([p])
+    assert base.hc0_sets == frozenset()
+    assert not base.admits(0, NALED_LIKE)
+    memo = dict(base._ok)
+    opened = DG.EnumerationSpace([p], hc0_sets={(2, 2)})
+    assert opened.hc0_sets == frozenset({(2, 2)})
+    assert opened.admits(0, NALED_LIKE)
+    assert base._ok == memo and not base.admits(0, NALED_LIKE)        # the shared space's memo is untouched
+    # the reason path reads the same set
+    assert DG._space_reason(NALED_LIKE, [p], frozenset()).startswith("context filter: (H+X)/C=2.75")
+    assert DG._space_reason(NALED_LIKE, [p], frozenset(), hc0_sets=frozenset({(2, 2)})) is None
+    # the heteroatom-type rule is not the context filter: the exemption never reaches it
+    urea_alias = "C5H11Br2Cl2N2O5P"                                    # N, P, Cl, Br
+    assert DG._space_reason(urea_alias, [p], frozenset(), hc0_sets=frozenset({(2, 2)})) == \
+        "4 heteroatom types > 3"
+
+
 if __name__ == "__main__":
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)

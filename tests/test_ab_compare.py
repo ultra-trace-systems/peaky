@@ -301,8 +301,10 @@ def test_a_run_without_stage_data_is_not_reported_as_zero(tmp_path):
 # both. The row-change table is what shows two such runs agree on every ion,
 # tier and level: the old run's claims are read off its levels, so the claim
 # row reads 0 exactly when the stamped claim equals the derived one. The levels
-# are on the evidence scale (3c 4a 4b 5a 5b + the reagent and NA buckets).
-LEVELLED_A = LEDGER_A.assign(evidence_level=["3c", "4b", "NA", "5b", "4a", None])
+# are on the evidence scale (3c 4a 4b 4c 5a 5b + the reagent and NA buckets); a 4c ledger carries `ion_only_why`
+# (the level gradient: a 4c without it is the pre-0.10.0 trunk letter).
+LEVELLED_A = LEDGER_A.assign(evidence_level=["3c", "4c", "NA", "5b", "4a", None],
+                             ion_only_why=["", "split open: 2 decompositions", "", "", "", ""])
 CLAIMS_A = ["identified", "ion", "not assessed", "tentative", "neutral", "tentative"]
 
 
@@ -347,12 +349,12 @@ def test_row_changes_is_zero_for_identical_runs(tmp_path):
 def test_row_changes_counts_a_tier_change_and_a_level_change(tmp_path):
     b_led = LEVELLED_A.copy()
     b_led.loc[2, "tier"] = "Assigned"            # C8H12O4: Candidate -> Assigned, level kept
-    b_led.loc[3, "evidence_level"] = "4b"        # C9H10O3: 5b -> 4b, tier kept (claim moves too)
+    b_led.loc[3, "evidence_level"] = "4c"        # C9H10O3: 5b -> 4c, tier kept (claim moves too)
     b_led = b_led.drop(index=[4])                # C10H16O -> only in A
     b_led = pd.concat([b_led, pd.DataFrame([{"mz": 700.0, "neutral_formula": "C11H18O3",
                                              "adduct": "[M-H]-", "tier": "Assigned",
                                              "n_files": 2, "occurrence": 0.4,
-                                             "evidence_level": "4b"}])], ignore_index=True)
+                                             "evidence_level": "4c"}])], ignore_index=True)
     a = AB.load_run(str(_write_run(tmp_path / "a", LEVELLED_A, None, {})))
     b = AB.load_run(str(_write_run(tmp_path / "b", b_led, None, {})))
     ch = AB.row_changes(a, b)
@@ -361,7 +363,7 @@ def test_row_changes_counts_a_tier_change_and_a_level_change(tmp_path):
     rows = ch["rows"]
     assert list(rows["neutral"]) == ["C8H12O4", "C9H10O3"]
     assert (rows.iloc[0]["tier_a"], rows.iloc[0]["tier_b"]) == ("Candidate", "Assigned")
-    assert (rows.iloc[1]["level_a"], rows.iloc[1]["level_b"]) == ("5b", "4b")
+    assert (rows.iloc[1]["level_a"], rows.iloc[1]["level_b"]) == ("5b", "4c")
     assert (rows.iloc[1]["claim_a"], rows.iloc[1]["claim_b"]) == ("tentative", "ion")
 
 
@@ -440,6 +442,19 @@ def test_a_run_without_levels_is_not_compared_on_level_or_claim(tmp_path):
     assert "Run B's ledger carries neither" not in report
     assert "| identified | 0 |" not in report
     assert "The 1 changed at the lowest m/z:" in report
+
+
+def test_a_trunk_4c_without_the_release_column_is_an_older_scale(tmp_path):
+    """The vocabulary trap (the level gradient): 4c is this scale's ion-only grade since 0.12.0 and was a pre-0.10.0
+    trunk letter. A ledger whose 4c rows come without `ion_only_why` (an old ledger with its `evidence_axes` dropped)
+    still reads as an older scale; the same letters beside the column are this scale's."""
+    old_led = LEDGER_A.assign(evidence_level=["4a", "4c", "4c", "5b", "4a", None])
+    a = AB.load_run(str(_write_run(tmp_path / "old", old_led, None, {})))
+    assert AB.before_scale(a) and list(AB.claims_of(a)) == ["tentative"] * 6
+    new_led = old_led.assign(ion_only_why=["", "split open: x", "acid cluster: y", "", "", ""])
+    b = AB.load_run(str(_write_run(tmp_path / "new", new_led, None, {})))
+    assert not AB.before_scale(b)
+    assert list(AB.claims_of(b)) == ["neutral", "ion", "ion", "tentative", "neutral", "tentative"]
 
 
 def test_a_run_levelled_before_the_scale_is_read_on_it(tmp_path):

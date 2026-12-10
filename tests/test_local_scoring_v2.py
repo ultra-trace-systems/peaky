@@ -235,3 +235,28 @@ class TestWhatASampleMeasures:
 
         assert _score(peaks, centred) > 0.8
         assert _score(peaks, uncentred) < 0.2
+
+
+class TestTofErrorModel:
+    """A TOF batch's error model (assignment.tof_error) widens each matched line's mass term to its own precision
+    and adds the matched peak's S/N to the rows; without one, nothing changes (the call and the columns)."""
+
+    MODEL = {"k": 16.0, "s_ion": 1.0, "first": 50.0, "last": 400.0, "growth": 0.03, "cap": 3.0, "z_accept": 2.0}
+    NARROW = PatternScoring(sigma_ppm=1.0, mu_ppm=0.0, mz_tolerance_ppm=15.0)
+
+    def test_without_a_model_the_rows_are_unchanged(self):
+        peaks = _spectrum(ppm_shift=2.5, snr=40.0)
+        a = score_candidates_local(peaks, [NEUTRAL], [ADDUCT], scoring=self.NARROW)
+        b = score_candidates_local(peaks, [NEUTRAL], [ADDUCT], scoring=self.NARROW, tof_error=None)
+        pd.testing.assert_frame_equal(a, b)
+        assert "sample_peak_snr" not in a.columns
+
+    def test_a_weak_line_is_scored_at_its_own_precision(self):
+        peaks = _spectrum(ppm_shift=2.5, snr=40.0)
+        flat = score_candidates_local(peaks, [NEUTRAL], [ADDUCT], scoring=self.NARROW, tof_error=self.MODEL)
+        assert float(flat["ion_score"].iloc[0]) > _score(peaks, self.NARROW)
+        assert flat.loc[flat["is_base"], "sample_peak_snr"].iloc[0] == 40.0
+        # under the model's S/N floor ((16 / 6)^2 ~ 7) the line keeps the sample's width
+        dim = _spectrum(ppm_shift=2.5, snr=5.0)
+        flat = score_candidates_local(dim, [NEUTRAL], [ADDUCT], scoring=self.NARROW, tof_error=self.MODEL)
+        assert float(flat["ion_score"].iloc[0]) == pytest.approx(_score(dim, self.NARROW))

@@ -58,7 +58,7 @@ def test_get_resolves_aliases_and_refuses_unknown_reagents():
     assert RI.get("Br-")["reagent"].iloc[0] == "Br"
     with pytest.raises(KeyError):
         RI.get("I")
-    assert RI.available() == ["NO3", "NO3_15N", "Br"]
+    assert RI.available() == ["NO3", "NO3_15N", "Br", "PAm"]
 
 
 def test_the_shipped_csv_carries_no_site_or_instrument_columns():
@@ -92,3 +92,87 @@ def test_a_composed_name_still_refuses_when_no_part_is_known():
         RI.get("I+EasyIC")
     # one known part is enough, and gives exactly that part
     assert RI.get("NO3+I").equals(RI.get("NO3"))
+
+
+# -- a run's own references (EXTRA_ENV / `peaky batch --reference-ions`) ----------------------------------------
+def _extra_csv(tmp_path, rows, header="neutral,channel,identity,grade,anchor,blend_flag,reagent"):
+    p = tmp_path / "extra.csv"
+    p.write_text(header + "\n" + "\n".join(rows) + "\n")
+    return str(p)
+
+
+def test_no_extra_file_leaves_the_shipped_table(monkeypatch):
+    monkeypatch.delenv(RI.EXTRA_ENV, raising=False)
+    assert RI.extra("NO3") is None
+    assert len(RI.get("NO3")) == len(RI.nitrate())
+
+
+def test_extra_rows_join_their_reagent_table_with_their_own_masses(tmp_path, monkeypatch):
+    path = _extra_csv(tmp_path, ["C10H14O9,[M+NO3]-,HOM C10H14O9,A-chamber,True,False,NO3",
+                                 "C20H30O14,[M+NO3]-,HOM dimer,A-chamber,False,False,",
+                                 "HBr,[M-H]-,not for nitrate,A,True,False,Br"])
+    monkeypatch.setenv(RI.EXTRA_ENV, path)
+    t = RI.get("NO3")
+    assert len(t) == len(RI.nitrate()) + 2                   # the Br row stays out of the nitrate table
+    hom = t[t["neutral"] == "C10H14O9"].iloc[0]
+    assert abs(hom["mz"] - C.ion_mz("C10H14O9", "[M+NO3]-")) < 1e-9
+    assert bool(hom["anchor"]) and hom["reagent"] == "NO3"
+    assert list(t.columns) == RI.COLUMNS and t["mz"].is_monotonic_increasing
+    assert "HBr" not in set(RI.get("NO3")["neutral"])
+
+
+def test_a_shipped_row_wins_a_duplicate_and_15n_moves_the_cluster(tmp_path, monkeypatch):
+    path = _extra_csv(tmp_path, ["HNO3,[M+NO3]-,a second HNO3.NO3-,B,False,False,",
+                                 "C10H14O7,[M+NO3]-,dup of the shipped HOM,A-,False,False,"])
+    monkeypatch.setenv(RI.EXTRA_ENV, path)
+    t = RI.get("NO3")
+    assert len(t) == len(RI.nitrate())                        # both rows already shipped: one ion, one row
+    hn = t[(t["neutral"] == "HNO3") & (t["channel"] == "[M+NO3]-")].iloc[0]
+    assert hn["identity"] == "nitric acid"
+    t15 = RI.get("NO3_15N")
+    assert "[M+NO3]-" not in set(t15["channel"])
+
+
+def test_a_malformed_extra_file_is_refused(tmp_path, monkeypatch):
+    path = _extra_csv(tmp_path, ["C10H14O9,[M+NO3]-"], header="neutral,channel")
+    monkeypatch.setenv(RI.EXTRA_ENV, path)
+    with pytest.raises(ValueError, match="lacks column"):
+        RI.get("NO3")
+
+
+# -- propylamine CIMS (PAm) ------------------------------------------------------------------------------------
+PAM_IONS = {("C3H4", "[M+H]+"), ("C3H6", "[M+H]+"), ("C3H9N", "[M+H]+"), ("C6H15N", "[M+H]+"),
+            ("C3H9N", "[M+C3H7NH3]+"), ("C3H8N2O", "[M+C3H7NH3]+")}
+
+
+def test_the_propylamine_table_is_six_cations_above_m_z_40():
+    t = RI.get("PAm")
+    assert (t["reagent"] == "PAm").all() and list(t.columns) == RI.COLUMNS
+    assert set(zip(t["neutral"], t["channel"])) == PAM_IONS
+    for n, c, mz in zip(t["neutral"], t["channel"], t["mz"]):
+        assert abs(mz - C.ion_mz(n, c)) < 1e-9
+    assert t["mz"].is_monotonic_increasing
+    # the reagent ion, its proton-bound dimer and the C3H8N2O cluster at the masses the spectra show
+    assert t["mz"].round(3).tolist() == [41.039, 43.054, 60.081, 102.128, 119.154, 148.144]
+    # NH4+ and H3O+ are always present but read -54 to -28 ppm (day medians) below the curved low end: not in the table
+    assert t["mz"].min() > 40.0
+    anchors = set(zip(t.loc[t["anchor"], "neutral"], t.loc[t["anchor"], "channel"]))
+    assert anchors == {("C3H4", "[M+H]+"), ("C3H9N", "[M+H]+"), ("C3H9N", "[M+C3H7NH3]+")}
+    assert (t["iso"] == "").all() and not t["blend_flag"].any()
+
+
+def test_every_pam_profile_alias_finds_the_table():
+    from peaky.chem import profiles as P
+    prof = P.resolve("PAm")
+    for name in (prof.name, *prof.aliases):
+        assert RI.get(name)["reagent"].iloc[0] == "PAm", name
+
+
+def test_a_run_s_amine_cluster_references_join_the_pam_table(tmp_path, monkeypatch):
+    path = _extra_csv(tmp_path, ["C10H16O2,[M+C3H7NH3]+,chamber product . C3H10N+,B-chamber,False,False,PAm",
+                                 "C10H14O9,[M+NO3]-,not for the amine,A,True,False,NO3"])
+    monkeypatch.setenv(RI.EXTRA_ENV, path)
+    t = RI.get("propylamine")
+    assert len(t) == len(PAM_IONS) + 1
+    row = t[t["neutral"] == "C10H16O2"].iloc[0]
+    assert row["reagent"] == "PAm" and abs(row["mz"] - 228.19581) < 1e-4

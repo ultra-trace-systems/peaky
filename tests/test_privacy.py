@@ -64,6 +64,10 @@ check("a 16-letter word is not an id",
       rules('"Dibutylphthalate" and Characterisation') == [])
 check("a camelCase name is not an id",
       rules("const d = devicePixelRatio || 1") == [])
+check("a 16-character molecular formula is not an id (digits beside both cases, like an id)",
+      rules('"formula": "C10H13Cl2FN2O2S2"') == [] and PS.looks_like_formula("C10H13Cl2FN2O2S2"))
+check("... but a token with a non-element pair still is one",
+      rules('"QrmZ4tLpV8nKdW2s"') == ["mascope-id"] and not PS.looks_like_formula("QrmZ4tLpV8nKdW2s"))  # privacy-ok: invented
 check("an underscore-joined identifier is not an id",
       rules("isinstance(a, _SubParsersAction)") == [])
 check("a git sha is not an id",

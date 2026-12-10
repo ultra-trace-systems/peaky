@@ -15,6 +15,12 @@ pipeline needs:
                                   per-scan MS2 source's: a group's scan times, a
                                   raw file's per-scan trailers and centroids, an
                                   instrument's file listing (peaky/ms2/scans.py)
+  * timeseries_status(), ensure_peak_timeseries(), fetch_window_peaks(),
+    fetch_slice_peaks()     -- long files read in time slices (batch/slices.py):
+                                  which peaks lack a per-scan time series, computing
+                                  them one peak at a time with a resumable ledger,
+                                  the time-ranged reads of each slice (caches keyed
+                                  on the server's peak list, one run per sample)
 
 The scoring oracle is Mascope: match_compounds returns a compound -> ion ->
 isotopologue tree, every node carrying its own match_score and (for isotopes)
@@ -23,8 +29,13 @@ table and is a PURE function, unit-tested offline against a captured fixture.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import hashlib
+import json
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -34,8 +45,33 @@ from urllib.parse import urlsplit
 import numpy as np
 import pandas as pd
 
-__version__ = "0.8.0"  # + the per-scan MS2 fetchers: fetch_file_metadata (a raw
-#                          file's /metadata), fetch_sample_files (the file listing,
+from peaky.io.replay import ReplayGuardedCache as _GuardedCache
+
+__version__ = "0.10.3"  # 0.10.3: scoring_for_sample lets a dropped connection through inside a batch's per-file retry (io.netwait);
+#                          sample_state_restorer (the retried file starts from the per-sample state before its first attempt)
+#                          0.10.2: merge fix: fetch_slice_peaks' key holds each sliced sample's axis correction.
+#                          0.10.1: merged: 0.9.2 + replay 0.10.0. The slice fetchers
+#                          (fetch_slice_peaks whole, keyed on the slice plan; fetch_window_peaks, ensure_peak_timeseries,
+#                          timeseries_status) are @recorded: a replay serves their answers and never reads the slice cache.
+#                          replay 0.10.0: + record / replay (peaky/io/replay.py): connect() serves $PEAKY_REPLAY_DIR /
+#                          records under $PEAKY_RECORD_DIR, fetch_peaks / fetch_axis_fingerprint
+#                          answers are recorded past their disk caches, fetch_spectrum.
+#                          0.9.2: merge: the decoy arm's batch S/N verdict + the registry's thread note (0.8.3 on the
+#                          brightness branch) onto the slice fetchers.
+#                          TOF 0.8.1 (merged): + the TOF error model per sample (set_tof_error), off on a Poisson-fallback S/N.
+#                          0.9.1: the slice caches keyed on the server's peak list (peak_list_fingerprint; a
+#                          re-pick discards them), atomic cache writes, a per-sample lock, a 403 stops a
+#                          time-series run, a 500 is ledgered failed-transient, slice m/z axis-corrected.
+#                          0.9.0: + the time-slice fetchers (timeseries_status,
+#                          ensure_peak_timeseries with its per-peak ledger, fetch_window_peaks,
+#                          fetch_slice_peaks; batch/slices.py).
+#                          0.8.3: a stand-in (decoy arm) reads the batch S/N verdict its measured sample was judged
+#                          by, or one registered under its own id; the registry's thread note (one process, MCP threads)
+#                          0.8.2: set_batch_snr_verdict: a sample that cannot judge its S/N column takes the batch's
+#                          banded verdict in its snapshot (snr_decided_by 'batch'), never its file-wide rho
+#                          0.8.1: the snapshot records how the S/N column was judged (snr_decided_by, snr_spearman_file /
+#                          _band: local_scoring.assess_snr reads it within m/z bands).
+#                          0.8.0: + the per-scan MS2 fetchers: fetch_file_metadata (a raw file's /metadata), fetch_sample_files (the file listing,
 #                          FileListTruncated at its page cap), fetch_ms2_timeseries. 0.7.0: + the MS2 fetchers (fetch_ms2_*; a refused summary is typed,
 #                          MS2SummaryRefused; an HTTP error is retried by its status
 #                          only: an MS2 500, the API's own 403 and the MS2 compute
@@ -86,8 +122,10 @@ SCORE_VERSION = 2
 MIN_OFFSET_ANCHORS = 5
 
 #: Per-sample `(PatternScoring, snapshot)`, keyed by sample id (see
-#: `scoring_for_sample` and `scoring_snapshot`).
-_SCORING_CACHE: dict = {}
+#: `scoring_for_sample` and `scoring_snapshot`). This and the per-sample caches below
+#: are emptied when a replay begins and refuse, during one, an entry from before it
+#: (replay.ReplayGuardedCache, clear_replay_caches).
+_SCORING_CACHE: dict = _GuardedCache("_SCORING_CACHE")
 
 #: Per-sample mass-dependent scoring centre (C42): a `masscal.MassTrend` the
 #: sample's own calibration accepted (`set_scoring_trend`, from assign.run) or
@@ -95,16 +133,18 @@ _SCORING_CACHE: dict = {}
 #: sample listed here are scored against the trend's centre at each line's m/z
 #: instead of the snapshot's one offset. `_SCORING_TREND_INHERITED` holds the
 #: ids whose trend came with the snapshot, which a new run keeps.
-_SCORING_TREND: dict = {}
+_SCORING_TREND: dict = _GuardedCache("_SCORING_TREND")
 _SCORING_TREND_INHERITED: set = set()
 
 #: Per-sample isotope-line scoring (assignment/iso_response.py): {"col": "area" | "height", "resp": a fitted
 #: response dict or None}. assign.run records it for every run (`PassConfig.iso_response`; "height" when off):
 #: the local scorer reads every line's ratio by `col` and, with a response, matches a minor C / O line in
 #: the band [the response's lower end at the line's expected S/N, its natural share] (iso_response.band).
-#: Absent: height, against the natural abundance.
+#: Absent: height, against the natural abundance. A TOF-class run adds "tof" (`set_tof_lines`): its width model,
+#: detection edge and M+1 model, under which the local scorer reads its minor lines as a TOF shows them
+#: (local_scoring.score_candidates_local `tof_lines`, assignment/tof_m1.py).
 #: `_ISO_SCORING_INHERITED` holds the ids whose scoring came with a stand-in's snapshot, which a new run keeps.
-_ISO_SCORING: dict = {}
+_ISO_SCORING: dict = _GuardedCache("_ISO_SCORING")
 _ISO_SCORING_INHERITED: set = set()
 
 #: The batch's m/z-axis correction (`peaky batch --mass-axis`): a
@@ -121,6 +161,21 @@ _ISO_SCORING_INHERITED: set = set()
 #: batch's correction, and loses its cached scoring when the batch clears it.
 _AXIS: dict = {}
 
+#: The batch's banded S/N verdict (local_scoring.assess_snr_batch's summary['batch_verdict']), per sample
+#: id: a sample whose own peak table cannot judge its S/N column (fewer than 3 qualifying m/z bands or
+#: too few peaks; local_scoring module note, TOO FEW BANDS) is judged by it in its scoring snapshot,
+#: exactly as the selection's brightness judged it. assign_batch.run sets it for its own samples after
+#: the brightness record, hands it to each spawned worker and clears those samples when it exits, by
+#: any route (returned or raised: assign_batch._clears_batch_snr_verdict); the pipeline clears them again.
+#: Absent: such a sample keeps its server column unjudged.
+#: THREADS: the registry is one dict per PROCESS, keyed by sample id, like `_AXIS`. The MCP server runs
+#: jobs on threads of one process, so two jobs see each other's entries: runs on DISJOINT samples never
+#: interfere (each sets and clears its own ids only), but a single-sample job on a sample of a batch that
+#: is running is judged by that batch's verdict, and loses it -- and its cached scoring -- when the batch
+#: clears it. A per-run key would need the run id threaded through every scorer call (scoring_for_sample
+#: knows only the sample); the shared-sample case is the axis correction's too and is accepted the same way.
+_BATCH_SNR: dict = {}
+
 #: Per-sample SELF-CENTRE (assignment/selfcentre.py): `{"mu_ppm": float, ...the
 #: measurement}` for an anchorless Orbitrap sample the batch's axis did not reach,
 #: whose own backbone (chosen without the mass term) put its centre off zero.
@@ -128,7 +183,7 @@ _AXIS: dict = {}
 #: an assumed zero; a sample with its own anchors or an axis correction never reads
 #: it. Set by the sample's own run (assign.run), forgotten by its next run, by a
 #: re-registration and with the batch's axis correction.
-_SELF_CENTRE: dict = {}
+_SELF_CENTRE: dict = _GuardedCache("_SELF_CENTRE")
 
 
 def set_axis_correction(sample_ids, wave) -> None:
@@ -170,6 +225,94 @@ def clear_axis_correction(sample_ids=None) -> None:
         _SELF_CENTRE.pop(sid, None)
 
 
+def set_batch_snr_verdict(sample_ids, verdict) -> None:
+    """Judge the S/N column of `sample_ids` that cannot judge themselves by the
+    batch's banded `verdict` (local_scoring.batch_verdict_of; None or a verdict
+    without a source clears them). Drops those samples' cached scoring, whose
+    snapshot recorded the earlier verdict."""
+    from peaky.io import local_scoring
+    ids = [str(s) for s in sample_ids]
+    clear_batch_snr_verdict(ids)
+    if local_scoring._usable_batch_verdict(verdict) is None:
+        return
+    for sid in ids:
+        _BATCH_SNR[sid] = dict(verdict)
+
+
+def clear_batch_snr_verdict(sample_ids=None) -> None:
+    """Forget the batch S/N verdict of `sample_ids` (every sample when None) and their cached scoring."""
+    ids = list(_BATCH_SNR) if sample_ids is None else [str(s) for s in sample_ids]
+    for sid in ids:
+        _BATCH_SNR.pop(sid, None)
+        _SCORING_CACHE.pop(sid, None)
+
+
+def batch_snr_verdict(sample_id):
+    """The batch S/N verdict registered for this sample, or None."""
+    return _BATCH_SNR.get(str(sample_id)) if sample_id is not None else None
+
+
+def clear_replay_caches() -> None:
+    """Empty the per-sample module caches a run fills from server answers (the scoring and its
+    snapshot, the trend, the isotope scoring, the self-centre, and which of them a stand-in
+    inherited): called by replay when a replay begins, so nothing an earlier live read of this
+    process left here stands in for the record. The axis correction and the registered offline
+    samples are a run's inputs, not server answers, and are kept."""
+    _SCORING_CACHE.clear()
+    _SCORING_TREND.clear()
+    _SCORING_TREND_INHERITED.clear()
+    _ISO_SCORING.clear()
+    _ISO_SCORING_INHERITED.clear()
+    _SELF_CENTRE.clear()
+
+
+#: the per-sample stores one run of a sample reads and writes (sample_state_restorer)
+_PER_SAMPLE_STORES = ("_SCORING_CACHE", "_SCORING_TREND", "_ISO_SCORING", "_SELF_CENTRE", "_TOF_ERROR",
+                      "_ISO_MERGE", "_ISO_ABSENCE_PDET", "_ISO_ABSENCE_REAGENT_LINE", "_ISO_ABSENCE_COUNTS")
+_PER_SAMPLE_FLAGS = ("_SCORING_TREND_INHERITED", "_ISO_SCORING_INHERITED")
+
+
+def sample_state_restorer(sample_id):
+    """Take the sample's per-sample module state now (its cached scoring and snapshot, trend, isotope
+    scoring, self-centre, TOF error model, and which of them a stand-in inherited) and return a
+    callable that puts exactly that state back: what a file re-run after a dropped connection
+    (io.netwait.run_file_with_one_retry `reset`) starts from, so nothing its failed attempt left here
+    (a scoring read while the record was unreadable) stands in for a fresh read. Reads only; a run
+    that never calls the restorer is unchanged. The replay cache guard's generation of each entry is
+    kept with it, so a restored entry is served under exactly the rule it was before."""
+    import copy as _copy
+    sid = str(sample_id)
+    mod = globals()
+    saved = {}
+    for name in _PER_SAMPLE_STORES:
+        store = mod[name]
+        if dict.__contains__(store, sid):
+            val = dict.__getitem__(store, sid)
+            try:
+                val = _copy.deepcopy(val)
+            except Exception:                    # noqa: BLE001 -- an uncopyable entry is kept as is
+                pass
+            saved[name] = (True, val, getattr(store, "_gen", {}).get(sid))
+        else:
+            saved[name] = (False, None, None)
+    flags = {name: sid in mod[name] for name in _PER_SAMPLE_FLAGS}
+
+    def restore() -> None:
+        for name, (present, val, gen) in saved.items():
+            store = mod[name]
+            if present:
+                dict.__setitem__(store, sid, val)
+                if hasattr(store, "_gen"):
+                    store._gen[sid] = gen
+            else:
+                dict.pop(store, sid, None)
+                if hasattr(store, "_gen"):
+                    store._gen.pop(sid, None)
+        for name, held in flags.items():
+            (mod[name].add if held else mod[name].discard)(sid)
+    return restore
+
+
 def axis_correction(sample_id: str):
     """The correction (AxisModel / WaveFit / FrameItem) applied to this sample's m/z, or None."""
     return _AXIS.get(str(sample_id))
@@ -186,6 +329,11 @@ AXIS_FINGERPRINT_CACHED_STATUSES = ("ok", "no_fingerprint")
 _AXIS_FINGERPRINT_ROUTE = "samples/{sid}/axis_fingerprint"
 
 
+from peaky.io import replay as _RP  # noqa: E402 -- record / replay of the answers below
+
+
+@_RP.recorded("fetch_axis_fingerprint", key=lambda client, sample_id, **_: str(sample_id),
+              logs=True, lenient_default=None)
 def fetch_axis_fingerprint(client, sample_id, *, use_cache: bool = True, cache_root: Path = CACHE_ROOT,
                            directory: str | None = None, log=None):
     """The Orbitrap axis-fingerprint document Mascope serves for a sample item
@@ -385,6 +533,145 @@ def scoring_trend(sample_id: str):
     return _SCORING_TREND.get(sample_id)
 
 
+# The TOF batch's mass-error model per sample (assignment.tof_error; PassConfig.tof_error): the local scorer judges
+# each matched line's mass term at max(the sample's scoring sigma, the model's sigma for that line's m/z and S/N), and
+# emits the sample peak's S/N for the arbitration's off-trend penalty. Set by assign.run (in the worker that runs the
+# sample, from the cfg it was handed), so no worker plumbing; absent: the scorer's call is the one it made before.
+_TOF_ERROR: dict = {}
+
+
+def set_tof_error(sample_id: str, model: dict | None) -> None:
+    """Score `sample_id`'s lines under the TOF error model `model` from now on (None forgets it)."""
+    if model:
+        _TOF_ERROR[str(sample_id)] = dict(model)
+    else:
+        _TOF_ERROR.pop(str(sample_id), None)
+
+
+def tof_error_of(sample_id: str) -> dict | None:
+    """The TOF error model `set_tof_error` registered for the sample, else None."""
+    return _TOF_ERROR.get(str(sample_id))
+
+
+# The predicted-line merge per sample (local_scoring.merge_lines, module note "Unresolved fine structure"):
+# {"resolution": the run's width model (as_dict) or None -- the scorer then merges at its conservative default
+# width --, "width_source": "model" | "default"}. Set by assign.run (`_iso_merge_record`) when the run merges
+# (PassConfig.iso_merge), cleared (None) when it does not; absent: every predicted line is matched on its own.
+_ISO_MERGE: dict = {}
+
+
+def set_iso_merge(sample_id: str, rec: dict | None) -> None:
+    """Merge the predicted lines one picked peak holds when scoring `sample_id` from now on, at `rec`'s width
+    (None forgets it: every line matched on its own)."""
+    if rec is not None:
+        _ISO_MERGE[str(sample_id)] = dict(rec)
+    else:
+        _ISO_MERGE.pop(str(sample_id), None)
+
+
+def iso_merge_of(sample_id: str) -> dict | None:
+    """The merge record `set_iso_merge` registered for the sample, else None."""
+    return _ISO_MERGE.get(str(sample_id))
+
+
+# The two optional readings of an absent predicted line per sample (local_scoring module note "Two optional
+# readings of an absent predicted line"): (a) {"S50", "beta"} -- a charged absent line weighted by its detection
+# probability (an Orbitrap-class run, PassConfig.iso_absence_pdet); (b) {"resolution": the run's width model
+# (as_dict) or None} -- the reagent's own halogen line left out under a taller unmatched neighbour (a TOF-class run,
+# PassConfig.iso_absence_reagent_line). Set by assign.run when the switch is on and the class is the one it acts on,
+# cleared (None) otherwise; absent: the fit's charge as before.
+_ISO_ABSENCE_PDET: dict = {}
+_ISO_ABSENCE_REAGENT_LINE: dict = {}
+
+
+def set_iso_absence_pdet(sample_id: str, rec: dict | None) -> None:
+    """Weight the lines the fit charges as absent by their detection probability when scoring `sample_id` from
+    now on (None forgets it)."""
+    if rec is not None:
+        _ISO_ABSENCE_PDET[str(sample_id)] = dict(rec)
+    else:
+        _ISO_ABSENCE_PDET.pop(str(sample_id), None)
+
+
+def iso_absence_pdet_of(sample_id: str) -> dict | None:
+    """The record `set_iso_absence_pdet` registered for the sample, else None."""
+    return _ISO_ABSENCE_PDET.get(str(sample_id))
+
+
+def set_iso_absence_reagent_line(sample_id: str, rec: dict | None) -> None:
+    """Leave the reagent's own halogen line out under a taller unmatched neighbour when scoring `sample_id` from
+    now on, at `rec`'s width (None forgets it)."""
+    if rec is not None:
+        _ISO_ABSENCE_REAGENT_LINE[str(sample_id)] = dict(rec)
+    else:
+        _ISO_ABSENCE_REAGENT_LINE.pop(str(sample_id), None)
+
+
+def iso_absence_reagent_line_of(sample_id: str) -> dict | None:
+    """The record `set_iso_absence_reagent_line` registered for the sample, else None."""
+    return _ISO_ABSENCE_REAGENT_LINE.get(str(sample_id))
+
+
+# Per sample: the distinct lines -- (ion formula, mechanism, isotope label) -- the two readings touched over every
+# local scorer call of the sample's run (a candidate scored again in a later pass counts once): "applied" (a line
+# that took a p_det), "below_half" (... with p_det < 0.5), "examined" (a finite iso_reagent_line_share) and
+# "relieved" (left out in at least one call). Filled after each scorer call while a record is set; emptied when the
+# run starts (reset_iso_absence_counts), read when the file's stats are written (iso_absence_counts_of).
+_ISO_ABSENCE_COUNTS: dict = {}
+ISO_ABSENCE_COUNT_KEYS = ("applied", "below_half", "examined", "relieved")
+
+
+def reset_iso_absence_counts(sample_id: str) -> None:
+    """Forget the lines counted for `sample_id` (a run of it starts)."""
+    _ISO_ABSENCE_COUNTS.pop(str(sample_id), None)
+
+
+def _note_iso_absence_counts(sample_id: str, rows: pd.DataFrame) -> None:
+    """Add the lines one scorer call's rows show under the two readings to the sample's counts (no-op on rows
+    without either reading's columns)."""
+    has_a = "iso_pdet_weight" in rows.columns
+    has_b = "iso_reagent_line_share" in rows.columns
+    if not (has_a or has_b) or rows.empty:
+        return
+    acc = _ISO_ABSENCE_COUNTS.setdefault(str(sample_id), {k: set() for k in ISO_ABSENCE_COUNT_KEYS})
+    keys = list(zip(rows["ion_formula"].astype(str), rows["mechanism_id"].astype(str),
+                    rows["iso_label"].astype(str)))
+    if has_a:
+        p = pd.to_numeric(rows["iso_pdet_weight"], errors="coerce").to_numpy(dtype=float)
+        for key, v in zip(keys, p):
+            if np.isfinite(v):
+                acc["applied"].add(key)
+                if v < 0.5:
+                    acc["below_half"].add(key)
+    if has_b:
+        s = pd.to_numeric(rows["iso_reagent_line_share"], errors="coerce").to_numpy(dtype=float)
+        out = (rows["iso_reagent_line_left_out"].to_numpy(dtype=bool)
+               if "iso_reagent_line_left_out" in rows.columns else np.zeros(len(rows), bool))
+        for key, v, o in zip(keys, s, out):
+            if np.isfinite(v):
+                acc["examined"].add(key)
+            if o:
+                acc["relieved"].add(key)
+
+
+def iso_absence_counts_of(sample_id: str) -> dict:
+    """{key: number of distinct lines} for the sample's run so far (ISO_ABSENCE_COUNT_KEYS; 0 where none)."""
+    acc = _ISO_ABSENCE_COUNTS.get(str(sample_id)) or {}
+    return {k: int(len(acc.get(k, ()))) for k in ISO_ABSENCE_COUNT_KEYS}
+
+
+def _tof_error_for_scoring(sample_id: str) -> dict | None:
+    """The model the local scorer applies to the sample's lines: `tof_error_of`, except on a sample whose S/N column
+    the snapshot replaced by the counting-statistics stand-in (`snr_source` "poisson_fallback", peaks_for_scoring):
+    the model's k was measured on the column's scale, so on the stand-in k / sqrt(S/N) means nothing and the scorer
+    keeps its own width (the gate, reading the ledger's column, is unaffected)."""
+    model = tof_error_of(sample_id)
+    if not model:
+        return None
+    snap = _SCORING_CACHE.get(sample_id, (None, None))[1] or {}
+    return None if snap.get("snr_source") == SNR_SOURCE_POISSON else model
+
+
 def reset_scoring_trend(sample_id: str) -> None:
     """Forget a trend the sample's OWN calibration set (a new run of it fits its
     own); a trend inherited with a stand-in's snapshot stays."""
@@ -400,6 +687,19 @@ def set_iso_scoring(sample_id: str, *, col: str = "area", resp: dict | None = No
     """Score this sample's isotope lines by `col` and against the response `resp` from now on (the
     sample's scoring snapshot records both, `iso_scoring`)."""
     _ISO_SCORING[sample_id] = {"col": col, "resp": resp}
+
+
+def set_tof_lines(sample_id: str, rec: dict | None) -> None:
+    """Read this sample's minor isotope lines as a TOF shows them from now on: `rec` = {"resolution": the
+    run's width model (as_dict) or None, "edge": its detection edge, "m1": its M+1 model (tof_m1.fit) or
+    None for the prior}; None removes it. Kept in the sample's isotope-line record (a stand-in judged at
+    the sample's snapshot inherits it), whose `col` / `resp` are left as they are."""
+    iso = dict(_ISO_SCORING.get(sample_id) or {"col": "height", "resp": None})
+    if rec is None:
+        iso.pop("tof", None)
+    else:
+        iso["tof"] = dict(rec)
+    _ISO_SCORING[sample_id] = iso
 
 
 def iso_scoring(sample_id: str) -> dict | None:
@@ -490,6 +790,9 @@ def connect(env_path: str | None = None, workspace: str | None = None):
     work directly. The Mascope WORKSPACE is selected by `workspace` (name /
     substring / id) or $MASCOPE_WORKSPACE; with neither, the SDK auto-selects only
     when the token sees exactly one workspace (else use `peaky list workspaces`)."""
+    replayed = _RP.replay_client_from_env()      # $PEAKY_REPLAY_DIR: served from a record, no .env read
+    if replayed is not None:
+        return replayed
     from dotenv import load_dotenv
     path = _find_env(env_path)
     load_dotenv(path)
@@ -503,7 +806,8 @@ def connect(env_path: str | None = None, workspace: str | None = None):
     ws = workspace or os.environ.get("MASCOPE_WORKSPACE") or None
     from mascope_sdk import MascopeClient
     try:
-        return MascopeClient(url=url, access_token=tok, workspace=ws, service_name=service_name())
+        return _RP.maybe_record(   # $PEAKY_RECORD_DIR (off by default): every answer recorded
+            MascopeClient(url=url, access_token=tok, workspace=ws, service_name=service_name()))
     except Exception as e:                       # noqa: BLE001 — friendlier guidance
         if not ws and "workspace" in str(e).lower():
             raise RuntimeError(
@@ -1271,6 +1575,550 @@ def fetch_sample_files(client, *, instrument: str, since: str, until: str | None
 
 
 # ---------------------------------------------------------------------------
+# Time slices of long files (batch/slices.py; docs/SAMPLING.md §3f)
+# ---------------------------------------------------------------------------
+# A time-ranged read of a sample's peaks (`get_peaks(t_min=, t_max=)`) is
+# aggregated from each peak's per-scan time series and LEAVES OUT every peak
+# whose series the server has not computed yet, warning "N peak(s) were
+# excluded because their timeseries have not been computed yet". The SDK's
+# `compute_peak_timeseries` asks /peaks with areas=heights=False to list them,
+# which a server refuses (HTTP 400, measured 2026-11-14); the route that works
+# is one `get_peak_timeseries(peak_id=...)` per missing peak (2-3 s each on an
+# 18-h Orbitrap file, ~7 s on a 30-min TOF file), one at a time.
+#
+# The caches below are keyed on the server's CURRENT peak list of the sample
+# (`peak_list_fingerprint`: the count and a hash of the sorted peak ids), read
+# fresh on every call -- that whole-file read is also the file table each
+# slice's S/N is scaled by, so it costs nothing extra. A re-pick on the server
+# (new peak ids) discards the slice reads and the ledger lines of the peaks
+# that vanished, and what is missing is computed again. The sample record
+# carries no peak-processing time: its `sample_item_utc_modified` moves on every
+# match (the server's match controller stamps it), which leaves the peaks as they
+# were, so it is not part of the key. fetch_peaks' `peaks.v2` cache is not reused
+# as the file list: it is a matches=True read (one row per server match),
+# cached for good by design (an assignment rerun reads the table it read before),
+# and the slice path needs the server's current list, which is one read anyway.
+
+#: Seconds between two per-peak time-series requests, and between two slice
+#: reads: one request at a time, with a breath between them.
+TIMESERIES_PAUSE_S = 0.2
+
+#: Per-sample ledger of the per-peak time-series requests (`<cache_root>/<sid>/`),
+#: one JSON line per attempt; the last line of a peak wins.
+TIMESERIES_LEDGER = "timeseries_ledger.v1.jsonl"
+
+#: Per-sample cache of the slice reads (`<cache_root>/<sid>/<dir>/<t0>-<t1>.parquet`)
+#: and the fingerprint of the peak list they were read under (`SLICE_FINGERPRINT`
+#: in the same directory). `FILE_PEAKS_CACHE` is the pre-fingerprint copy of the
+#: file read (slices 0.1.0); it is no longer written, and deleted with a
+#: discarded cache.
+SLICE_CACHE_DIR = "slices.v1"
+SLICE_FINGERPRINT = "fingerprint.json"
+FILE_PEAKS_CACHE = "file_peaks.v1.parquet"
+
+#: Per-sample lock file (`<cache_root>/<sid>/`): one run at a time computes and
+#: reads a sample's slices. A second run WAITS for it (polling every
+#: `SLICE_LOCK_POLL_S`) rather than skipping: a skipped sample would hand the
+#: selection a slice table without it, which reads as "no peak bright in any
+#: slice" -- a silent recall loss -- whereas after the first run the second finds
+#: everything cached and costs one read. The wait is bounded: `SLICE_LOCK_WAIT_S`
+#: is 3x the measured first compute of the 18.2-h Orbitrap file (40 min), after
+#: which the run stops with `SliceCacheBusy` naming the holder's pid.
+SLICE_LOCK = "slices.lock"
+SLICE_LOCK_WAIT_S = 2 * 3600.0
+SLICE_LOCK_POLL_S = 5.0
+
+#: Statuses of a per-peak request that answer for that ONE peak. A refusal
+#: (400 / 404 / 409 / 422) is ledgered `refused` and not asked again unless
+#: `retry_failed`; a 500 that outlasts the retries is ledgered `failed-transient`
+#: and asked again on the next run. The API's own 403 is about the sample (the
+#: token may not read it, or its id is stale), not about one peak: it stops the
+#: run (`SlicePermissionError`) with nothing ledgered. Anything else (a dropped
+#: connection, 401, a proxy block that outlasts the retries) stops the run too,
+#: which resumes from the ledger.
+_PEAK_REFUSED_STATUS = (400, 404, 409, 422)
+_PEAK_TRANSIENT_STATUS = (500,)
+LEDGER_REFUSED, LEDGER_TRANSIENT = "refused", "failed-transient"
+
+_EXCLUDED = re.compile(r"(\d+)\s+peak\(s\)\s+were\s+excluded", re.I)
+
+
+class SlicePermissionError(RuntimeError):
+    """The server answered a sample's per-peak time-series request with its own
+    HTTP 403: the token may not read this sample (or the id is stale). Raised
+    for the sample, with nothing ledgered; `reason` has no server address."""
+
+    def __init__(self, sample_id: str, reason: str):
+        self.sample_id = str(sample_id)
+        self.reason = reason
+        super().__init__(f"the server refused the per-peak time series of sample {sample_id!r} with its own "
+                         f"HTTP 403 ({reason}): the token may not read this sample, or its id is stale. "
+                         "Nothing was recorded in the ledger; fix the access (or the id) and run again.")
+
+
+class SliceCacheBusy(RuntimeError):
+    """Another run held a sample's slice lock for longer than the wait."""
+
+
+def excluded_peak_count(frame) -> int:
+    """Peaks a time-ranged read left out for want of a time series, read off the
+    server's warning in `frame.attrs['warnings']` (0 when it warned of none)."""
+    warns = (getattr(frame, "attrs", None) or {}).get("warnings") or []
+    n = 0
+    for w in warns:
+        m = _EXCLUDED.search(str(w))
+        if m:
+            n += int(m.group(1))
+    return n
+
+
+def _peaks_read(client, sample_id: str, **kw):
+    """One matches-free peaks read of `sample_id` (time-ranged with t_min / t_max),
+    retried by status like the sample record (`_RECORD_RETRY_STATUS`)."""
+    return _ms2_call(lambda: client.samples.get_peaks(sample_id, matches=False, **kw), sample_id,
+                     retry_status=_RECORD_RETRY_STATUS)
+
+
+def _atomic_write(path: Path, write) -> None:
+    """`write(tmp)` to a temporary file beside `path`, then `os.replace` it onto
+    `path`: a run killed mid-write leaves the old file or none, never a
+    truncated one under the final name."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def _read_cached_parquet(path: Path, log=print):
+    """A cached parquet, or None (the file deleted) when it cannot be read -- a
+    file cut by a crash before writes were atomic must not stop later runs."""
+    try:
+        return pd.read_parquet(path)
+    except Exception as exc:              # noqa: BLE001 -- any unreadable cache is re-read from the server
+        log(f"[slices] unreadable cache file {Path(path).name} ({type(exc).__name__}); reading it again")
+        Path(path).unlink(missing_ok=True)
+        return None
+
+
+_HELD_LOCKS: dict = {}
+
+
+@contextlib.contextmanager
+def sample_cache_lock(cache_root: Path, sample_id: str, *, wait_s: float = SLICE_LOCK_WAIT_S,
+                      poll_s: float | None = None, log=print):
+    """Hold `<cache_root>/<sid>/SLICE_LOCK` (fcntl.flock, exclusive): one run at a
+    time computes, reads and caches a sample's slices. Re-entrant within one
+    thread (fetch_slice_peaks holds it around ensure_peak_timeseries). A held
+    lock is waited for, polling every `poll_s`, up to `wait_s` seconds, then
+    `SliceCacheBusy` (see SLICE_LOCK). `poll_s` None: SLICE_LOCK_POLL_S."""
+    poll_s = SLICE_LOCK_POLL_S if poll_s is None else float(poll_s)
+    path = Path(cache_root) / str(sample_id) / SLICE_LOCK
+    key = (threading.get_ident(), str(path.absolute()))
+    if key in _HELD_LOCKS:
+        _HELD_LOCKS[key] += 1
+        try:
+            yield
+        finally:
+            _HELD_LOCKS[key] -= 1
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "a+")
+    try:
+        t0, told = time.monotonic(), False
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                fh.seek(0)
+                holder = fh.read().strip() or "unknown"
+                waited = time.monotonic() - t0
+                if waited >= wait_s:
+                    raise SliceCacheBusy(
+                        f"sample {sample_id!r}: another run (pid {holder}) has held its slice cache for "
+                        f"{waited:.0f} s (the wait is {wait_s:.0f} s); run again when it has finished") from None
+                if not told:
+                    log(f"[slices] {sample_id}: another run (pid {holder}) is computing this sample's slices; "
+                        f"waiting for it (up to {wait_s:.0f} s), then reading what it cached")
+                    told = True
+                time.sleep(max(0.0, min(poll_s, wait_s - waited)))
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+        _HELD_LOCKS[key] = 1
+        try:
+            yield
+        finally:
+            _HELD_LOCKS.pop(key, None)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        fh.close()
+
+
+def peak_list_fingerprint(file_peaks: pd.DataFrame) -> dict:
+    """The key of a sample's slice caches: the server's peak list as
+    {'n_peaks', 'ids_sha256' (of the sorted unique peak ids, newline-joined)}."""
+    ids = sorted(set(file_peaks["peak_id"].astype(str)))
+    return {"n_peaks": len(ids), "ids_sha256": hashlib.sha256("\n".join(ids).encode()).hexdigest()}
+
+
+def _write_ledger(path: Path, recs) -> None:
+    _atomic_write(path, lambda tmp: Path(tmp).write_text("".join(json.dumps(r) + "\n" for r in recs)))
+
+
+def _reconcile_slice_cache(cache_root: Path, sample_id: str, file_peaks: pd.DataFrame, *,
+                           refresh: bool = False, log=print) -> dict:
+    """Check a sample's slice cache against the server's current peak list.
+    Same fingerprint: kept. Different (a re-pick), none on record (a cache
+    from before the fingerprint, or no cache), or `refresh`: every cached slice
+    read (and the legacy file-peaks copy) is deleted, the ledger loses the lines
+    of the peaks that are no longer listed (with `refresh`, every refusal too),
+    the new fingerprint is written, and -- when anything was discarded -- one
+    line is logged. Returns {'cache': 'kept' | 'new' | 'changed' | 'refreshed',
+    'fingerprint', 'n_vanished', 'n_discarded'}."""
+    d = Path(cache_root) / str(sample_id)
+    sdir = d / SLICE_CACHE_DIR
+    fp_path = sdir / SLICE_FINGERPRINT
+    fp = peak_list_fingerprint(file_peaks)
+    ids = sorted(set(file_peaks["peak_id"].astype(str)))
+    old = None
+    if fp_path.exists():
+        try:
+            old = json.loads(fp_path.read_text())
+        except ValueError:
+            old = None
+    same = (isinstance(old, dict) and old.get("n_peaks") == fp["n_peaks"]
+            and old.get("ids_sha256") == fp["ids_sha256"])
+    if same and not refresh:
+        return {"cache": "kept", "fingerprint": fp, "n_vanished": 0, "n_discarded": 0}
+    stale = sorted(sdir.glob("*.parquet")) if sdir.exists() else []
+    legacy = d / FILE_PEAKS_CACHE
+    had_legacy = legacy.exists()
+    for f in stale:
+        f.unlink(missing_ok=True)
+    if had_legacy:
+        legacy.unlink()
+    keep = set(ids)
+    ledger_path = d / TIMESERIES_LEDGER
+    n_vanished = 0
+    if ledger_path.exists():
+        recs = list(_read_ledger(ledger_path).values())
+        vanished = {r["peak_id"] for r in recs if r["peak_id"] not in keep}
+        n_vanished = len(vanished)
+        kept = [r for r in recs if r["peak_id"] in keep and (r.get("ok") or not refresh)]
+        if len(kept) != len(recs):
+            _write_ledger(ledger_path, kept)
+    old_ids = set(old.get("peak_ids") or []) if isinstance(old, dict) else set()
+    n_vanished = max(n_vanished, len(old_ids - keep))
+    state = "refreshed" if refresh else ("changed" if isinstance(old, dict) else "new")
+    if stale or had_legacy or n_vanished or state in ("changed", "refreshed"):
+        why = ("a refresh was asked for" if refresh else
+               f"the server's peak list changed ({old.get('n_peaks')} -> {fp['n_peaks']} peaks, "
+               f"{len(old_ids - keep) if old_ids else n_vanished} gone, "
+               f"{len(keep - old_ids) if old_ids else 'some'} new)" if isinstance(old, dict) else
+               "the cache predates the peak-list fingerprint")
+        log(f"[slices] {sample_id}: {why}; discarded {len(stale)} cached slice read(s) and the ledger lines "
+            f"of {n_vanished} vanished peak(s){' and every refusal' if refresh else ''}; reading again")
+    _atomic_write(fp_path, lambda tmp: Path(tmp).write_text(json.dumps(
+        {**fp, "peak_ids": ids, "utc": pd.Timestamp.now(tz="UTC").isoformat()})))
+    return {"cache": state, "fingerprint": fp, "n_vanished": n_vanished, "n_discarded": len(stale)}
+
+
+@_RP.recorded("timeseries_status", key=lambda client, sample_id, **_: str(sample_id))
+def timeseries_status(client, sample_id: str, *, file_peaks: pd.DataFrame | None = None) -> dict:
+    """Which of a sample's peaks have a per-scan time series: the whole-file read
+    lists them all, a time-ranged read over the whole file (t_min=0) only those
+    with one. {'n_peaks', 'with', 'missing' (peak ids), 'n_excluded_warned' (the
+    server's own count), 'file_peaks' (the whole read)}."""
+    whole = file_peaks if file_peaks is not None else _peaks_read(client, sample_id)
+    if whole is None or not len(whole):
+        raise RuntimeError(f"no peaks returned for sample {sample_id!r}")
+    ranged = _peaks_read(client, sample_id, t_min=0)
+    every = list(dict.fromkeys(whole["peak_id"].astype(str)))
+    have = set(ranged["peak_id"].astype(str)) if ranged is not None and len(ranged) else set()
+    return {"n_peaks": len(every), "with": [p for p in every if p in have],
+            "missing": [p for p in every if p not in have],
+            "n_excluded_warned": excluded_peak_count(ranged), "file_peaks": whole}
+
+
+def _read_ledger(path: Path) -> dict:
+    out = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:            # a line cut by an interrupted write
+                continue
+            if isinstance(rec, dict) and rec.get("peak_id"):
+                out[str(rec["peak_id"])] = rec
+    return out
+
+
+def _ledger_refused(rec: dict) -> bool:
+    """A ledger line that records a refusal (not asked again without
+    `retry_failed`). A failed line written before the statuses were split
+    (no `status`) is a refusal unless its text is an HTTP 500."""
+    if rec.get("ok"):
+        return False
+    status = rec.get("status")
+    if status is None:
+        return not str(rec.get("error") or "").startswith("[HTTP 500]")
+    return status == LEDGER_REFUSED
+
+
+def _peak_failure(exc: Exception) -> str | None:
+    """`LEDGER_REFUSED` / `LEDGER_TRANSIENT` for an error that answers for one
+    peak, None for one that must stop the run. The API's own 403 raises
+    `SlicePermissionError` from the caller before this is asked."""
+    status = getattr(exc, "status_code", None)
+    if status in _PEAK_REFUSED_STATUS:
+        return LEDGER_REFUSED
+    if status in _PEAK_TRANSIENT_STATUS:
+        return LEDGER_TRANSIENT
+    return None
+
+
+@_RP.recorded("ensure_peak_timeseries",
+              key=lambda client, sample_id, *, retry_failed=False, **_: [str(sample_id), bool(retry_failed)])
+def ensure_peak_timeseries(client, sample_id: str, *, cache_root: Path = CACHE_ROOT,
+                           pause_s: float = TIMESERIES_PAUSE_S, retry_failed: bool = False,
+                           file_peaks: pd.DataFrame | None = None, lock_wait_s: float = SLICE_LOCK_WAIT_S,
+                           log=print) -> dict:
+    """Have the server compute every per-scan peak time series `sample_id` lacks,
+    so that a time-ranged read includes every peak of its averaged spectrum.
+
+    Lists the peaks without one (`timeseries_status`), tries the SDK's
+    `compute_peak_timeseries` and, when it raises (it does on a server that
+    refuses its listing read), asks for them one `get_peak_timeseries` at a
+    time, `pause_s` apart, each retried by status on a transient block. Every
+    attempt goes into the ledger (`<cache_root>/<sid>/TIMESERIES_LEDGER`): a run
+    that stops (a dropped connection, an outlasting block) is called again and
+    goes on where it stopped -- the server's own list is the truth, so a peak
+    computed is never asked for twice. A peak the server refuses (HTTP 400 /
+    404 / 409 / 422) is ledgered `refused` and not asked again unless
+    `retry_failed`; a 500 that outlasts the retries is ledgered
+    `failed-transient` and asked again next time; the API's own 403 stops the
+    run (`SlicePermissionError`), nothing ledgered. Runs under the sample's
+    lock (`sample_cache_lock`). Returns a record: n_peaks, n_with_before,
+    n_missing, route ('none' | 'sdk' | 'per_peak'), sdk_error, computed, failed
+    (refused peak ids), failed_transient, skipped_failed, still_missing,
+    seconds. `file_peaks`: the sample's whole read, when the caller has it
+    (saves one request)."""
+    with sample_cache_lock(cache_root, sample_id, wait_s=lock_wait_s, log=log):
+        return _ensure_peak_timeseries(client, sample_id, cache_root=cache_root, pause_s=pause_s,
+                                       retry_failed=retry_failed, file_peaks=file_peaks, log=log)
+
+
+def _ensure_peak_timeseries(client, sample_id, *, cache_root, pause_s, retry_failed, file_peaks, log) -> dict:
+    t_start = time.time()
+    st = timeseries_status(client, sample_id, file_peaks=file_peaks)
+    rec = {"n_peaks": st["n_peaks"], "n_with_before": len(st["with"]), "n_missing": len(st["missing"]),
+           "route": "none", "sdk_error": None, "computed": 0, "failed": [], "failed_transient": [],
+           "skipped_failed": 0}
+    if not st["missing"]:
+        return {**rec, "still_missing": 0, "seconds": round(time.time() - t_start, 1)}
+    try:
+        rec["computed"] = int(client.samples.compute_peak_timeseries(sample_id, peak_ids=list(st["missing"])) or 0)
+        rec["route"] = "sdk"
+    except Exception as exc:              # noqa: BLE001 -- the fallback below is the measured route
+        rec["sdk_error"] = server_error_text(exc)[:200]
+        log(f"[slices] {sample_id}: the SDK's compute_peak_timeseries failed ({rec['sdk_error']}); "
+            "computing the time series one peak at a time")
+        st = timeseries_status(client, sample_id, file_peaks=st["file_peaks"])   # it may have done some
+        rec["route"] = "per_peak"
+        ledger_path = Path(cache_root) / sample_id / TIMESERIES_LEDGER
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        ledger = _read_ledger(ledger_path)
+        todo = []
+        for pid in st["missing"]:
+            prev = ledger.get(pid)
+            if prev is not None and _ledger_refused(prev) and not retry_failed:
+                rec["skipped_failed"] += 1
+                rec["failed"].append(pid)
+                continue
+            todo.append(pid)
+        n_ok_ledger = sum(1 for p in todo if (ledger.get(p) or {}).get("ok"))
+        if n_ok_ledger:
+            log(f"[slices] {sample_id}: {n_ok_ledger} peak(s) the ledger records as computed are still "
+                "excluded by the server; asking again")
+        t_loop = time.time()
+        with ledger_path.open("a") as fh:
+            for i, pid in enumerate(todo):
+                t1 = time.time()
+                try:
+                    _ms2_call(lambda pid=pid: client.samples.get_peak_timeseries(sample_id, peak_id=pid),
+                              sample_id, retry_status=_RECORD_RETRY_STATUS)
+                    line = {"peak_id": pid, "ok": True}
+                    rec["computed"] += 1
+                except Exception as exc:  # noqa: BLE001 -- one peak's refusal is recorded, the rest raises
+                    if is_api_403(exc):
+                        raise SlicePermissionError(sample_id, server_error_text(exc)[:200]) from exc
+                    kind = _peak_failure(exc)
+                    if kind is None:
+                        raise
+                    line = {"peak_id": pid, "ok": False, "status": kind, "error": server_error_text(exc)[:200]}
+                    rec["failed" if kind == LEDGER_REFUSED else "failed_transient"].append(pid)
+                line.update(s=round(time.time() - t1, 2), utc=pd.Timestamp.now(tz="UTC").isoformat())
+                fh.write(json.dumps(line) + "\n")
+                fh.flush()
+                if (i + 1) % 50 == 0 or i + 1 == len(todo):
+                    el = time.time() - t_loop
+                    log(f"[slices] {sample_id}: time series {i + 1}/{len(todo)} "
+                        f"({el:.0f} s, ~{el / (i + 1) * (len(todo) - i - 1):.0f} s left)")
+                if pause_s and i + 1 < len(todo):
+                    time.sleep(pause_s)
+        if rec["failed_transient"]:
+            log(f"[slices] {sample_id}: {len(rec['failed_transient'])} peak(s) answered HTTP 500 after the "
+                "retries; recorded as failed-transient and asked again on the next run")
+    end = timeseries_status(client, sample_id, file_peaks=st["file_peaks"])
+    rec["still_missing"] = len(end["missing"])
+    rec["seconds"] = round(time.time() - t_start, 1)
+    return rec
+
+
+def _slice_cache(cache_root: Path, sample_id: str, t0: int, t1: int) -> Path:
+    return Path(cache_root) / sample_id / SLICE_CACHE_DIR / f"{int(t0)}-{int(t1)}.parquet"
+
+
+@_RP.recorded("fetch_window_peaks", key=lambda client, sample_id, t0, t1, **_: [str(sample_id), int(t0), int(t1)])
+def fetch_window_peaks(client, sample_id: str, t0: int, t1: int, *, cache_root: Path = CACHE_ROOT,
+                       use_cache: bool = True, log=print):
+    """The matches-free peaks of `sample_id` over [t0, t1] s (a time-ranged read,
+    the server's m/z) and how many peaks the server left out of it for want of
+    a time series. Cached under `<cache_root>/<sid>/SLICE_CACHE_DIR/` only when
+    the server warned of nothing: a short read (or an empty one the SDK cannot
+    vouch for, from a server that does not list its warnings) is read again
+    next time. The write is atomic; an unreadable cache file is read again.
+    The cache's validity against the server's peak list is the caller's
+    (fetch_slice_peaks keys it on `peak_list_fingerprint`)."""
+    w, n_out, _ = _window_read(client, sample_id, t0, t1, cache_root=cache_root, use_cache=use_cache, log=log)
+    return w, n_out
+
+
+def _window_read(client, sample_id, t0, t1, *, cache_root, use_cache, log):
+    """fetch_window_peaks' (frame, n_excluded) plus whether the server was asked."""
+    cfile = _slice_cache(cache_root, sample_id, t0, t1)
+    if use_cache and cfile.exists():
+        cached = _read_cached_parquet(cfile, log=log)
+        if cached is not None:
+            return cached, 0, False
+    w = _peaks_read(client, sample_id, t_min=float(t0), t_max=float(t1))
+    n_out = excluded_peak_count(w)
+    warned = bool((getattr(w, "attrs", None) or {}).get("warnings"))
+    if w is None:
+        w = pd.DataFrame(columns=["peak_id", "mz", "height", "area", "signal_to_noise"])
+    if not warned:
+        frame = pd.DataFrame(w)
+        _atomic_write(cfile, lambda tmp: frame.to_parquet(tmp))
+    return w, n_out, True
+
+
+def _slice_plan_key(client, plan, *, compute: bool = True, **_) -> dict:
+    """fetch_slice_peaks' record key: the plan's sliced rows (every column, which slices.slice_rows
+    reads, by column name; a value that is not a number, string or None by its repr), `compute`,
+    and the axis correction registered for each sliced parent sample (`axis_correction`, which
+    `_axis_corrected` applies to the answer's `mz`), digested as a merge-only key's state inputs
+    are (replay._digest_canon; one that cannot be read enters as replay._unreadable, so the call
+    misses). The cache, lock and pause knobs do not change the answer."""
+    sliced = plan[plan["sliced"].astype(bool)] if len(plan) else plan
+    cols = sorted(str(c) for c in sliced.columns)
+    plain = (str, int, float, bool, type(None), np.generic)
+    rows = [[r[c] if isinstance(r[c], plain) else repr(r[c]) for c in cols]
+            for r in sliced.rename(columns=str).to_dict("records")]
+    axis = {}
+    if "parent_sample_item_id" in sliced.columns:
+        for sid in sorted({str(s) for s in sliced["parent_sample_item_id"]}):
+            try:
+                axis[sid] = _RP._digest_canon(axis_correction(sid))
+            except Exception as exc:             # noqa: BLE001 -- not readable: the call misses
+                axis[sid] = _RP._unreadable(exc)
+    return {"columns": cols, "rows": rows, "compute": bool(compute), "axis": axis}
+
+
+@_RP.recorded("fetch_slice_peaks", key=_slice_plan_key)
+def fetch_slice_peaks(client, plan: pd.DataFrame, *, cache_root: Path = CACHE_ROOT, compute: bool = True,
+                      use_cache: bool = True, refresh: bool = False, pause_s: float = TIMESERIES_PAUSE_S,
+                      retry_failed: bool = False, lock_wait_s: float = SLICE_LOCK_WAIT_S,
+                      log=print) -> pd.DataFrame:
+    """The per-peak table of every slice in `plan` (batch/slices.plan_slices; its
+    unsliced rows are skipped), with the columns of a batch peak table
+    (fetch_batch_peaks) -- `sample_item_id` the virtual id, `datetime_utc` the
+    slice's start, `mz` / `height` / `area` of the window, `signal_to_noise` of
+    the slice (slices.slice_rows) -- plus `parent_sample_item_id`, `slice_t0`,
+    `slice_t1`, `height_file`, `signal_to_noise_file`, `sn_source`, `mz_server`.
+    `mz` carries the parent sample's axis correction exactly as fetch_peaks
+    applies it to the file's rows (`set_axis_correction`); `mz_server` is the
+    server's m/z (what the caches hold).
+
+    Per sliced sample, under its lock (`sample_cache_lock`; a second run on the
+    same sample waits): its matches-free whole read (always from the server:
+    it is the cache key, `peak_list_fingerprint`, and the file table the S/N
+    is scaled by); a changed peak list or `refresh` discards the slice cache
+    and the ledger lines of vanished peaks (`refresh`: every refusal too;
+    `_reconcile_slice_cache`); then, with `compute` and any slice uncached,
+    `ensure_peak_timeseries` (the slow part, once, resumable); then one
+    time-ranged read per slice. A sample all of whose slices are cached under
+    the current fingerprint costs one request. `attrs['slicing']` holds, per
+    sample, the time-series record, the cache state and fingerprint,
+    n_slices / n_slices_short (reads that still left peaks out) /
+    max_excluded, `sn_source` (rows per S/N path, slices.SN_SOURCES) and
+    `axis_corrected`."""
+    from peaky.batch import slices as SL
+    sliced = plan[plan["sliced"].astype(bool)] if len(plan) else plan
+    out, record = [], {}
+    for sid, grp in sliced.groupby("parent_sample_item_id", sort=False):
+        sid = str(sid)
+        with sample_cache_lock(cache_root, sid, wait_s=lock_wait_s, log=log):
+            file_peaks = _peaks_read(client, sid)
+            if file_peaks is None or not len(file_peaks):
+                raise RuntimeError(f"no peaks returned for sample {sid!r}")
+            cache = _reconcile_slice_cache(cache_root, sid, file_peaks, refresh=refresh, log=log)
+            all_cached = use_cache and all(
+                _slice_cache(cache_root, sid, a, b).exists() for a, b in zip(grp.slice_t0, grp.slice_t1))
+            rec = {"n_slices": len(grp), "timeseries": None, "cache": cache["cache"],
+                   "fingerprint": cache["fingerprint"], "n_vanished": cache["n_vanished"]}
+            if compute and not all_cached:
+                rec["timeseries"] = ensure_peak_timeseries(client, sid, cache_root=cache_root, pause_s=pause_s,
+                                                           retry_failed=retry_failed or refresh,
+                                                           file_peaks=file_peaks, lock_wait_s=lock_wait_s,
+                                                           log=log)
+            n_short, max_out, rows = 0, 0, []
+            for i, sl in enumerate(grp.to_dict("records")):
+                w, n_out, asked = _window_read(client, sid, sl["slice_t0"], sl["slice_t1"], cache_root=cache_root,
+                                               use_cache=use_cache, log=log)
+                n_short += bool(n_out)
+                max_out = max(max_out, n_out)
+                if len(w):
+                    rows.append(SL.slice_rows(w, file_peaks, pd.Series(sl)))
+                if pause_s and asked and i + 1 < len(grp):
+                    time.sleep(pause_s)
+        part = pd.concat(rows, ignore_index=True) if rows else None
+        if part is not None:
+            part.insert(part.columns.get_loc("mz") + 1, "mz_server", part["mz"].astype(float))
+            part = _axis_corrected(sid, part)
+            out.append(part)
+        counts = SL.sn_source_counts(part if part is not None else pd.DataFrame())
+        rec.update(n_slices_short=n_short, max_excluded=max_out, n_file_peaks=int(file_peaks["peak_id"].nunique()),
+                   sn_source=counts, axis_corrected=axis_correction(sid) is not None)
+        if n_short:
+            log(f"[slices] {sid}: {n_short} of {len(grp)} slice reads left out up to {max_out} peak(s) "
+                "without a time series" + ("" if compute else " (compute=False)"))
+        if counts[SL.SN_UNMATCHED] or counts[SL.SN_WINDOW] or counts[SL.SN_NONE]:
+            log(f"[slices] {sid}: slice S/N paths {counts} (unmatched / none rows carry NaN S/N)")
+        record[sid] = rec
+    table = pd.concat(out, ignore_index=True) if out else pd.DataFrame(
+        columns=["sample_item_id", "sample_item_name", "datetime_utc", *SL.PEAK_COLS, "mz_server", "height_file",
+                 "signal_to_noise_file", "sn_source", "parent_sample_item_id", "slice_t0", "slice_t1"])
+    table.attrs["slicing"] = record
+    return table
+
+# ---------------------------------------------------------------------------
 # Peaks
 # ---------------------------------------------------------------------------
 # --- offline samples ----------------------------------------------------------
@@ -1313,6 +2161,10 @@ def register_offline_sample(sample_id: str, peaks: pd.DataFrame, mechanisms=(), 
     _SCORING_TREND_INHERITED.discard(sample_id)
     _ISO_SCORING.pop(sample_id, None)
     _ISO_SCORING_INHERITED.discard(sample_id)
+    _ISO_MERGE.pop(sample_id, None)
+    _ISO_ABSENCE_PDET.pop(sample_id, None)
+    _ISO_ABSENCE_REAGENT_LINE.pop(sample_id, None)
+    _ISO_ABSENCE_COUNTS.pop(sample_id, None)
 
 
 def _check_offline_scoring(scoring) -> None:
@@ -1377,6 +2229,10 @@ def unregister_offline_sample(sample_id: str) -> None:
     _SCORING_TREND_INHERITED.discard(sample_id)
     _ISO_SCORING.pop(sample_id, None)
     _ISO_SCORING_INHERITED.discard(sample_id)
+    _ISO_MERGE.pop(sample_id, None)
+    _ISO_ABSENCE_PDET.pop(sample_id, None)
+    _ISO_ABSENCE_REAGENT_LINE.pop(sample_id, None)
+    _ISO_ABSENCE_COUNTS.pop(sample_id, None)
 
 
 def is_offline_sample(sample_id: str) -> bool:
@@ -1402,10 +2258,17 @@ def fetch_peaks(client, sample_id: str, *, use_cache: bool = True,
     back with its `mz` corrected; the cache always holds the server's m/z."""
     if sample_id in _OFFLINE:
         return _axis_corrected(sample_id, _OFFLINE[sample_id][0].copy())
+    return _axis_corrected(sample_id, _server_peaks(client, sample_id, use_cache=use_cache,
+                                                    cache_root=cache_root))
+
+
+@_RP.recorded("fetch_peaks", key=lambda client, sample_id, **_: str(sample_id))
+def _server_peaks(client, sample_id: str, *, use_cache: bool, cache_root: Path) -> pd.DataFrame:
+    """The server's peak table (disk cache first), before any axis correction."""
     cdir = Path(cache_root) / sample_id
     cfile = cdir / "peaks.v2.parquet"
     if use_cache and cfile.exists():
-        return _axis_corrected(sample_id, pd.read_parquet(cfile))
+        return pd.read_parquet(cfile)
     peaks = client.samples.get_peaks(sample_id=sample_id, matches=True)
     if peaks is None or len(peaks) == 0:
         raise RuntimeError(f"no peaks returned for sample {sample_id!r}")
@@ -1414,7 +2277,13 @@ def fetch_peaks(client, sample_id: str, *, use_cache: bool = True,
         peaks.to_parquet(cfile)
     except Exception:
         peaks.to_csv(cdir / "peaks.csv", index=False)
-    return _axis_corrected(sample_id, peaks)
+    return peaks
+
+
+def fetch_spectrum(client, sample_id: str, mz_min: float, mz_max: float):
+    """One window of a sample's raw profile (`samples.get_spectrum`): what the
+    peak-width measurement reads (batch/tracefirst.measure_resolution)."""
+    return client.samples.get_spectrum(sample_id, mz_min=mz_min, mz_max=mz_max)
 
 
 def _scope_share(fit, peaks) -> float | None:
@@ -1496,6 +2365,7 @@ ADDUCT_TO_MECH = {
     "[M+^NH4]+": "[M+^NH4]+",          # ¹⁵N-labelled ammonium reagent cluster
     "[M+CO3]-": "[M+CO3]-",
     "[M+(CH4N2O)H]+": "[M+CH4N2O+H]+",   # protonated-urea (uronium) adduct channel
+    "[M+C3H7NH3]+": "[M+C3H7NH3]+",      # protonated-propylamine cluster channel
     # bare molecular cation (EasyIC⁺ fluoranthene charge transfer). The hydride-
     # abstraction twin [M-H]+ is a local-scoring channel (LOCAL_ONLY_ADDUCT_MECH)
     # and stays off this map (the [M-H+I2]- ruling).
@@ -1744,7 +2614,7 @@ def scoring_for_sample(client, sample_id: str, peaks: pd.DataFrame | None = None
     given = _OFFLINE_SCORING.get(sample_id) if sample_id in _OFFLINE else None
     if given is not None and not isinstance(given, str):
         raw = fetch_peaks(client, sample_id) if peaks is None else peaks
-        scoring, snapshot = _inherited_scoring(given, raw)
+        scoring, snapshot = _inherited_scoring(given, raw, sample_id)
         _SCORING_CACHE[sample_id] = (scoring, snapshot)
         if isinstance(given, dict) and given.get("trend"):
             # the measured sample was scored at its mass trend: so is its stand-in
@@ -1760,7 +2630,10 @@ def scoring_for_sample(client, sample_id: str, peaks: pd.DataFrame | None = None
         return scoring
     try:
         record = client.samples.get(sample_id)
-    except Exception:
+    except Exception as e:
+        from peaky.io import netwait as _netwait
+        if _netwait.propagates(e):
+            raise       # a dropped connection in a file the batch re-runs (io.netwait): not "no record"
         record = None
     # an offline sample registered with an instrument class is judged at it
     kind = (given if isinstance(given, str)
@@ -1856,26 +2729,53 @@ from peaky.io.local_scoring import (  # noqa: E402
 )
 
 
-def _snr_policy_keys(sample_id, raw) -> dict:
+def _inherited_batch_verdict(given) -> dict | None:
+    """The batch S/N verdict a stand-in inherits with its measured sample's `pattern_scoring` snapshot
+    `given`: the one that sample was judged by when its own table could not judge its column
+    (`snr_decided_by` 'batch'), else None. A decoy arm is the measured table moved off its lines, so
+    whether its column is a S/N is the measured sample's verdict."""
+    from peaky.io import local_scoring
+
+    if not isinstance(given, dict) or given.get("snr_decided_by") != local_scoring.SNR_DECIDED_BATCH:
+        return None
+    return local_scoring._usable_batch_verdict({"source": given.get("snr_source"),
+                                                "spearman": given.get("snr_spearman"), "n_samples": None})
+
+
+def _snr_policy_keys(sample_id, raw, inherited=None) -> dict:
     """The snapshot's record of WHAT signal-to-noise the sample's lines are
     judged at (C46): `snr_source` ("server" -- the table's own column; "none"
     -- no column, the score's no-SNR mode; "poisson_fallback" -- the column
     does not track height and the counting-statistics SNR h/sqrt(h+edge^2)
-    stands in), `snr_spearman` (height vs the column, over the file's peaks),
-    `snr_n` (peaks judged) and `snr_edge` (the detection edge the fallback
-    uses). `peaks_for_scoring` reads them back."""
+    stands in), `snr_spearman` (the Spearman of the column against height that
+    decided: the median within 25 Th m/z bands, or the file-wide one when too
+    few bands qualify -- local_scoring.assess_snr), `snr_decided_by` ('band' |
+    'batch' | 'too_few_bands' | 'too_few_peaks' | 'none'), `snr_spearman_file` /
+    `snr_spearman_band` (both readings), `snr_n` (peaks judged) and `snr_edge`
+    (the detection edge the fallback uses). A sample whose table cannot judge
+    its column reads the batch's verdict registered for it
+    (`set_batch_snr_verdict`), as the selection's brightness does; a stand-in
+    (`inherited` = its measured sample's snapshot, `_inherited_scoring`) with no
+    verdict registered under its own id reads the one its measured sample was
+    judged by (`_inherited_batch_verdict`), so a decoy arm and its real arm agree.
+    `peaks_for_scoring` reads them back."""
     from loguru import logger
 
     from peaky.io import local_scoring
 
-    a = local_scoring.assess_snr(raw)
+    bv = batch_snr_verdict(sample_id)
+    if bv is None:
+        bv = _inherited_batch_verdict(inherited)
+    a = local_scoring.assess_snr(raw, batch_verdict=bv)
     if a["source"] == SNR_SOURCE_POISSON:
         logger.info("sample {}: the peak table's signal_to_noise does not track height "
-                    "(Spearman {} over {} peaks) -- lines judged at the counting-statistics "
+                    "(Spearman {} by {} over {} peaks) -- lines judged at the counting-statistics "
                     "SNR h/sqrt(h + edge^2), edge {}",
-                    sample_id or "<offline>", a["spearman"], a["n"],
+                    sample_id or "<offline>", a["spearman"], a["decided_by"], a["n"],
                     None if a["edge"] is None else round(a["edge"], 4))
     return {"snr_source": a["source"], "snr_spearman": a["spearman"],
+            "snr_decided_by": a["decided_by"], "snr_spearman_file": a["spearman_file"],
+            "snr_spearman_band": a["spearman_band"],
             "snr_n": a["n"], "snr_edge": a["edge"]}
 
 
@@ -1897,12 +2797,15 @@ def _has_snr(raw) -> bool:
             if "signal_to_noise" in getattr(raw, "columns", []) else False)
 
 
-def _inherited_scoring(given, raw):
+def _inherited_scoring(given, raw, sample_id=None):
     """(PatternScoring, snapshot) for an offline sample judged at another
     sample's measurement: `given` is that sample's `pattern_scoring` snapshot
     or a `PatternScoring`. The snapshot keeps the measurement's numbers and
     says it was inherited (`sigma_source` / `mu_source`, the originals under
-    `inherited`); whether peaks carry a signal-to-noise is this table's own."""
+    `inherited`); whether peaks carry a signal-to-noise is this table's own,
+    judged as the measured sample's was where that table could not judge its
+    column (the batch verdict: one registered under the stand-in's
+    `sample_id`, else the snapshot's; `_snr_policy_keys`)."""
     from mascope_tools.composition import PatternScoring
 
     if isinstance(given, PatternScoring):
@@ -1941,7 +2844,7 @@ def _inherited_scoring(given, raw):
         "abundance_floor": float(scoring.abundance_floor),
         "instrument_type": src.get("instrument_type"),
         "has_signal_to_noise": _has_snr(raw),
-        **_snr_policy_keys(None, raw),
+        **_snr_policy_keys(sample_id, raw, inherited=given if isinstance(given, dict) else None),
     }
     return scoring, snapshot
 
@@ -2227,7 +3130,14 @@ def _score_candidates_local(client, sample_id, formulas, mechanism_ids):
         centre_offset=(lambda m, _rec=carry: edge_carry_at(_rec, m)) if carry else None,
         intensity_col=iso.get("col") or "height",
         iso_response=iso.get("resp"),
+        tof_lines=iso.get("tof"),
+        tof_error=_tof_error_for_scoring(sample_id),
+        iso_merge=iso_merge_of(sample_id),
+        iso_absence_pdet=iso_absence_pdet_of(sample_id),
+        iso_absence_reagent_line=iso_absence_reagent_line_of(sample_id),
     )
+    # the lines the two optional readings touched, counted per sample over the run (no-op when both are off)
+    _note_iso_absence_counts(sample_id, out)
     out.attrs["match_batches"] = 0
     out.attrs["match_batch_failures"] = []
     out.attrs["match_formulas"] = len(formulas)

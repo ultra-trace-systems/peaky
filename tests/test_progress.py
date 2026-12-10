@@ -278,7 +278,7 @@ check("assign emits the per-file stats line progress.py sums into the live panel
       emits("assignment/assign.py", 'log(f"[run] stats {json.dumps(st)}")'))
 check("  -> and stamps the admission counts on it (the 'admitted by occurrence' row)",
       emits("assignment/assign.py",
-            'st["admitted"] = {"height": adm["height"], "occurrence": adm["occurrence"],'))
+            'st["admitted"] = {"height": adm["height"], "brightness": adm["brightness"],'))
 check("assign_batch's DONE line carries the merge numbers the panel reads provisionally",
       emits("batch/assign_batch.py",
             '''f"({summary['merged_tiers']}); {summary['n_in_all_files']} in all files, "''')
@@ -1258,7 +1258,7 @@ def test_batch_panel_reads_pending_merge_then_the_exact_summary(monkeypatch):
     un, pk = _sum(top, lambda s: s["by_role"]["unexplained"]), _sum(top, lambda s: s["n_peaks"])
     assert rows["unexplained peaks"] == f"{100 * un / pk:.1f}%", rows
     assert rows["admitted by occurrence"] == str(_sum(top, lambda s: s["admitted"]["occurrence"]))
-    for k in ("merged M0", "tiers", "in all files", "single-file", "formula disagreements"):
+    for k in ("merged M0", "tiers", "in all files that searched it", "single-file", "formula disagreements"):
         assert rows[k] == "pending merge", (k, rows[k])
     assert rows["assignment"] == "--" and "total runtime" not in rows
     # after the DONE line, through the report tail: the merge numbers are readable
@@ -1267,7 +1267,7 @@ def test_batch_panel_reads_pending_merge_then_the_exact_summary(monkeypatch):
     snap = st.snapshot()
     rows = dict(PG.panel_rows(snap))
     assert not snap["finished"] and "total runtime" not in rows
-    assert (rows["merged M0"], rows["in all files"], rows["single-file"],
+    assert (rows["merged M0"], rows["in all files that searched it"], rows["single-file"],
             rows["formula disagreements"]) == ("2636", "846", "375", "73"), rows
     assert rows["tiers"] == "Assigned 1692  Candidate 944" and rows["samples"] == "15/15 done"
     # finish(): the exact summary replaces them -- numbers deliberately DIFFERENT
@@ -1279,7 +1279,7 @@ def test_batch_panel_reads_pending_merge_then_the_exact_summary(monkeypatch):
                 "n_files": 15, "n_in_all_files": 800, "n_single_file": 300,
                 "formula_disagreements": 70, "elapsed_s": 4205.6})
     rows = dict(PG.panel_rows(st.snapshot()))
-    assert (rows["merged M0"], rows["in all files"], rows["samples"]) == ("2600", "800", "15")
+    assert (rows["merged M0"], rows["in all files that searched it"], rows["samples"]) == ("2600", "800", "15")
     assert rows["tiers"] == "Assigned 1700  Candidate 900"
     assert rows["assignment"] == "1:10:05" and rows["total runtime"] != "--"
     assert rows["per-file M0 (sum)"] == str(_sum(stats, lambda s: s["by_role"]["M0"]))

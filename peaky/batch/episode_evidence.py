@@ -115,7 +115,7 @@ from peaky.batch import sideband as SB
 from peaky.chem import chemistry as C
 from peaky.chem import isotopes as ISO
 
-__version__ = "0.3.1"   # measured reads the isotope guard's GATED verdict ((b), (c), (d)); 0.3.0 default
+__version__ = "0.3.2"   # 0.3.2: a not-counted segment of competitors_left names no rival; 0.3.1: measured reads the isotope guard's GATED verdict ((b), (c), (d)); 0.3.0 default
 #                         promote-only; measured without (a)
 #                        0.2.0 the three modes; measured = demote only on a contradicting measurement; the
 #                        specific plume-solvent track; one curated-exemption source (curated_exempt)
@@ -210,11 +210,12 @@ CLUSTER_COLUMNS = ["mz", "was_neutral", "was_adduct", "neutral_formula", "adduct
                    "n_track", "track_r", "r_solvent", "cv_parent", "pair_test"]
 
 
-def curated_exempt(context, reflists_active=()) -> frozenset:
+def curated_exempt(context, reflists_active=(), *, roles=None, universe_roles=None) -> frozenset:
     """The curated neutrals no failed episode clause ever demotes: the pass-0 registry of the
-    context's polarity plus every formula of the run's active reference lists
-    (`passes.curated_formulas(polarity, context, reflists.prior_formulas(lists))`) -- the exempt
-    set the merge's removal gates use too. ONE source: the batch and an offline re-judge call it."""
+    context's polarity (under the registry_exempt role) plus the formulas of the run's acting reference
+    lists (under the exempt role) (`passes.curated_formulas(polarity, context, reflists.prior_formulas(lists),
+    roles=roles)`) -- the exempt set the merge's removal gates use too. ONE source: the batch and an
+    offline re-judge call it."""
     from peaky.assignment import passes as PS
     from peaky.assignment import reflists as RL
     from peaky.chem import contexts as CX
@@ -222,14 +223,19 @@ def curated_exempt(context, reflists_active=()) -> frozenset:
         pol = CX.get_context(context).polarity if context else "negative"
     except Exception:  # noqa: BLE001 -- an unknown context: the registry's default
         pol = "negative"
-    return frozenset(PS.curated_formulas(pol, context, RL.prior_formulas(reflists_active) if reflists_active else ()))
+    roles = roles or RL.ROLES_ON
+    # only the lists that act (assign = never dropped while honour_never) and only the parts on
+    lists = RL.acting(reflists_active, universe_roles, roles.honour_never)[0] if reflists_active else []
+    return frozenset(PS.curated_formulas(pol, context, RL.prior_formulas(lists) if lists else (), roles=roles))
 
 
 def curated_exempt_from_summary(summ: dict, catalog: dict | None = None) -> frozenset:
     """`curated_exempt` rebuilt from a finished run's batch_summary.json: its context and its active
     reference lists (`reflists_context.active`, [id, version, how]) read from the catalog
     (`reflists.load_catalog`); a list whose version differs from the recorded one raises (the set
-    would not be the run's)."""
+    would not be the run's). The universe roles are the run's recorded ones (``list_roles.universe_roles``, else
+    ``universe.roles_toml``); a summary that recorded none reads the roles in force, one that recorded only their sha256
+    refuses."""
     from peaky.assignment import reflists as RL
     act = ((summ or {}).get("reflists_context") or {}).get("active") or []
     cat = catalog if catalog is not None else (RL.load_catalog() if act else {})
@@ -239,7 +245,19 @@ def curated_exempt_from_summary(summ: dict, catalog: dict | None = None) -> froz
         if L is None or str(L.data_version) != str(ver):
             raise ValueError(f"reference list {lid} {ver} of the run is not in the catalog at that version")
         lists.append(L)
-    return curated_exempt((summ or {}).get("context"), lists)
+    # a summary without list_roles predates the switch: it is re-judged as it ran (legacy, every list acting)
+    rec = (summ or {}).get("list_roles")
+    roles = RL.ROLES_LEGACY if not rec else RL.parse_list_roles(
+        rec.get("preset") if str(rec.get("preset", "")) in RL.LIST_ROLE_PRESETS else
+        ",".join(f"{k}={int(bool(v))}" for k, v in (rec.get("parts") or {}).items()), new_run=False)
+    # the universe roles the run read (recorded with list_roles, else with the universe record): a list the run's
+    # roles mark `assign = never` did not act then and does not act here, whatever the committed defaults say now
+    urec = (rec or {}).get("universe_roles") or ((summ or {}).get("universe") or {})
+    if urec.get("roles_sha256") and not urec.get("roles_toml"):
+        # the run named its roles by digest only: today's roles are not the run's (relevel refuses the same)
+        raise ValueError("the run recorded a universe roles sha256 without its content: its roles cannot be rebuilt")
+    uroles = RL.roles_from_record(urec) if urec.get("roles_toml") else None
+    return curated_exempt((summ or {}).get("context"), lists, roles=roles, universe_roles=uroles)
 
 
 def empty_table() -> pd.DataFrame:
@@ -545,7 +563,9 @@ def _named_rivals(rows: list, level_row, mz_ion: float) -> list[tuple[str, dict]
             except (ValueError, TypeError):
                 pass
     if level_row is not None:
-        left = _s(level_row.get("competitors_left")).split(" || ")[0]
+        from peaky.assignment.levels import decide as DC
+        # the counted competitors only: a not-counted segment ('not counted (<why>): A; B') names no rival
+        left = DC.counted_competitors_text(_s(level_row.get("competitors_left")))
         for it in left.split(";"):
             p = it.strip().split()
             if len(p) == 2:

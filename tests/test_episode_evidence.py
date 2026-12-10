@@ -33,7 +33,7 @@ from peaky.chem import isotopes as ISO  # noqa: E402
 E1 = ("C8H10N4O2", "[M+H]+")                 # the plume ion
 DIM = ("C7H8N4O2", "[M+H]+")                 # the dim plume ion
 RIV = [{"formula": "C10H13FNSi", "adduct": "[M+H]+"}]
-LEVEL_ORDER = ["1", "2", "3a", "3b", "3c", "4a", "4b", "5a", "5b"]
+LEVEL_ORDER = ["1", "2", "3a", "3b", "3c", "4a", "4b", "4c", "5a", "5b"]   # 4c: the level gradient (the old 4b split)
 
 
 def _run(tmp_path, monkeypatch, build=None, engine=None, **kw):
@@ -84,7 +84,7 @@ def test_a_plume_ion_with_its_13c_line_is_assigned_from_its_episode_at_level_4b(
     summ, m = _run(tmp_path, monkeypatch, build=dict(envelope=True), k_episode_max=8)
     r = _get(m, *E1)
     assert r["tier"] == "Assigned" and r["episode_claim"] == EE.ASSIGNED_CLAIM
-    assert LEVEL_ORDER.index(str(r["evidence_level"])) <= LEVEL_ORDER.index("4b")
+    assert LEVEL_ORDER.index(str(r["evidence_level"])) <= LEVEL_ORDER.index("4c")   # the ion established: the old "<= 4b"
     assert "Assigned from a single episode" in r["tier_reason"] and "13C reads 7.8" in r["tier_reason"]
     t = _table(tmp_path, "episode_evidence.csv")
     row = t[t["neutral_formula"] == E1[0]].iloc[0]
@@ -213,8 +213,9 @@ def test_the_mass_must_sit_in_every_episode_files_calibrated_window(tmp_path, mo
 
 def test_a_no_episode_batch_is_byte_identical_and_carries_none_of_it(tmp_path, monkeypatch):        # GOLDEN
     summ, m = _run(tmp_path, monkeypatch, build=dict(plume=False))
+    from tests.universe_fixtures import same_as_golden
     for f, g in H.GOLDEN_FILES.items():
-        assert filecmp.cmp(tmp_path / f, os.path.join(H.GOLDEN_DIR, g), shallow=False), f
+        assert same_as_golden(tmp_path / f, os.path.join(H.GOLDEN_DIR, g)), f
     assert not {"episode", "episode_claim", "solvent_cluster_of"} & set(m.columns)
     assert not (tmp_path / "tables" / "episode_evidence.csv").exists()
     assert not (tmp_path / "tables" / "solvent_clusters.csv").exists()
@@ -1073,3 +1074,15 @@ def test_measured_drops_a_pooled_13c_fact_the_merged_condition_calls_a_blend(): 
     hit = dict(index=0, neutral_formula="C8H10N4O2S", adduct="[M+H]+", mz=227.0)
     assert IG.binding_facts(facts, lambda h: "blend", hit) == facts[1:]
     assert IG.binding_facts(facts, lambda h: None, hit) == facts and IG.binding_facts(facts, None, hit) == facts
+
+
+def test_a_not_counted_reading_is_no_named_rival():
+    """The pooled levels' rivals are the counted competitors of `competitors_left` only. A row
+    with none writes its not-counted readings alone ('not counted (<why>): A; B'); the second and later of them were
+    taken as rivals (the default output changes: no rival now), and neither A nor B is a rival."""
+    m0 = C.ion_mz("C10H16O4", "[M-H]-")
+    nc = "not counted (element family not open on evidence): "
+    for alone in (nc + "C9H12O5 [M-H]-; C10H16O4 [M-H]-", nc + "C9H12O5 [M-H]-; C8H8O6 [M-H]-"):
+        assert EE._named_rivals([], {"competitors_left": alone}, m0) == []
+    counted = {"competitors_left": "C10H16O4 [M-H]- || " + nc + "C9H12O5 [M-H]-; C8H8O6 [M-H]-"}
+    assert [nm for nm, _c in EE._named_rivals([], counted, m0)] == ["C10H16O4 [M-H]-"]

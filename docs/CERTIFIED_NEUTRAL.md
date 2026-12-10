@@ -53,7 +53,7 @@ whitelist (pass 0) — a gatekeeper that can only find what someone listed.
    `81Br2`; ¹³C, ¹⁸O, ¹⁵N or ³³S beside it adds none), under a committed
    bromide cluster of a winner without Br, counts only on a certificate of
    ≥3 channels — on two, one file, two ions and the reagent's own line are not
-   enough (the user, 2026-10-02) — while the winner's own ³⁴S / ³⁷Cl, alone or
+   enough — while the winner's own ³⁴S / ³⁷Cl, alone or
    in a combined line (`13C+37Cl`, `81Br+37Cl`), and a Br winner's ⁸¹Br count
    on two channels as on three ([ASSIGNMENT_DETAIL.md](ASSIGNMENT_DETAIL.md)
    §3.0).
@@ -72,10 +72,16 @@ whitelist (pass 0) — a gatekeeper that can only find what someone listed.
    `[M+NO3]-`, `[M+^NO3]-`, `[M+Br]-`, `[M+Cl]-`, `[M+I]-`, both bare, so the
    members are X and X·HX, the ordinary cluster pattern of every acid the
    source deprotonates -- certifies the neutral mass and nothing about an
-   off-grid element: it commits no non-curated off-budget P / I (any class) and,
-   on an Orbitrap-class run, no S / Cl / Br / Si winner none of whose elements
-   the predicate confirms (`gated` in the pass summary). The P / I forms stay
-   in the ranking, so a tie is still a tie.
+   off-grid element: it commits no non-curated off-budget P / I (any class),
+   on an Orbitrap-class run no S / Cl / Br / Si winner none of whose elements
+   the predicate confirms, and on a TOF-class batch (the batch's class, kept on
+   its trace-first sample) no non-curated S / Cl / Br / Si winner at all -- a
+   TOF confirms none of them on two channels (`gated` in the pass summary).
+   The P / I forms stay in the ranking, so a tie is still a tie. On a context
+   whose element budget is hard (`ContextProfile.hard_element_budget`,
+   `clean-chamber`) no candidate outside the run's element spaces is enumerated
+   unless a curated list names it (`budget_refused`;
+   [ASSIGNMENT_DETAIL.md](ASSIGNMENT_DETAIL.md) §3.6b).
    **The commit contract** ([ASSIGNMENT_DETAIL.md](ASSIGNMENT_DETAIL.md)
    §3.6c). On an Orbitrap-class run the winner's own S / Cl / Br / Si line is
    then asked of every member ion (`satellites.own_line_verdict`, pooled by

@@ -44,10 +44,10 @@ from peaky.assignment import blocked as BL
 from peaky.assignment import ledger as L
 from peaky.assignment import satellites as SAT
 from peaky.assignment import series_gka as G
-from peaky.assignment.passes import (PassConfig, arbitrate, confidence_label, z_of, _f,
-                     _prefer_adduct_reading)
+from peaky.assignment.passes import (PassConfig, anchor_budget_check, arbitrate, chain_buys_band, confidence_label,
+                                     peak_snr, z_of, _f, _prefer_adduct_reading)
 
-__version__ = "0.4.0"  # + the commit contract on both stages; 0.3.5 the acceptance rule's refusals noted as blocked readings (blocked.py); 0.3.4 the pair window stays wide until the file is calibrated; 0.3.3 the Orbitrap-class pair window; 0.3.2 the exact 81Br pair spacing (C11+c); 0.3.1 stage B: deterministic anchor
+__version__ = "0.4.2"  # + the TOF error model: both stages judge at the reading's S/N; a deep-series proposal buys the pattern band on a TOF model only where the end audit keeps it (passes.chain_buys_band); 0.4.1 stage B's anchors inside the run's element budget (a hard budget or a TOF); 0.4.0 the commit contract on both stages; 0.3.5 the acceptance rule's refusals noted as blocked readings (blocked.py); 0.3.4 the pair window stays wide until the file is calibrated; 0.3.3 the Orbitrap-class pair window; 0.3.2 the exact 81Br pair spacing (C11+c); 0.3.1 stage B: deterministic anchor
                        # tie-break (#8); 0.3.0: stage B draws from the admission gate (persistence
                        # OR brightness)
 
@@ -113,9 +113,28 @@ ISO_PAIR_PPM = 8.0
 
 
 def _carbon_clamp(ledger: pd.DataFrame, peak_id, sample_id: str):
-    """carbon_count_from_13c read as the sample's isotope lines are (io_mascope.iso_scoring)."""
+    """carbon_count_from_13c read as the sample's isotope lines are (io_mascope.iso_scoring). On a TOF-class
+    run (the record's "tof", io_mascope.set_tof_lines) the bracket's LOWER end is read as if the line stood at
+    the run's M+1 ceiling at its height (assignment/tof_m1.py): a TOF M+1 reads up to that far above its share,
+    so an over-tall line alone never takes the true carbon count out of the search; the upper end is the
+    raw reading's, as before. The bracket is drawn before any formula exists, so the line's non-carbon +1
+    share (tof_m1.m1_ratio) cannot be taken off: the lower end's one-carbon slack (R13C ~ 0.0108) covers it
+    -- a high-O nitrate cluster carries ~0.010 (C10H14O9 [M+NO3]-: H14, N1, O12). Heights, not areas: a TOF
+    reads its isotope lines by height (area reading is an Orbitrap-class mode, assign._iso_mode)."""
     iso = IO.iso_scoring(sample_id) or {}
-    return carbon_count_from_13c(ledger, peak_id, resp=iso.get("resp"), area=iso.get("col") == "area")
+    clamp = carbon_count_from_13c(ledger, peak_id, resp=iso.get("resp"), area=iso.get("col") == "area")
+    tof = iso.get("tof")
+    if clamp is None or not tof:
+        return clamp
+    from peaky.assignment import tof_m1 as TM
+    i = ledger.index[ledger["peak_id"] == peak_id][0]
+    mz0, h0 = float(ledger.at[i, "mz"]), float(ledger.at[i, "height"])
+    d = (ledger["mz"] - (mz0 + D_13C)).abs()
+    hsat = float(ledger.at[d.idxmin(), "height"])
+    # the count read at the ceiling: the share the ceiling allows, at the height the raw count implies
+    c_raw = (hsat / h0) / TM.R13C
+    ceil = TM.ceiling(tof.get("m1"), TM.x_of(c_raw * TM.R13C, h0, tof.get("edge")))
+    return (min(clamp[0], max(1, int(np.floor(c_raw / ceil)) - 1)), clamp[1])
 
 
 def iso_pair_ppm(cfg=None) -> float:
@@ -257,17 +276,19 @@ def candidates_for_pair(light_mz: float, element: str, n_halogen: int,
 
 
 def _accept(score: float, ppm: float | None, has_pattern: bool,
-            cfg: PassConfig, mz: float | None = None) -> tuple[bool, str]:
+            cfg: PassConfig, mz: float | None = None, snr: float | None = None) -> tuple[bool, str]:
     """The Pass-4 acceptance rule. Returns (accept, reason).
 
     When the run is self-calibrated (cfg.cal_mu/cal_sigma fitted on the pass-1
     backbone) the strict/pattern bands are calibrated z-scores; otherwise the
-    static residual_ppm_* windows apply."""
+    static residual_ppm_* windows apply. `snr` is the sample peak's own
+    signal-to-noise (passes.peak_snr): on a TOF-class run with the batch's error
+    model the z is judged at the reading's precision (assignment.tof_error)."""
     if score is None or score < cfg.tau_suspect:
         return False, "score below floor"
     if ppm is None or pd.isna(ppm):
         return False, "no mass error reported"
-    z = z_of(ppm, cfg, mz)
+    z = z_of(ppm, cfg, mz, snr)
     if z is not None:
         if z <= cfg.cal_z_accept:
             return True, f"z={z:.1f} within calibrated accuracy"
@@ -386,7 +407,7 @@ def stage_a_iso_pairs(client, sample_id: str, ledger: pd.DataFrame, profile,
             f"residual left UNASSIGNED (not a clean result)")
         out["scoring_empty"] = True
         return out
-    arb = arbitrate(scored, cfg, profile)
+    arb = arbitrate(scored, cfg, profile, ledger=ledger)
     win = arb.get("winners", pd.DataFrame())
     kids = arb.get("iso_children", pd.DataFrame())
     pair_by_light = {p["light_pid"]: p for _, p in pairs.iterrows()}
@@ -404,7 +425,7 @@ def stage_a_iso_pairs(client, sample_id: str, ledger: pd.DataFrame, profile,
         has_pattern = (w["n_iso"] >= 1 or p["n_halogen"] >= 1
                        or carbon_count_from_13c(ledger, pid) is not None)
         ok, why = _accept(w["raw_score"], w["ppm_error"], has_pattern, cfg,
-                          w.get("sample_peak_mz"))
+                          w.get("sample_peak_mz"), peak_snr(ledger, pid, cfg))
         if not ok:
             BL.note_winner(w, f"pass4:{_why_text(why, w, cfg)} (iso-pair)")
             continue
@@ -500,6 +521,17 @@ def stage_b_series(client, sample_id: str, ledger: pd.DataFrame, profile,
     # breaks ties by a total key, so the anchor recorded in the commentary below
     # cannot depend on PYTHONHASHSEED (#8)
     anchors = set(ledger.loc[ledger["role"] == L.ROLE_M0, "neutral_formula"].dropna())
+    # the anchor's own budget (passes.anchor_budget_check; a hard budget or a
+    # TOF-class run): an off-budget commit no curated list names is a mass fit
+    # there, and every series member it seeds carries its heteroatoms. The
+    # proposals still meet the context filter below; this keeps the SEED honest.
+    anchor_ok = anchor_budget_check(ledger, profile, cfg, reagent=reagent)
+    if anchor_ok is not None and anchors:
+        off = sorted(f for f in anchors if not anchor_ok(f)[0])
+        if off:
+            out["anchors_off_budget"] = len(off)
+            log(f"[pass4.B] {len(off)} anchor(s) outside the run's element budget seed no series (e.g. {off[0]})")
+            anchors -= set(off)
     if not anchors:
         return out
     units = tuple(G.ORGANIC_UNITS) + ("C2H4O2",)
@@ -549,16 +581,21 @@ def stage_b_series(client, sample_id: str, ledger: pd.DataFrame, profile,
             f"proposals -- server likely degraded; residual left UNASSIGNED")
         out["scoring_empty"] = True
         return out
-    arb = arbitrate(scored, cfg, profile)
+    arb = arbitrate(scored, cfg, profile, ledger=ledger)
     gate = SAT.LineGate(ledger, cfg)     # the commit contract (Orbitrap-class; inert elsewhere)
     for _, w in arb.get("winners", pd.DataFrame()).iterrows():
         f = w["neutral"]
         meta = proposals.get(f)
         if meta is None:
             continue
-        has_pattern = (w["n_iso"] >= 1) or (meta["support"] >= 2)
+        # chain support buys the pattern band -- on a TOF-class run with the batch's error model only where
+        # the end audit (which runs after pass 4 and 5) would keep the row too: a weak deep-series commit
+        # at z 2..4 it clears must not anchor pass 5's completions or the pass-3 series first
+        has_pattern = (w["n_iso"] >= 1) or (
+            meta["support"] >= 2 and chain_buys_band(cfg, w["raw_score"], w["ppm_error"], w["n_iso"], w["tied"],
+                                                     w.get("sample_peak_mz")))
         ok, why = _accept(w["raw_score"], w["ppm_error"], has_pattern, cfg,
-                          w.get("sample_peak_mz"))
+                          w.get("sample_peak_mz"), peak_snr(ledger, w["peak_id"], cfg))
         if not ok:
             BL.note_winner(w, f"pass4:{_why_text(why, w, cfg)} (deep series)")
             continue

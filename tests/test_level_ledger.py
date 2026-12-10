@@ -27,6 +27,7 @@ from peaky.assignment import ledger as L  # noqa: E402
 from peaky.assignment.levels import competitors as CP  # noqa: E402
 from peaky.assignment.levels import decide as DC  # noqa: E402
 from peaky.assignment.levels import lists as LS  # noqa: E402
+from peaky.assignment.levels import naming as NM  # noqa: E402
 from peaky.assignment.levels import scale as SC  # noqa: E402
 from peaky.assignment.levels import source as SRC  # noqa: E402
 from peaky.assignment.levels import space as SP  # noqa: E402
@@ -78,7 +79,9 @@ class _Gate:
 
     def __call__(self, X):
         kept, track, how = self.keep.get(X, (False, False, "parent channels absent"))
-        return dict(kept=kept, track=track, verdict="keep" if track else "x", r=np.nan, ov=0, how=how,
+        # as split.AmineGate: a tracking keep pins nothing (NH4 tracking is a tag only, scale 0.12.1)
+        pin = {"pin": False} if track else {}
+        return dict(kept=kept, track=track, **pin, verdict="keep" if track else "x", r=np.nan, ov=0, how=how,
                     amine=C.format_formula({**C.parse_formula(X), "N": C.parse_formula(X).get("N", 0) + 1,
                                             "H": C.parse_formula(X).get("H", 0) + 3}))
 
@@ -147,23 +150,40 @@ def one(row, **kw):
 
 NITROPHENOL = dict(neutral_formula="C6H5NO3", adduct="[M-H]-", committed_matched="C", committed_matched_lines="13C")
 ACID = dict(neutral_formula="C10H16O4", adduct="[M-H]-", committed_matched="C", committed_matched_lines="13C")
-REGISTRY = LS.ContextLists("negative", "ambient-air", [])
+def _cited_registry():
+    """The pass-0 registry with a test citation on nitrophenol (a registry name makes 3c only with one)."""
+    from peaky.assignment.levels import citations as CI
+    key = ("nitroaromatic", "C6H5NO3")
+    CI.REGISTRY_CITATIONS[key] = "test citation"
+    try:
+        return LS.ContextLists("negative", "ambient-air", [])
+    finally:
+        del CI.REGISTRY_CITATIONS[key]
+
+
+REGISTRY = _cited_registry()
 
 
 # --------------------------------------------------------------------------- the levels, each with its mutant
-def test_3c_and_its_mutant_without_the_named_entry():
+def test_3c_and_its_mutant_without_the_named_entry(monkeypatch):
+    from tests.universe_fixtures import uv_named, with_universe
+    with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))     # the universe names it
     r = one(NITROPHENOL, lists=REGISTRY)
     assert r.evidence_level == "3c" and r.claim == "identified" and r.named_entry == "registry:nitroaromatic = nitrophenol"
-    assert r.would_lift == "level 2 (MS2 / standards) is not automatic"
+    # an isotope-only rung (the 13C line): the split stands by exclusion, said beside what lifts it (words only)
+    assert r.would_lift == "level 2 (MS2 / standards) is not automatic; " + DC.LIFT_SPLIT_FACT
+    with_universe(monkeypatch, None)                     # no universe: 4a, the rule's own 3c text
     m = one(NITROPHENOL)
-    assert m.evidence_level == "4a" and m.would_lift == "3c needs a NAMED context-list entry naming the neutral"
+    assert m.evidence_level == "4a" and m.would_lift == NM.would_lift_3c(None, False) + "; " + DC.LIFT_SPLIT_FACT
 
 
-def test_3c_needs_no_positive_fact_and_a_class_entry_is_no_name():
-    assert one(dict(NITROPHENOL, committed_matched="", committed_matched_lines=""), lists=REGISTRY).evidence_level == "3c"
+def test_3c_needs_a_positive_fact_on_every_instrument_and_a_class_entry_is_no_name():
+    # level 3 builds on 4a -- a pinned, named Orbitrap pair without a positive fact reads 4b, in both
+    m = one(dict(NITROPHENOL, committed_matched="", committed_matched_lines=""), lists=REGISTRY)
+    assert m.evidence_level == "4b" and m.would_lift.endswith("; " + NM.would_lift_3c(None, False))
     r = one(dict(neutral_formula="C4HF7O2", adduct="[M-H]-", committed_matched="C"), lists=REGISTRY)   # perfluoroacid
     assert r.evidence_level == "4a" and r.class_entry == "registry:perfluoroacid"
-    assert r.would_lift.endswith(" (the class-list match is a tag only)")
+    assert r.would_lift == NM.would_lift_3c(None, False) + "; " + DC.LIFT_SPLIT_FACT     # the rule's own 3c text
 
 
 def test_4a_and_its_mutants():
@@ -171,13 +191,13 @@ def test_4a_and_its_mutants():
     assert r.evidence_level == "4a" and r.split_rule == "only decomposition" and r.positive_fact.startswith(
         "own in-band isotope line(s) 13C (C of the neutral)")
     m = one(dict(ACID, committed_matched="", committed_matched_lines=""))
-    assert m.evidence_level == "4b" and m.would_lift.endswith("; 3c needs a named context-list entry")
+    assert m.evidence_level == "4b" and m.would_lift.endswith("; " + NM.would_lift_3c(None, False))
     assert one(dict(ACID, committed_matched="N", committed_matched_lines="15N")).evidence_level == "4b"
 
 
 def test_4b_split_open_and_its_mutant_a_competitor_left():
     r = one(dict(ACID, adduct="[M+NO3]-"))
-    assert r.evidence_level == "4b" and r.split_rule == "k decompositions"
+    assert r.evidence_level == "4c" and r.split_rule == "k decompositions"
     assert r.would_lift == "split not pinned: 2 decompositions: C10H16O4 [M+NO3]-; C10H17NO7 [M-H]-"
     m = one(dict(ACID, adduct="[M+NO3]-"), comps=[("C10H16O4", "[M+NO3]-", "C9H12O5", "[M+NO3]-", "left")])
     assert m.evidence_level == "5a" and m.competitors_left == "C9H12O5 [M+NO3]-"
@@ -185,7 +205,7 @@ def test_4b_split_open_and_its_mutant_a_competitor_left():
 
 def test_4b_ion_only_and_its_mutant_a_competitor_left():
     r = one(dict(ACID, adduct="[M]-.", ion_only=True, ion_only_reading=True))
-    assert r.evidence_level == "4b" and r.would_lift == "ion-only channel: the neutral and the process stay open"
+    assert r.evidence_level == "4c" and r.would_lift == "ion-only channel: the neutral and the process stay open"
     m = one(dict(ACID, adduct="[M]-.", ion_only=True, ion_only_reading=True),
             comps=[("C10H16O4", "[M]-.", "C9H12O5", "[M]-.", "left")])
     assert m.evidence_level == "5a"
@@ -249,7 +269,7 @@ def test_reagent_identity_equals_the_engines(n, a, pol):
 # --------------------------------------------------------------------------- the split, rule by rule
 def test_split_no_ion_composition_is_open():
     r = one(dict(neutral_formula="C10H16O4", adduct="junk"))
-    assert r.split_rule == "no ion composition" and not r.split_pinned and r.evidence_level == "4b"
+    assert r.split_rule == "no ion composition" and not r.split_pinned and r.evidence_level == "4c"
     assert r.would_lift == "split not pinned: no ion composition"
 
 
@@ -281,7 +301,7 @@ def test_split_window_only_pin_and_the_reagent_isobar_opens():
 def test_split_the_hbr_isobar_opens_a_bromide_cluster_in_engine_and_script():
     ctx = lambda: _Ctx(reagent="NO3", decomp=["[M+NO3]-", "[M-H]-", "[M+Br]-"])  # noqa: E731
     r = one(dict(ACID, neutral_formula="C4H6O4", adduct="[M+Br]-"), ctx=ctx())    # X+HBr [M-H]- fails the window alone
-    assert not r.split_pinned and r.evidence_level == "4b"
+    assert not r.split_pinned and r.evidence_level == "4c"
     assert r.would_lift == ("split not pinned: 2 decompositions: C4H6O4 [M+Br]-; C4H7BrO4 [M-H]- [X+reagent isobar "
                             "admitted over the context window: C4H7BrO4 [M-H]- (X+HBr; window Br in neutral needs "
                             "C>=5 (got C=4); likely reagent alias)]")
@@ -291,7 +311,7 @@ def test_split_the_hbr_isobar_opens_a_bromide_cluster_in_engine_and_script():
 
 def test_split_committed_neutral_not_plausible_is_open():
     r = one(dict(neutral_formula="C2H40O4", adduct="[M-H]-"))
-    assert r.split_rule == "committed neutral not plausible" and r.evidence_level == "4b"
+    assert r.split_rule == "committed neutral not plausible" and r.evidence_level == "4c"
     assert r.would_lift.startswith("split not pinned: committed neutral not plausible (")
 
 
@@ -304,8 +324,10 @@ def test_amine_gate_committed_nh4():
     row = dict(neutral_formula="C8H16O2", adduct="[M+NH4]+")
     r = _ur([row], _Gate(keep={"C8H16O2": (True, True, "tracks its own [M+H]+/urea parent, r 0.80 over 20 2-h bins")}))
     r = r.iloc[0]
-    assert r.split_rule == "amine gate: committed NH4" and r.split_pinned and r.evidence_level == "4a"
-    assert r.positive_fact == "NH4 adduct tracks its parent"
+    # NH4 tracking is a tag only (scale 0.12.1): the reading is kept, the split open, no fact
+    assert r.split_rule == "amine gate: committed NH4" and not r.split_pinned and r.evidence_level == "4c"
+    assert r.positive_fact == "" and r.split_text == (
+        "NH4 adduct reading kept, split open (tracks its own [M+H]+/urea parent, r 0.80 over 20 2-h bins)")
     kept = _ur([row], _Gate(keep={"C8H16O2": (True, False, "protected identity")})).iloc[0]
     assert kept.split_pinned and kept.evidence_level == "4b" and kept.would_lift.startswith("4a needs a positive fact")
     no = _ur([row], _Gate()).iloc[0]
@@ -421,11 +443,13 @@ def test_the_level_order_is_the_documented_one():
     base = dict(reagent="", rejected=[], untestable=False, left=[], ion_only=False, pinned=True, named=[{"x": 1}],
                 posfact=True, track=False)
     assert LL.level_of(base) == "3c"
+    assert LL.level_of(dict(base, posfact=False)) == "4b"                         # 3c builds on 4a
+    assert LL.level_of(dict(base, posfact=False, track=True)) == "4b"             # NH4 tracking is a tag (0.12.1)
     assert LL.level_of(dict(base, named=[])) == "4a"
-    assert LL.level_of(dict(base, named=[], posfact=False, track=True)) == "4a"
+    assert LL.level_of(dict(base, named=[], posfact=False, track=True)) == "4b"
     assert LL.level_of(dict(base, named=[], posfact=False)) == "4b"
-    assert LL.level_of(dict(base, pinned=False)) == "4b"
-    assert LL.level_of(dict(base, ion_only=True)) == "4b"
+    assert LL.level_of(dict(base, pinned=False)) == "4c"            # the level gradient: the ion formula only
+    assert LL.level_of(dict(base, ion_only=True)) == "4c"
     assert LL.level_of(dict(base, left=[{"name": "c"}])) == "5a"
     assert LL.level_of(dict(base, untestable=True, left=[{"name": "c"}])) == "5b"
     assert LL.level_of(dict(base, rejected=["lowconf"])) == "5a"                 # C47: the lowconf ceiling
@@ -512,9 +536,9 @@ def test_the_cli_levels_a_run_dir_prints_the_vector_and_writes_the_rows(tmp_path
     assert len(df) == len(PAIRS) and set(df["source"]) == {rd.name}
     # the internal pass's raw tokens stay in memory; the table names the anchor
     assert not set(EV.INTERNAL_COLUMNS) & set(df.columns) and {"anchor_kind", "anchor_why"} <= set(df.columns)
-    assert "3c/4a/4b/5a/5b/reagent/NA" in text and "% of committed M0 height:" in text and "unmatched 20.00" in text
+    assert "2c/3b/3c/4a/4b/4c/5a/5b/reagent/NA" in text and "% of committed M0 height:" in text and "unmatched 20.00" in text
     v = LL.vector(df)
-    assert list(v) == ["3c", "4a", "4b", "5a", "5b", "reagent", "NA"] and sum(v.values()) == len(PAIRS)
+    assert list(v) == ["2c", "3b", "3c", "4a", "4b", "4c", "5a", "5b", "reagent", "NA"] and sum(v.values()) == len(PAIRS)
     share = LL.height_share(df, {"f1": pd.read_csv(rd / "per_file" / "f1_ledger.csv")},
                             pd.read_csv(rd / "merged_ledger.csv"))
     assert share["unmatched"] == pytest.approx(20.0) and sum(share.values()) == pytest.approx(100.0)
@@ -601,7 +625,7 @@ def test_a_corroborate_run_dir_with_no_calibrated_file_gives_no_partners_in_the_
     uncal = _run_dir(tmp_path / "uncal", cal=None)
     assert EV.no_run_window(EV.source_from_run_dir(str(uncal)))
     seen, mine = [], []
-    parts, counts = AB._corroborate_partners([str(uncal)], log=seen.append)
+    parts, counts, _sa = AB._corroborate_partners([str(uncal)], log=seen.append)
     assert dict(parts) == {} and counts == {}
     assert len(seen) == 1 and EV.NO_RUN_WINDOW_PARTNERS in seen[0], seen
     assert dict(LL.partners_of([str(uncal)], log=mine.append)) == {}
@@ -610,7 +634,7 @@ def test_a_corroborate_run_dir_with_no_calibrated_file_gives_no_partners_in_the_
     cal = _run_dir(tmp_path / "cal")
     seen.clear()
     mine.clear()
-    _parts, counts = AB._corroborate_partners([str(cal)], log=seen.append)
+    _parts, counts, _sa = AB._corroborate_partners([str(cal)], log=seen.append)
     assert list(counts) == [cal.name] and not any(EV.NO_RUN_WINDOW_PARTNERS in s for s in seen)
     LL.partners_of([str(cal)], log=mine.append)
     assert not any(EV.NO_RUN_WINDOW_PARTNERS in s for s in mine) and "partner neutral(s)" in mine[0]
@@ -635,7 +659,7 @@ def test_a_corroborate_run_dir_this_process_cannot_level_gives_no_partners_and_n
     (rd / "batch_summary.json").write_text(json.dumps(summ))
     assert EV.partner_source_problem(str(rd)) == why
     seen, mine = [], []
-    parts, counts = AB._corroborate_partners([str(rd)], log=seen.append)
+    parts, counts, _sa = AB._corroborate_partners([str(rd)], log=seen.append)
     assert dict(parts) == {} and counts == {}
     assert len(seen) == 1 and why in seen[0] and "no other-source partners" in seen[0], seen
     assert dict(LL.partners_of([str(rd)], log=mine.append)) == {}
@@ -658,3 +682,416 @@ def test_the_b_series_reference_is_kept_under_its_series_names():
     assert LL.SERIES_LEVEL_ORDER[:3] == ["1", "2a", "2b"] and callable(LL.series_run) and callable(LL.series_main)
     assert callable(LL.measure_source) and callable(LL.assign_levels) and callable(LL.series_level_of)
     assert LL.LEVEL_ORDER == SC.LEVEL_ORDER and LL.VECTOR_KEYS == SC.LEVELS + SC.BUCKETS
+
+
+def test_a_pending_registry_name_is_3c_and_an_expert_only_name_no_3c_in_engine_and_script(monkeypatch):
+    """A registry name keeps 3c with its citation pending; an expert-only name (no
+    registry entry, no citable snapshot) is a tag -- the pinned pair with its fact reads 4a, and both say a citable
+    list would lift it."""
+    from tests.universe_fixtures import uv_named, with_universe
+    with_universe(monkeypatch, uv_named({"C6H5NO3": "nitrophenol"}))
+    r = one(NITROPHENOL, lists=LS.ContextLists("negative", "ambient-air", []))
+    assert r.evidence_level == "3c"
+    with_universe(monkeypatch, None)
+    from tests.test_levels_citable import EXPERT, _Snap
+    lists = LS.ContextLists("negative", "ambient-air", [["expert_names", ""]],
+                            catalog={"expert_names": _Snap("C10H16O4", "expert compound", version="", doi="")})
+    r = one(EXPERT, lists=lists)
+    assert r.evidence_level == "4a" and r.would_lift == NM.would_lift_3c(None, False) + "; " + DC.LIFT_SPLIT_FACT
+    m = one(dict(EXPERT, committed_matched="", committed_matched_lines=""), lists=lists)
+    assert m.evidence_level == "4b" and m.would_lift.endswith("; " + NM.would_lift_3c(None, False))
+
+# -------------------------------------------------------------------- the own-line opening and the CH2 series hold
+class _UrCtx(_Ctx):
+    """The uronium slice with the row opening (RunContext.decompositions(opened=...)) and an Orbitrap axis."""
+
+    def __init__(self):
+        super().__init__(reagent="Ur", context="uronium", decomp=UR)
+        self.tof_axis = None
+
+    def decompositions(self, counts, n, a, adducts=None, *, opened=None):
+        sp = self.space if opened is None else self.space.opened(opened.els, opened.min_c,
+                                                                 vk_sets=getattr(opened, "vk_sets", frozenset()))
+        return SP.decompositions(sp, counts, n, a, self.decomp_adducts if adducts is None else adducts)
+
+
+CL1 = dict(neutral_formula="C8H9ClO2", adduct="[M+H]+", committed_matched="C,Cl", committed_matched_lines="13C|37Cl")
+
+
+def test_the_own_line_opening_and_its_closed_cases_in_engine_and_script():
+    rows = [CL1, dict(CL1, neutral_formula="C9H11ClO2", committed_matched="C", committed_matched_lines="13C"),
+            dict(neutral_formula="C9H10Cl2O", adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl", committed_tested_lines="13C|37Cl|2x37Cl")]
+    out = both(_prepared(rows, ctx=_UrCtx(), pol="positive")).set_index("neutral_formula")
+    assert out.loc["C8H9ClO2", "evidence_level"] == "4a" and out.loc["C8H9ClO2", "inpass_why"] == DC.OPENED_WHY
+    assert out.loc["C9H11ClO2", "would_lift"].endswith("[own line: Cl: own 37Cl line not in band]")
+    assert out.loc["C9H10Cl2O", "would_lift"].endswith("[own line: Cl2: own 2x37Cl line testable but not in band]")
+
+
+def test_a_ch2_series_member_takes_no_name_lift_in_engine_and_script(monkeypatch):
+    from tests.universe_fixtures import uv_named, with_universe
+    with_universe(monkeypatch, uv_named({"C11H18O4": "test acid b"}))
+    rows = [dict(ACID, neutral_formula=f) for f in ("C9H14O4", "C10H16O4", "C11H18O4", "C12H20O4")]
+    r = both(_prepared(rows)).set_index("neutral_formula").loc["C11H18O4"]       # 4 members: held
+    assert r.evidence_level == "4a" and r.would_lift.startswith(NM.SERIES_HOLD_SEG)
+    for short in (rows[1:], rows[1:3]):                                           # 3 and 2 members: the lift stands
+        m = both(_prepared(short)).set_index("neutral_formula").loc["C11H18O4"]
+        assert m.evidence_level == "3c" and NM.SERIES_HOLD_SEG not in m.would_lift
+
+
+def test_an_unverified_cl_count_is_noted_alike_in_engine_and_script():
+    """A Cl2 row opened on its single 37Cl line while its 2x37Cl line was not testable: the opening note says the
+    count is not verified, in the engine's split_how and the script's split text alike (no level change)."""
+    row = dict(neutral_formula="C9H10Cl2O", adduct="[M+H]+", committed_matched="C,Cl",
+               committed_matched_lines="13C|37Cl", committed_tested_lines="13C|37Cl")
+    note = "element opened by its own line: Cl2 (own 37Cl line in band); Cl count not verified (2x37Cl not testable)"
+    S = _prepared([row], ctx=_UrCtx(), pol="positive")
+    mine = both(S).iloc[0]
+    core = _engine(_prepared([row], ctx=_UrCtx(), pol="positive")).iloc[0]
+    assert mine.evidence_level == "4a" and mine.split_text == f"only decomposition [{note}]"
+    assert core.split_how == mine.split_text and core.element_opened == "Cl2 via own line; Cl count not verified " \
+                                                                         "(2x37Cl not testable)"
+
+
+def test_the_script_reads_the_engine_s_own_line_labels():
+    """The script's own lines are the engine's labels (levels.split), the spelling levels.lines writes ('2x37Cl')."""
+    from peaky.assignment.levels import split as SPL
+    assert LL.OWN_LINES == {el: (SPL.OWN_LINE_LABEL[el], SPL.OWN_LINE_LABEL2[el]) for el in SPL.OWN_LINE_LABEL}
+
+
+class _ScopeCtx(_UrCtx):
+    """As _UrCtx on another reagent profile / context."""
+
+    def __init__(self, reagent, context, decomp):
+        _Ctx.__init__(self, reagent=reagent, context=context, decomp=decomp)
+        self.tof_axis = None
+
+
+def _declaring(label, fam):
+    import dataclasses
+    from peaky.chem import contexts as X
+    prof = X.get_context(label)
+    return dataclasses.replace(prof, pass3_families=tuple(prof.pass3_families) + (fam,))
+
+
+@pytest.mark.parametrize("case", ["easyic-cl", "nitrate-s", "nitrate-cl"])
+def test_the_own_line_scope_is_the_same_in_engine_and_script(case):
+    """Outside the urea (uronium) scope the own-line opening considers no row, whatever families the context
+    declares: no opening and no note, in the engine's split_how and the script's split text alike."""
+    if case == "easyic-cl":
+        ctx, row, pol = _ScopeCtx("Ur", "easyic", UR), CL1, "positive"
+    elif case == "nitrate-s":
+        ctx, pol = _ScopeCtx("NO3", _declaring("ambient-air", "organosulfur_34s"), NO3), "negative"
+        row = dict(neutral_formula="C6H10O4S2", adduct="[M-H]-", committed_matched="C,S",
+                   committed_matched_lines="13C|34S|2x34S", committed_tested_lines="13C|34S|2x34S")
+    else:
+        ctx, pol = _ScopeCtx("NO3", _declaring("ambient-air", "organochlorine"), NO3), "negative"
+        row = dict(neutral_formula="C6H5Cl3O2", adduct="[M-H]-", committed_matched="C,Cl",
+                   committed_matched_lines="13C|37Cl|2x37Cl", committed_tested_lines="13C|37Cl|2x37Cl")
+    mine = both(_prepared([row], ctx=ctx, pol=pol)).iloc[0]
+    core = _engine(_prepared([row], ctx=ctx, pol=pol)).iloc[0]
+    assert core.split_how == mine.split_text and core.element_opened == ""
+    assert "[own line" not in mine.split_text and "element opened" not in mine.split_text
+
+
+def test_the_own_line_notes_are_the_same_in_engine_and_script():
+    """A shared own line (two readings of one ion), a Cl3 count read to two, a Cl2 count its seen 2x37Cl line
+    verifies (no note) and a Cl + Br row with no merged-line record (bromine considered: br_own_line_open on) or with
+    no bromine route (option off): the same notes in the engine's split_how and the script's split text."""
+    rows = [dict(CL1, adduct="[M+(CH4N2O)H]+"), dict(CL1, neutral_formula="C9H13ClN2O3"),
+            dict(neutral_formula="C6H5Cl3O2", adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl|2x37Cl", committed_tested_lines="13C|37Cl|2x37Cl"),
+            dict(neutral_formula="C6H6Cl2O2", adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl|2x37Cl", committed_tested_lines="13C|37Cl|2x37Cl"),
+            dict(neutral_formula="C8H8BrClO2", adduct="[M+H]+", committed_matched="C,Br,Cl",
+                 committed_matched_lines="13C|37Cl|81Br")]
+    for opts, br_note in ((None, "[own line: Br1Cl1: own M+2 line not in band (no line record)]"),
+                          ({"br_own_line_open": "off"}, "[own line: Br: no own-line route (chlorine only)]")):
+        S = _prepared(rows, ctx=_UrCtx(), pol="positive")
+        S.level_options = opts
+        mine = both(S).set_index(["neutral_formula", "adduct"])
+        S = _prepared(rows, ctx=_UrCtx(), pol="positive")
+        S.level_options = opts
+        core = _engine(S).set_index(["neutral_formula", "adduct"])
+        assert list(core["split_how"]) == list(mine["split_text"])
+        assert sum("own line shared: the same 37Cl line opens 2 rows" in t for t in mine["split_text"]) == 2
+        assert "Cl3 count verified to Cl2 only (2x37Cl seen, 3x37Cl not testable)" in \
+            mine.loc[("C6H5Cl3O2", "[M+H]+"), "split_text"]
+        cl2 = core.loc[("C6H6Cl2O2", "[M+H]+")]
+        assert cl2.element_opened == "Cl2 via own line" and "verified" not in cl2.split_how
+        assert mine.loc[("C8H8BrClO2", "[M+H]+"), "split_text"].endswith(br_note)
+
+
+EASYIC = ["[M]+.", "[M-H]+", "[M-CH3]+", "[M+H]+"]
+
+
+def _easyic_s1():
+    import dataclasses
+    from peaky.chem import contexts as X
+    return dataclasses.replace(X.get_context("easyic"), max_S=1)
+
+
+def test_the_own_line_opening_on_an_easyic_run_is_the_same_in_engine_and_script():
+    """The EasyIC profile on its easyic context: Cl rows open on their own 37Cl line, a Cl row without its line and a
+    Cl + Br / Cl + S row stay closed with the close note; with br_own_line_open on a Br row is considered (no
+    merged-line record here: closed, with its note), with it off a Br row alone stays closed with no note; an S row
+    alone never gets a note -- the same levels and texts in the engine and the script."""
+    rows = [CL1, dict(CL1, neutral_formula="C9H11ClO2", committed_matched="C", committed_matched_lines="13C"),
+            dict(neutral_formula="C9H10Cl2O", adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl|2x37Cl", committed_tested_lines="13C|37Cl|2x37Cl"),
+            dict(neutral_formula="C8H9BrO2", adduct="[M+H]+", committed_matched="C,Br",
+                 committed_matched_lines="13C|81Br"),
+            dict(neutral_formula="C8H8BrClO2", adduct="[M+H]+", committed_matched="C,Br,Cl",
+                 committed_matched_lines="13C|37Cl|81Br"),
+            dict(neutral_formula="C8H9ClO2S2", adduct="[M+H]+", committed_matched="C,Cl,S",
+                 committed_matched_lines="13C|37Cl|34S|2x34S"),
+            dict(neutral_formula="C6H10O4S2", adduct="[M+H]+", committed_matched="C,S",
+                 committed_matched_lines="13C|34S|2x34S", committed_tested_lines="13C|34S|2x34S")]
+    for opts in (None, {"br_own_line_open": "off"}, {"own_line_open": "off"}):
+        S = _prepared(rows, ctx=_ScopeCtx("EasyIC", _easyic_s1(), EASYIC), pol="positive")
+        S.level_options = opts
+        mine = both(S).set_index("neutral_formula")
+        S = _prepared(rows, ctx=_ScopeCtx("EasyIC", _easyic_s1(), EASYIC), pol="positive")
+        S.level_options = opts
+        core = _engine(S).set_index("neutral_formula")
+        assert list(core["split_how"]) == list(mine["split_text"])
+        if opts is None or "br_own_line_open" in opts:
+            br = opts is None
+            assert core.loc["C8H9ClO2", "element_opened"] == "Cl1 via own line"
+            assert core.loc["C9H10Cl2O", "element_opened"] == "Cl2 via own line"
+            assert mine.loc["C9H11ClO2", "split_text"].endswith("[own line: Cl: own 37Cl line not in band]")
+            assert mine.loc["C8H8BrClO2", "split_text"].endswith(
+                "[own line: Br1Cl1: own M+2 line not in band (no line record)]" if br
+                else "[own line: Br: no own-line route (chlorine only)]")
+            assert mine.loc["C8H9ClO2S2", "split_text"].endswith(
+                f"[own line: S: no own-line route ({'chlorine and bromine' if br else 'chlorine'} only)]")
+            assert ("[own line" in mine.loc["C8H9BrO2", "split_text"]) == br
+            assert core.loc["C8H9BrO2", "element_opened"] == ""
+            assert "[own line" not in mine.loc["C6H10O4S2", "split_text"]
+            assert core.loc["C6H10O4S2", "element_opened"] == ""
+        else:
+            assert (core["element_opened"] == "").all()
+            assert not any("own line" in t for t in mine["split_text"])
+
+
+def test_a_row_a_usable_hc0_table_refused_is_noted_by_the_engine_only(tmp_path):
+    """The documented difference (module note): on a urea run whose HC0 table passed G6, a Cl2 row that table refused
+    on the row's own evidence (its own pattern reads Cl1) stays closed in both, at the same level and with the same
+    split decision; the engine's split text alone carries '[own line: the HC0 table refused this row (<why>)]', the
+    script writes no note there (it does not restate a usable table)."""
+    from peaky.assignment.levels import hc0 as HC0
+    from tests.test_row_open import KEY, _line, _row, _table
+    row = dict(neutral_formula="C9H10Cl2O", adduct="[M+H]+", committed_matched="C,Cl",
+               committed_matched_lines="13C|37Cl|13C+37Cl|2x37Cl")
+    n, a = row["neutral_formula"], row["adduct"]
+    mz = round(C.ion_mz(n, a), 5)
+    T = HC0.load(None, KEY, table_dir=_table(tmp_path, [_line(mz, n_Cl=1)], [_row(mz, n, a)], g6="passed"))
+    assert not T.refusal("require")                                   # a usable table
+    S = _prepared([row], ctx=_UrCtx(), pol="positive")
+    S.hc0 = T
+    core = _engine(S).iloc[0]
+    S = _prepared([row], ctx=_UrCtx(), pol="positive")
+    S.hc0 = T
+    mine = LL.decide(S, None).iloc[0]
+    note = " [own line: the HC0 table refused this row (own pattern reads Cl1, row commits Cl2)]"
+    assert core.split_how == mine.split_text + note
+    assert "[own line" not in mine.split_text and core.element_opened == ""
+    for col in ("evidence_level", "claim", "split_pinned", "competitors_left"):
+        assert core[col] == mine[col], col
+    assert core.would_lift == mine.would_lift.replace(mine.split_text, mine.split_text + note)
+
+
+# ----------------------------------------- one count rule and the anchor-shift guard, engine and script alike
+def test_the_count_rule_and_the_anchor_guard_are_the_same_in_engine_and_script():
+    """Cl1 / Cl2 / Cl3 with a count line testable and absent close (whatever the count), a Cl3 whose 3x37Cl line
+    was not testable opens with its count read to two, and a row committed on its +2 line stays closed with the
+    anchor-shift note: the same levels and notes in the engine's split_how and the script's split text."""
+    cl3 = "C6H5Cl3O2"
+    rows = [dict(neutral_formula="C8H9ClO2", adduct="[M+H]+", committed_matched="C", committed_matched_lines="13C",
+                 committed_tested_lines="13C|37Cl"),
+            dict(neutral_formula="C9H10Cl2O", adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl", committed_tested_lines="13C|37Cl|2x37Cl"),
+            dict(neutral_formula=cl3, adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl|2x37Cl", committed_tested_lines="13C|37Cl|2x37Cl|3x37Cl"),
+            dict(neutral_formula="C7H7Cl3O2", adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl|2x37Cl", committed_tested_lines="13C|37Cl|2x37Cl"),
+            dict(neutral_formula="C10H12Cl2O", adduct="[M+H]+", committed_matched="C,Cl",
+                 committed_matched_lines="13C|37Cl|2x37Cl", committed_tested_lines="13C|37Cl|2x37Cl",
+                 mz=C.ion_mz("C10H12Cl2O", "[M+H]+") + 1.997)]
+    mine = both(_prepared(rows, ctx=_UrCtx(), pol="positive")).set_index("neutral_formula")
+    core = _engine(_prepared(rows, ctx=_UrCtx(), pol="positive")).set_index("neutral_formula")
+    assert list(core["split_how"]) == list(mine["split_text"])
+    assert list(core["evidence_level"]) == ["4c", "4c", "4c", "4a", "4c"]
+    assert mine.loc[cl3, "split_text"].endswith("[own line: Cl3: own 3x37Cl line testable but not in band]")
+    assert "Cl3 count verified to Cl2 only (2x37Cl seen, 3x37Cl not testable)" in mine.loc["C7H7Cl3O2", "split_text"]
+    assert mine.loc["C10H12Cl2O", "split_text"].endswith(
+        "[own line: committed peak is not the mono line (+2.00 Da from it; its own lines are read off the shifted "
+        "anchor)]")
+
+
+# ------------------------------------------- pass B's real output decides the count (committed_tested_lines)
+def _pass_ab(n, a="[M+H]+", only_in=None, shift=0.0):
+    """Pass A + B on a real three-file uronium RunContext for one committed pair whose own lines are all present at
+    their predicted heights; ``only_in`` = {line label: files that have it} (the other files lack it); ``shift``:
+    the pair committed on its line nearest m0 + shift. Returns the decision row (pass B's columns + mz)."""
+    from peaky.assignment.levels import competitors as CP
+    from peaky.assignment.levels import context as CX
+    from peaky.assignment.levels import lines as LN
+    from tests.test_levels_lines import SIDS, _edges, _t
+    m0 = C.ion_mz(n, a)
+    lines = LN.cand_lines(SP.ion_counts_of(n, a), 0.001, 0.0, 0.98)
+    top = 1e6
+    if shift:
+        anchor = min(lines, key=lambda L: abs(L["d"] - shift))
+        base, mz = top / anchor["ratio"], m0 + anchor["d"]
+        rows = [("p1", mz, top, "M0", None, n, a, None), ("kmono", m0, base, "iso_child", "p1", None, None, "mono")]
+        lines = [L for L in lines if L is not anchor]
+    else:
+        base, mz = top, m0
+        rows = [("p1", m0, top, "M0", None, n, a, None)]
+    for L in lines:
+        if L["testable"] and base * L["ratio"] >= L["det_x"] * 100.0:
+            rows.append((f"k{L['label']}", m0 + L["d"], base * L["ratio"], "iso_child", "p1", None, None, L["label"]))
+    only_in = only_in or {}
+    pf = {s: _t([r for r in rows if r[7] not in only_in or s in only_in[r[7]]] + _edges(50.0, 500.0)) for s in SIDS}
+    summary = dict(reagent="Ur", context="uronium", reflists_active=[], resolution=ORBI,
+                   per_file=[dict(sample_id=s, height_gate_cps=100.0) for s in pf])
+    ctx = CX.build_run_context(summary, pf, {s: dict(fams=(), fit=(0.0, 0.3)) for s in pf})
+    ctx.sig_fit = None
+    ctx.c13_band = LN.c13_band([0.0] * 20)
+    CX.prepare_indexes(ctx, pf)
+    facts = pd.DataFrame([dict(neutral_formula=n, adduct=a, mz=mz, ion="", ppm=0.0, ion_only=False, lead=False)])
+    pairs = CP.pairs_from_files(pf, facts)
+    rb = CP.pass_b(ctx, facts, pairs, CP.q1_pass(ctx, pairs, 3))[0].iloc[0]
+    keep = ("committed_matched", "committed_matched_lines", "committed_tested_lines", "committed_contradicted",
+            "committed_reasons", "committed_halo_lines")
+    return dict(neutral_formula=n, adduct=a, mz=mz, **{k: rb[k] for k in keep})
+
+
+@pytest.mark.parametrize("n, line, k", [("C9H10Cl2O", "2x37Cl", 2), ("C6H5Cl3O2", "3x37Cl", 3)])
+def test_pass_b_s_tested_lines_close_a_count_whose_line_was_testable_and_absent(n, line, k):
+    """End to end: the count line present in one file of three (testable in all three, in band in too few, not a
+    contradiction) -- pass B writes it among committed_tested_lines and not among the matched lines, and the row
+    stays closed with that line in the note, in engine and script. Written empty, the row would open as 'not
+    testable'."""
+    row = _pass_ab(n, only_in={line: ("a",)})
+    assert line in row["committed_tested_lines"].split("|") and line not in row["committed_matched_lines"].split("|")
+    assert not row["committed_contradicted"]
+    mine = both(_prepared([row], ctx=_UrCtx(), pol="positive")).iloc[0]
+    core = _engine(_prepared([row], ctx=_UrCtx(), pol="positive")).iloc[0]
+    assert core.split_how == mine.split_text and core.evidence_level == "4c" and core.element_opened == ""
+    assert core.split_how.endswith(f"[own line: Cl{k}: own {line} line testable but not in band]")
+    full = _pass_ab(n)
+    r = both(_prepared([full], ctx=_UrCtx(), pol="positive")).iloc[0]
+    assert r.evidence_level == "4a" and r.split_text.endswith(f"[element opened by its own line: Cl{k} (own 37Cl line "
+                                                              "in band)]")
+
+
+@pytest.mark.parametrize("n", ["C8H9ClO2", "C9H10Cl2O"])
+def test_pass_b_a_pair_committed_on_its_plus_2_line_stays_closed_end_to_end(n):
+    """End to end: a Cl pair committed on its +2 line (pass A labels its lines off that peak: '-1x37Cl', ...) stays
+    closed with the anchor-shift note in engine and script, where it used to open at 4a from the shifted labels."""
+    row = _pass_ab(n, shift=2.0)
+    assert any(x.startswith("-1x") for x in row["committed_matched_lines"].split("|"))
+    mine = both(_prepared([row], ctx=_UrCtx(), pol="positive")).iloc[0]
+    core = _engine(_prepared([row], ctx=_UrCtx(), pol="positive")).iloc[0]
+    assert core.split_how == mine.split_text and core.evidence_level == "4c" and core.element_opened == ""
+    assert "[own line: committed peak is not the mono line (+2.00 Da from it" in core.split_how
+
+
+@pytest.mark.parametrize("n", ["C8H8Br2O2", "C8H9BrO2", "C8H7Br2ClO2", "C9H10Cl2O"],
+                         ids=["Br2", "Br1", "Br2Cl1", "Cl2"])
+def test_a_bromine_or_chlorine_pair_committed_on_its_plus_2_line_gets_the_shared_reason_end_to_end(n):
+    """End to end, on pass A + B's own output: a Br2 pair committed on its 79Br81Br line, a Br1 pair on its 81Br line,
+    a Br2Cl1 pair and a Cl2 pair on their +2 lines. Each stays closed with the ONE anchor-shift reason in engine and
+    script (bromine no longer has a guard of its own: no 'own M+2 line not in band (no line record)', and the shift
+    is judged before the contradiction check); levels and split texts agree."""
+    row = _pass_ab(n, shift=2.0)
+    mine = both(_prepared([row], ctx=_UrCtx(), pol="positive")).iloc[0]
+    core = _engine(_prepared([row], ctx=_UrCtx(), pol="positive")).iloc[0]
+    assert core.split_how == mine.split_text and core.evidence_level == mine.evidence_level
+    assert core.element_opened == "" and core.evidence_level not in ("4a", "4b")
+    assert core.split_how.endswith("[own line: committed peak is not the mono line (+2.00 Da from it; its own lines "
+                                   "are read off the shifted anchor)]")
+    assert "no line record" not in core.split_how and "contradict" not in core.split_how
+
+
+# ---------------------------------------------------------------- bromine on its own merged lines
+BR2CL2 = dict(neutral_formula="C8H6Br2Cl2O2", adduct="[M+H]+", committed_matched="C,Br,Cl",
+              committed_matched_lines="13C|81Br|37Cl+81Br|37Cl+2x81Br",
+              committed_halo_lines="M+2:81Br:2.586:3:3:in|M+4:37Cl+81Br:2.294:3:3:in|M+6:37Cl+2x81Br:0.8047:3:3:in")
+
+
+@pytest.mark.parametrize("opt", ["on", "off"])
+def test_the_bromine_opening_and_its_mutants_in_engine_and_script(opt):
+    """Br1, Br2 (M+4 untestable: count not verified), Br2Cl2 on its merged lines, a wrong-height M+4, a Br row with
+    no merged-line record, a Br + F row and the count lines on every nominal: a Br2Cl1 ion whose M+6 is testable and
+    out of band, a Br2Cl2 ion whose M+6 is untestable and a Br1Cl1 ion whose M+4 is testable and out of band. The
+    engine and the script agree, option on and off."""
+    rows = [dict(neutral_formula="C8H9BrO2", adduct="[M+H]+", committed_matched="C,Br",
+                 committed_halo_lines="M+2:81Br:0.9728:3:3:in"),
+            dict(neutral_formula="C8H8Br2O2", adduct="[M+H]+", committed_matched="C,Br",
+                 committed_halo_lines="M+2:81Br:1.946:3:3:in|M+4:2x81Br:0.9463:1:1:untestable"),
+            BR2CL2,
+            dict(BR2CL2, neutral_formula="C9H8Br2Cl2O2",
+                 committed_halo_lines="M+2:81Br:2.5:3:3:in|M+4:37Cl+81Br:2.2:0:3:out|M+6:37Cl+2x81Br:0.8:3:3:in"),
+            dict(neutral_formula="C9H11BrO2", adduct="[M+H]+", committed_matched="C,Br"),
+            dict(neutral_formula="C8H8BrFO2", adduct="[M+H]+", committed_matched="C,Br",
+                 committed_halo_lines="M+2:81Br:0.9728:3:3:in"),
+            dict(neutral_formula="C8H7Br2ClO2", adduct="[M+H]+", committed_matched="C,Br,Cl",
+                 committed_halo_lines="M+2:81Br:2.27:3:3:in|M+4:2x81Br:1.6:3:3:in|M+6:37Cl+2x81Br:0.30:0:3:out"),
+            dict(BR2CL2, neutral_formula="C10H10Br2Cl2O2",
+                 committed_halo_lines="M+2:81Br:2.586:3:3:in|M+4:37Cl+81Br:2.294:3:3:in"
+                                      "|M+6:37Cl+2x81Br:0.8:0:0:untestable"),
+            dict(neutral_formula="C8H8BrClO2", adduct="[M+H]+", committed_matched="C,Br,Cl",
+                 committed_halo_lines="M+2:81Br:1.29:3:3:in|M+4:37Cl+81Br:0.31:0:3:out")]
+    S = _prepared(rows, ctx=_UrCtx(), pol="positive")
+    S.level_options = {"br_own_line_open": opt}
+    out = both(S).set_index("neutral_formula")
+    if opt == "on":
+        assert out.loc["C8H9BrO2", "evidence_level"] == "4a" and out.loc["C8H9BrO2", "inpass_why"] == DC.OPENED_WHY
+        assert "Br count not verified (M+4 not testable)" in out.loc["C8H8Br2O2", "split_text"]
+        assert out.loc["C8H6Br2Cl2O2", "evidence_level"] == "4a"
+        assert out.loc["C9H8Br2Cl2O2", "would_lift"].endswith(
+            "[own line: Br2Cl2: own M+4 line testable but not in band (37Cl+81Br 2.2x, in band in 0/3 files)]")
+        assert out.loc["C9H11BrO2", "would_lift"].endswith("[own line: Br1: own M+2 line not in band (no line record)]")
+        assert out.loc["C8H7Br2ClO2", "evidence_level"] == "4c" and out.loc["C8H7Br2ClO2", "would_lift"].endswith(
+            "[own line: Br2Cl1: own M+6 line testable but not in band (37Cl+2x81Br 0.3x, in band in 0/3 files)]")
+        assert out.loc["C10H10Br2Cl2O2", "evidence_level"] == "4a"
+        assert ("Br2Cl2 count verified to 2 halogen atoms only (M+4 seen, M+6 not testable)"
+                in out.loc["C10H10Br2Cl2O2", "split_text"])
+        assert out.loc["C8H8BrClO2", "evidence_level"] == "4c" and out.loc["C8H8BrClO2", "would_lift"].endswith(
+            "[own line: Br1Cl1: own M+4 line testable but not in band (37Cl+81Br 0.31x, in band in 0/3 files)]")
+    else:
+        assert set(out["evidence_level"]) == {"4c"}
+        assert out.loc["C8H6Br2Cl2O2", "would_lift"].endswith("[own line: Br: no own-line route (chlorine only)]")
+    assert out.loc["C8H8BrFO2", "evidence_level"] == "4c"
+
+
+BR_SCOPE_ROWS = [dict(neutral_formula="C8H9BrO2", adduct="[M+H]+", committed_matched="C,Br",
+                      committed_halo_lines="M+2:81Br:0.9728:3:3:in"),
+                 dict(BR2CL2, committed_matched_lines="")]
+
+
+@pytest.mark.parametrize("reagent,context", [("Ur", "uronium"), ("Ur", "easyic"), ("EasyIC", "uronium"),
+                                             ("NH4_14N", "uronium"), ("NO3", "uronium"), ("Br", "easyic")])
+def test_the_bromine_opening_keeps_the_own_line_scope_in_engine_and_script(reagent, context):
+    """A Br1 and a Br2Cl2 row with every merged line in band: on the urea profile on uronium both open (4a); on a
+    run outside the own-line scope (a profile on another's context, NH4 alone, nitrate, bromide) neither opens and
+    neither gets a note, in the engine and the script alike (the script's bromine route keeps the scope gate)."""
+    def prep():
+        ctx = _UrCtx()
+        ctx.space = SP.Space(reagent, context, [], ())
+        S = _prepared(BR_SCOPE_ROWS, ctx=ctx, pol="positive")
+        S.level_options = {"br_own_line_open": "on"}
+        return S
+    out = both(prep())
+    core = _engine(prep())
+    if (reagent, context) == ("Ur", "uronium"):
+        assert set(out["evidence_level"]) == {"4a"}
+        assert set(core["element_opened"]) == {"Br1 via own line", "Br2Cl2 via own line"}
+    else:
+        assert set(out["evidence_level"]) == {"4c"}
+        assert set(core["element_opened"]) == {""}
+        assert not any("[own line" in t or "element opened" in t for t in out["split_text"])
+        assert core["split_how"].tolist() == out["split_text"].tolist()

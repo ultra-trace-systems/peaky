@@ -22,12 +22,34 @@ is correct, and the isotope rules are untouched.
                      +-tol of that peak's m/z (one peak per spectrum counts
                      once; tol = `sampling.BATCH_TOL_PPM`, the one tolerance
                      the selection, this table and the merge share)
-  admitted         = height >= cfg.height_cutoff  OR  occurrence >= threshold
+  admitted         = height >= cfg.height_cutoff
+                     OR  brightness_sn >= cfg.admit_bright_sn   (THE BRIGHTNESS PATH)
+                     OR  occurrence >= threshold
                      (threshold = `resolve_threshold`: the number given as
                      `cfg.occurrence_min`, or the batch's Otsu split for "auto";
                      stored on `cfg.occurrence_threshold`)
-  admitted_by      = 'height' | 'occurrence' (persistence only) | '' (not
-                     eligible at the gated sites below)
+  admitted_by      = 'height' | 'brightness' (not by height) | 'occurrence'
+                     (persistence only) | '' (not eligible at the gated sites
+                     below)
+
+ONE FUNCTION decides it, `admit_labels`, and the batch selection calls the same
+one: under the coverage rule (batch/sampling.py) a unit is HELD only where it is
+bright AND admissible in an assigned spectrum, so "held" and "the file would
+search it" cannot disagree.
+
+THE BRIGHTNESS PATH (the rule: every peak at S/N >= 5 in any
+spectrum is assigned). The height gate is a multiple of the file's noise edge,
+and the edge is not S/N: on the TOF campaign batch the derived gate is 20x the
+edge (the grid's top), while S/N 5 sits at ~47x the edge at low m/z and far
+below 20x at high m/z, where the noise falls ~55x (local_scoring, banded S/N).
+The selection found 1,105 of 1,348 residual targets bright (S/N >= 5) only in
+spectra where they sat below that gate. So a row at S/N >= `admit_bright_sn`
+(PassConfig, default sampling.BRIGHT_SN 5; the batch sets the run's bright bar)
+is eligible whatever its height. Its S/N is `brightness_sn`, stamped by
+assign.run with sampling.ledger_brightness -- the selection's brightness policy
+(local_scoring.assess_snr with the batch verdict registered for the file; a
+time slice carries the brightness the selection read). On an Orbitrap S/N 5 is
+~1.6x the edge and the gate 1x, so the path admits ~nothing there.
 
 ONE RULE, NOT A BINNER. The table is per PEAK (`batch.traces.PeakIndex.
 occurrence`, one O(n) sweep over the m/z-sorted batch), and a ledger peak is
@@ -114,8 +136,18 @@ rescue, pass-3's series DETECTION statistics (`series_detect`, which counts a
 series' members rather than proposing formulas for a peak) and the
 isotope-satellite tests in `passes/postprocess`.
 
+TARGETED RUNS (assignment/targeted.py). A batch's extra picks run
+targeted: `assign.run(target_windows=)` stamps an `in_target` column (the rows
+inside the run's search windows) and `admissible` ANDs it in at every gated
+site -- except pass 1, which asks `admissible(..., targeted=False)` through
+`_target_peaks(targeted=False)`: the whole-file grid is the calibration
+backbone a targeted file shares with its full run. `admitted_by` keeps
+describing the three paths (pass 1's eligibility); `in_target` says which of
+those rows the later proposers may search. A ledger without the column (every
+full run) is gated exactly as before.
+
 Single-sample runs have no batch context: without an occurrence table the gate
-is brightness alone, unchanged.
+is height OR brightness (the file's own S/N verdict), the persistence path off.
 """
 from __future__ import annotations
 
@@ -124,7 +156,10 @@ import pandas as pd
 
 from peaky.batch import sampling as SS
 
-__version__ = "0.5.1"  # per-PEAK occurrence (traces.PeakIndex): one rule for the
+__version__ = "0.6.1"  # admissible(targeted=): a targeted run's `in_target` column restricts the gated sites
+                       # (pass 1 asks targeted=False); 0.6.0 admit_labels: ONE admissibility rule (height OR brightness OR persistence) for the
+                       # per-file gate and the batch selection; THE BRIGHTNESS PATH (brightness_sn >= admit_bright_sn)
+                       # 0.5.1: per-PEAK occurrence (traces.PeakIndex): one rule for the
                        # table and the lookup; trace-weighted Otsu; the brightness
                        # floor derived from the batch (derive_height_cutoff_x_edge)
 
@@ -132,8 +167,14 @@ DEFAULT_OCCURRENCE_MIN = "auto"   # Otsu split of the batch's occurrence distrib
 AUTO_MIN, AUTO_MAX = 0.25, 0.75   # clamp for the derived threshold
 MIN_SPECTRA = 10                  # below this, occurrence is too coarse -> path off
 ADMIT_HEIGHT = "height"
+ADMIT_BRIGHTNESS = "brightness"   # S/N >= the bright bar (THE BRIGHTNESS PATH; the coverage rule's S/N)
 ADMIT_OCCURRENCE = "occurrence"
 ADMIT_NONE = ""
+#: the ledger column holding each row's brightness -- the S/N the line scorer judges it at
+#: (sampling.ledger_brightness: the same policy as the selection's sampling.brightness)
+BRIGHTNESS_COL = "brightness_sn"
+#: a targeted run's search-window column (assignment/targeted.py TARGET_COL; `admissible` ANDs it in)
+TARGET_COL = "in_target"
 
 # The batch-derived brightness floor (see the module note, THE BRIGHTNESS FLOOR):
 # the smallest multiple on this grid at which the peaks a height gate of that
@@ -440,8 +481,63 @@ def derive_height_cutoff_x_edge(table: pd.DataFrame | None, threshold: float | N
             "n_peaks": int(ok.sum()), "bound": bound}
 
 
-def admissible(ledger: pd.DataFrame, cfg) -> pd.Series:
-    """Boolean mask: `height >= cfg.height_cutoff` OR `occurrence >= threshold`.
+def admit_labels(height, *, gate_cps, brightness=None, bright_sn: float | None = None,
+                 occurrence=None, occurrence_threshold: float | None = None) -> np.ndarray:
+    """THE admissibility rule, per row (module note): which path makes each peak ELIGIBLE for
+    formula search. ONE function for the per-file gate (`admissible`, `stamp_admission`) and the
+    selection (sampling: what HOLDS a unit under the coverage rule), so the two cannot disagree.
+
+      'height'      height >= `gate_cps` (the file's gate; scalar or per row; a NaN / None gate is
+                    unknown and binds nothing -- the height path admits);
+      'brightness'  else brightness >= `bright_sn` (the S/N the line scorer judges the row at;
+                    NaN is not bright; `bright_sn` None switches the path off);
+      'occurrence'  else occurrence >= `occurrence_threshold` (persistence; NaN never; a None
+                    threshold, or no occurrences, switches the path off);
+      ''            not admissible.
+
+    The paths are ADDITIVE (an OR): each admits for consideration, none lowers the bar for
+    confirming. `occurrence` may be a callable (row mask -> occurrences of those rows), asked
+    only for the rows the first two paths left out -- the occurrence lookup is a per-peak window
+    count, not worth doing for rows already admitted."""
+    h = np.nan_to_num(np.asarray(height, dtype=float), nan=0.0)
+    n = h.shape[0]
+    out = np.full(n, ADMIT_NONE, dtype=object)
+    g = np.asarray(np.nan if gate_cps is None else gate_cps, dtype=float)
+    g = np.broadcast_to(g, (n,))
+    by_h = ~np.isfinite(g) | (h >= np.where(np.isfinite(g), g, 0.0))
+    out[by_h] = ADMIT_HEIGHT
+    left = ~by_h
+    if bright_sn is not None and brightness is not None and left.any():
+        sn = np.nan_to_num(np.asarray(brightness, dtype=float), nan=-np.inf)
+        by_b = left & (sn >= float(bright_sn))
+        out[by_b] = ADMIT_BRIGHTNESS
+        left &= ~by_b
+    if occurrence_threshold is not None and occurrence is not None and left.any():
+        if callable(occurrence):
+            occ = np.full(n, -1.0)
+            occ[left] = np.nan_to_num(np.asarray(occurrence(left), dtype=float), nan=-1.0)
+        else:
+            occ = np.nan_to_num(np.asarray(occurrence, dtype=float), nan=-1.0)
+        out[left & (occ >= float(occurrence_threshold))] = ADMIT_OCCURRENCE
+    return out
+
+
+def _resolved_threshold(cfg) -> float | None:
+    thr = getattr(cfg, "occurrence_threshold", None)
+    if thr is None and not getattr(cfg, "occurrence_resolved", False):
+        om = getattr(cfg, "occurrence_min", 0.0)   # unstamped cfg: the knob still counts
+        thr = float(om) if not isinstance(om, str) and om and float(om) > 0 else None
+    return thr
+
+
+def _bright_bar(cfg) -> float | None:
+    b = getattr(cfg, "admit_bright_sn", None)
+    return None if b is None else float(b)
+
+
+def admissible(ledger: pd.DataFrame, cfg, *, targeted: bool = True) -> pd.Series:
+    """Boolean mask: `height >= cfg.height_cutoff` OR `brightness_sn >= cfg.admit_bright_sn`
+    OR `occurrence >= threshold` -- `admit_labels`, the one rule.
 
     The threshold is whatever `stamp_admission` RESOLVED for this run
     (`cfg.occurrence_threshold`), including its decision to switch the path off
@@ -453,33 +549,46 @@ def admissible(ledger: pd.DataFrame, cfg) -> pd.Series:
     every gated site by the knob the resolver had already rejected.
 
     The persistence path needs an `occurrence` column (stamped by
-    `stamp_admission`) and a threshold; otherwise this is exactly the brightness
-    gate."""
+    `stamp_admission`) and a threshold, the brightness path a `brightness_sn`
+    column (assign.run stamps it) and `cfg.admit_bright_sn`; otherwise this is
+    exactly the height gate.
+
+    TARGETED RUNS (assignment/targeted.py): a ledger carrying the `in_target`
+    column (a targeted run's) admits only rows in a search window -- AND, on
+    top of the three paths -- unless the caller asks with targeted=False (pass
+    1: the whole-file grid is the file's calibration backbone). A ledger
+    without the column (every full run) is unaffected."""
     hcut = float(getattr(cfg, "height_cutoff", 0.0) or 0.0)
-    h = ledger["height"].fillna(0).astype(float) >= hcut if "height" in ledger.columns \
-        else pd.Series(False, index=ledger.index)
-    thr = getattr(cfg, "occurrence_threshold", None)
-    if thr is None and not getattr(cfg, "occurrence_resolved", False):
-        om = getattr(cfg, "occurrence_min", 0.0)   # unstamped cfg: the knob still counts
-        thr = float(om) if not isinstance(om, str) and om and float(om) > 0 else None
-    if thr is not None and "occurrence" in ledger.columns:
-        occ = pd.to_numeric(ledger["occurrence"], errors="coerce").fillna(-1.0)
-        h = h | (occ >= float(thr))
-    return h
+    h = (ledger["height"].fillna(0).astype(float).to_numpy() if "height" in ledger.columns
+         else np.zeros(len(ledger)))
+    if "height" not in ledger.columns:
+        hcut = np.inf
+    lab = admit_labels(h, gate_cps=hcut,
+                       brightness=(pd.to_numeric(ledger[BRIGHTNESS_COL], errors="coerce").to_numpy(dtype=float)
+                                   if BRIGHTNESS_COL in ledger.columns else None),
+                       bright_sn=_bright_bar(cfg),
+                       occurrence=(pd.to_numeric(ledger["occurrence"], errors="coerce").to_numpy(dtype=float)
+                                   if "occurrence" in ledger.columns else None),
+                       occurrence_threshold=_resolved_threshold(cfg))
+    ok = lab != ADMIT_NONE
+    if targeted and TARGET_COL in ledger.columns:
+        ok &= ledger[TARGET_COL].fillna(False).astype(bool).to_numpy()
+    return pd.Series(ok, index=ledger.index)
 
 
 def stamp_admission(ledger: pd.DataFrame, cfg, table: pd.DataFrame | None = None) -> dict:
     """Annotate the ledger IN PLACE with `occurrence` (the fraction of the batch's
     spectra holding a peak within tolerance of the peak's m/z, NaN without batch
-    context) and `admitted_by` ('height' | 'occurrence' | ''), using the cfg's
-    RESOLVED `height_cutoff` (call after the noise edge is stamped) and the
-    persistence threshold resolved from `cfg.occurrence_min` + the table (stored
+    context) and `admitted_by` ('height' | 'brightness' | 'occurrence' | ''), using the cfg's
+    RESOLVED `height_cutoff` (call after the noise edge is stamped), the row's
+    `brightness_sn` against `cfg.admit_bright_sn` (when the ledger carries it) and
+    the persistence threshold resolved from `cfg.occurrence_min` + the table (stored
     on `cfg.occurrence_threshold`, with `cfg.occurrence_resolved = True` to mark
     the decision final -- `admissible` then honours it, threshold or no
-    threshold, so `admitted_by == ''` is exactly "not admissible"). Returns the
-    counts {height, occurrence, rejected, n_peaks, occurrence_min,
-    occurrence_threshold, height_gate_cps} (the last = the resolved brightness
-    gate in cps; `n_peaks` = rows of the batch table, 0 without one)."""
+    threshold, so `admitted_by == ''` is exactly "not admissible"). One rule:
+    `admit_labels`. Returns the counts {height, brightness, occurrence, rejected, n_peaks,
+    occurrence_min, occurrence_threshold, height_gate_cps, bright_sn} (`height_gate_cps` =
+    the resolved brightness gate in cps; `n_peaks` = rows of the batch table, 0 without one)."""
     ledger["occurrence"] = lookup_occurrence(ledger["mz"].to_numpy(dtype=float), table) \
         if "mz" in ledger.columns else np.nan
     hcut = float(getattr(cfg, "height_cutoff", 0.0) or 0.0)
@@ -489,12 +598,18 @@ def stamp_admission(ledger: pd.DataFrame, cfg, table: pd.DataFrame | None = None
         cfg.occurrence_resolved = True   # `thr is None` now means OFF, not "unstamped"
     except AttributeError:
         pass
-    by_h = ledger["height"].fillna(0).astype(float) >= hcut
-    by_o = (pd.to_numeric(ledger["occurrence"], errors="coerce").fillna(-1.0) >= thr) \
-        if thr is not None else pd.Series(False, index=ledger.index)
-    ledger["admitted_by"] = np.where(by_h, ADMIT_HEIGHT, np.where(by_o, ADMIT_OCCURRENCE, ADMIT_NONE))
-    return {"height": int(by_h.sum()), "occurrence": int((~by_h & by_o).sum()),
-            "rejected": int((~by_h & ~by_o).sum()),
+    bsn = _bright_bar(cfg)
+    lab = admit_labels(ledger["height"].fillna(0).astype(float).to_numpy(), gate_cps=hcut,
+                       brightness=(pd.to_numeric(ledger[BRIGHTNESS_COL], errors="coerce").to_numpy(dtype=float)
+                                   if BRIGHTNESS_COL in ledger.columns else None),
+                       bright_sn=bsn,
+                       occurrence=pd.to_numeric(ledger["occurrence"], errors="coerce").to_numpy(dtype=float),
+                       occurrence_threshold=thr)
+    ledger["admitted_by"] = lab
+    return {"height": int((lab == ADMIT_HEIGHT).sum()), "brightness": int((lab == ADMIT_BRIGHTNESS).sum()),
+            "occurrence": int((lab == ADMIT_OCCURRENCE).sum()),
+            "rejected": int((lab == ADMIT_NONE).sum()),
             "n_peaks": int(len(table)) if table is not None else 0,
             "occurrence_min": getattr(cfg, "occurrence_min", None),
-            "occurrence_threshold": thr, "height_gate_cps": hcut}
+            "occurrence_threshold": thr, "height_gate_cps": hcut,
+            "bright_sn": bsn if BRIGHTNESS_COL in ledger.columns else None}

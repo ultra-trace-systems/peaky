@@ -53,6 +53,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import scorecard as SC  # noqa: E402
 
 NH4 = "[M+NH4]+"
+HNO3_NO3 = "[M+HNO3+NO3]-"
 
 
 @pytest.fixture(autouse=True)
@@ -64,12 +65,17 @@ def _forget_offline_samples():
 
 
 # --------------------------------------------------------------------------- the profiles
-def test_only_the_uronium_profile_declares_a_side_channel():
+def test_only_the_uronium_and_nitrate_profiles_declare_a_side_channel():
     assert P.UR.side_channels == (NH4,)
-    for prof in (P.BR, P.NO3, P.NO3_15N, P.IODIDE, P.EASYIC, P.NH4_15N):
+    # the nitrate profile asks for its acid cluster; each file opens it on evidence (acid_clusters.py)
+    assert P.NO3.side_channels == (HNO3_NO3,)
+    for prof in (P.BR, P.NO3_15N, P.IODIDE, P.EASYIC, P.NH4_15N):
         assert prof.side_channels == (), prof.name
-    # every declared channel is one the server can score
-    assert all(a in IO.ADDUCT_TO_MECH for p in P.PROFILES.values() for a in p.side_channels)
+    # every declared channel is one the server can score -- or an acid-cluster decomposition alias,
+    # which never has a mechanism and is scored on its base channel
+    for p in P.PROFILES.values():
+        for a in p.side_channels:
+            assert (a in IO.ADDUCT_TO_MECH) != (a in C.ACID_CLUSTER_CHANNELS), (p.name, a)
 
 
 def test_a_config_profile_declares_its_own_side_channels():
@@ -109,7 +115,8 @@ def test_the_resolution_order_explicit_then_the_cfg_then_the_profile():
     lines.clear()
     assert P.apply_side_channels(PCfg.PassConfig(), None, log=lines.append) == ()
     assert lines == ["[gate] side channels closed (from no profile)"]
-    assert P.apply_side_channels(PCfg.PassConfig(), P.NO3) == ()
+    assert P.apply_side_channels(PCfg.PassConfig(), P.NO3) == (HNO3_NO3,)
+    assert P.apply_side_channels(PCfg.PassConfig(), P.BR) == ()
     # a knob, fingerprinted with the configuration, not a runtime field
     assert "side_channels" not in PCfg.PassConfig.RUNTIME_FIELDS
     assert dataclasses.asdict(PCfg.PassConfig(side_channels=(NH4,)))["side_channels"] == (NH4,)
@@ -118,7 +125,8 @@ def test_the_resolution_order_explicit_then_the_cfg_then_the_profile():
 def test_compose_unions_the_declared_side_channels():
     assert P.compose([P.UR, P.EASYIC]).side_channels == (NH4,)
     assert P.compose([P.EASYIC, P.UR]).side_channels == (NH4,)
-    assert P.compose([P.NO3, P.BR]).side_channels == ()
+    assert P.compose([P.NO3, P.BR]).side_channels == (HNO3_NO3,)
+    assert P.compose([P.BR, P.IODIDE]).side_channels == ()
     base = {"label": "X", "polarity": "-", "adducts": ["[M-H]-"], "normaliser": "tic",
             "reagent_ion_re": None, "ranges": "C0-10 H0-20 O0-5", "detect_adduct": None}
     a = P.from_dict(dict(base, name="A-side", side_channels=["[M+CO3]-"]))
@@ -337,7 +345,7 @@ def test_the_batch_records_the_side_channels_and_the_amine_gate_acts_on_their_re
     # the same ion as the reading it replaced: the vote's tier stands, the split is open
     assert len(amine) == 1 and amine.tier.iloc[0] == "Assigned"
     assert "not confirmed (independent time trace" in str(amine.tier_reason.iloc[0])
-    assert amine.evidence_level.iloc[0] in ("4b", "5a") and "batch-level re-read of the pooled pair " \
+    assert amine.evidence_level.iloc[0] in ("4c", "5a") and "batch-level re-read of the pooled pair " \
         f"{REJ} {NH4}" in str(amine.evidence.iloc[0])
     assert merged[(merged.neutral_formula == REJ) & (merged.adduct == NH4)].empty
     # ... and on the evidence scale (the same gate, AmineGate, over the pooled per-file pairs)
@@ -406,6 +414,7 @@ def test_the_flag_value_is_checked():
     assert cli._side_channels_arg(None) is None
     assert cli._side_channels_arg(["None"]) == ()
     assert cli._side_channels_arg(["[M+CO3]-", "[M+CO3]-"]) == ("[M+CO3]-",)
+    assert cli._side_channels_arg([HNO3_NO3, "[M+CO3]-"]) == (HNO3_NO3, "[M+CO3]-")   # an acid cluster too
     with pytest.raises(SystemExit, match="no server mechanism for \\[M\\+K\\]\\+"):
         cli._side_channels_arg(["[M+K]+"])
     with pytest.raises(SystemExit, match="give it alone"):
@@ -505,7 +514,7 @@ def test_the_mcp_assign_tool_applies_the_profile_side_channels(monkeypatch, tmp_
 
     monkeypatch.setattr(A, "run", fake_run)
     monkeypatch.setattr(M, "JOBS", M.JobManager())
-    for reagent, want in (("Ur", (NH4,)), ("NO3", ())):
+    for reagent, want in (("Ur", (NH4,)), ("NO3", (HNO3_NO3,)), ("Br", ())):
         seen.clear()
         jid = M.assign_sample("side-mcp", reagent=reagent, output_dir=str(tmp_path))["job_id"]
         deadline = time.monotonic() + 30.0

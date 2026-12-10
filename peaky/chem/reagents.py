@@ -12,6 +12,7 @@ Br.(acid) library and an I-CIMS run gets the I_n library. The keys are:
 
   * "Br" / "Cl" / "I"   halide anion clusters (all isotopologue combinations)
   * "urea"              the protonated uronium/urea cluster series [R_n+H]+
+  * "propylamine"       the protonated n-propylamine cluster series [R_n+H]+
   * "EasyIC"            the fluoranthene charge-transfer reagent
   * "ammonium15N"       (_AMMONIUM_15N_KEY) the 15N-labelled ammonium source:
                         [(^NH3)n+H]+ up to n=4, their water clusters up to k=3,
@@ -87,7 +88,15 @@ _IODINE_BACKGROUND: dict[str, dict[str, int]] = {
 # 241.14 ... are the dominant reagent ions and otherwise dominate 'unexplained'.
 _POSITIVE_REAGENTS = {
     "urea": "CH4N2O",
+    # amine CIMS: C3H10N+ (60.0808) and the proton-bound dimer (C3H9N)2H+
+    # (119.1543). The n=1 ion is also [M+H]+ of any C3H9N amine (trimethylamine,
+    # isopropylamine); in this source it is the reagent.
+    "propylamine": "C3H9N",
 }
+# reagents whose multimers also carry ambient NH4+ ([R_n+NH4]+, n >= 2); see
+# _build_positive_library. Only urea: nothing measured says an amine source
+# makes them.
+_NH4_MULTIMER_REAGENTS = ("urea",)
 
 
 # EasyIC⁺ source ions -- the Orbitrap's internal-calibration (EASY-IC)
@@ -233,7 +242,8 @@ def _build_positive_library(reagent: str, *, max_n: int = 6
     n = 1..max_n:
 
       * [R_n + H]+   -- the bare protonated cluster (61.04 / 121.07 / ...);
-      * [R_n + NH4]+ for n >= 2 -- a urea MULTIMER charged by ambient ammonia; an
+      * [R_n + NH4]+ for n >= 2, urea only (_NH4_MULTIMER_REAGENTS) -- a urea
+        MULTIMER charged by ambient ammonia; an
         ion-source cluster. (The n=1 case [urea+NH4]+ == [NH3+(urea)H]+ at 78.07 is
         NOT here: it is ammonia measured via its single urea adduct -- the same ion,
         but the meaningful neutral is the AMBIENT NH3 analyte, so it is registered
@@ -254,7 +264,7 @@ def _build_positive_library(reagent: str, *, max_n: int = 6
                     C.format_formula(dH) + "+"))
         # [R_n + NH4]+ for n>=2 (ammonia on a urea multimer = ion-source cluster);
         # n=1 is the ambient-NH3 analyte (pass-0 known species), left off here.
-        if n >= 2:
+        if n >= 2 and reagent in _NH4_MULTIMER_REAGENTS:
             dN = dict(base); dN["N"] = dN.get("N", 0) + 1; dN["H"] = dN.get("H", 0) + 4
             out.append((f"[({unit}){n}+NH4]+", C.neutral_mass(dN) - _M_E,
                         C.format_formula(dN) + "+"))
@@ -273,7 +283,7 @@ def build_library(reagent: str = "Br", *, max_n: int = 4, max_neutral: int = 1
       * the reagent-oxide anions RO-/RO2-/RO3-
     All halogen isotopologue combinations are enumerated.
 
-    Positive-mode molecular reagents (urea):
+    Positive-mode molecular reagents (urea, propylamine):
       * the protonated cluster series [R_n + H]+ (see _build_positive_library).
 
     The ion_formula is the elemental composition of the ion -- a reagent cluster
@@ -536,7 +546,8 @@ def reagent_for_adducts(adducts: list[str]) -> str | None:
 
     Returns a halogen symbol ("Br"/"Cl"/"I") for a halide-CIMS source, or a
     positive reagent key: "ammonium15N" (_AMMONIUM_15N_KEY) for a ¹⁵N-labelled
-    ammonium source, "urea" for a urea-CIMS / uronium source.
+    ammonium source, "urea" for a urea-CIMS / uronium source, "propylamine"
+    for a propylamine-CIMS source.
     NB: this is the CLUSTER-LIBRARY key, not the arbitration `reagent_element`
     (a molecular reagent puts no halogen in the neutral, so assign.run sets
     cfg.reagent_element only for the halogen keys)."""
@@ -544,9 +555,12 @@ def reagent_for_adducts(adducts: list[str]) -> str | None:
         # ¹⁵N-labelled ammonium source: the [M+^NH4]+ cluster channel
         if "^NH4" in a:
             return _AMMONIUM_15N_KEY
-        # positive molecular reagents: the urea adduct [M+(CH4N2O)H]+
+        # positive molecular reagents: the urea adduct [M+(CH4N2O)H]+ ...
         if "CH4N2O" in a:
             return "urea"
+        # ... and the protonated-propylamine cluster [M+C3H7NH3]+
+        if "C3H7NH3" in a:
+            return "propylamine"
         # EasyIC fluoranthene charge transfer: the molecular-cation channel
         if a == "[M]+.":
             return "EasyIC"
@@ -556,4 +570,99 @@ def reagent_for_adducts(adducts: list[str]) -> str | None:
             return "I"
         if "Cl" in a:
             return "Cl"
+    return None
+
+
+# ---- the batch non-analyte library (batch/nonanalyte.py) ----------------------------------
+# One entry per ion whose identity is known by construction: the added reagent's own ions
+# and the ion source's own ions. Each carries its BASIS -- why the identity is known --
+# one of ADDED / SOURCE / SUSPECTED. Reagent ions are a separate class, outside the
+# evidence-level ladder: no level, never an analyte count, never in the truth benchmark.
+#
+# This is a NEW entry point on purpose. `build_library` (per-file labelling, the per-file
+# reclaim, the calibration-core exclusion in calpool / calfile, the merged-ledger reagent
+# strip) is keyed through `reagent_for_adducts`, which returns None for both nitrate
+# profiles; switching that on would strip merged rows (the HCO3- [M-H]- reading of H2CO3 is
+# one) and change the per-file ledgers, which only a real run can measure. The batch library
+# labels ONLY peaks the stamp left unknown and changes no ledger row.
+#
+# What stays OUT (analyte readings): on the 14N nitrate profile NO3-, HNO3.NO3- and
+# HNO2.NO3- (ambient HNO3 / HONO); on the 15N profile 14NO3- and H14NO3.15NO3- (ambient HNO3
+# plus the reagent's 14N impurity: their impurity share is annotated, never subtracted).
+# HCO3- IS listed as a source ion; on a batch where it is a committed reading the reading
+# stays and the table only annotates it (the batch rule never relabels a stamped peak).
+BASIS_ADDED = "added reagent"
+BASIS_SOURCE = "source ion"
+BASIS_SUSPECTED = "suspected reagent"
+
+# (label, neutral-atom composition of the ION, basis); anions gain an electron
+_NITRATE_SOURCE = [
+    ("O2-.", {"O": 2}),
+    ("O2-.(H2O)", {"H": 2, "O": 3}),
+    ("O3-.", {"O": 3}),
+    ("CO3-.", {"C": 1, "O": 3}),
+    ("CO4-.", {"C": 1, "O": 4}),
+    ("HCO3-", {"H": 1, "C": 1, "O": 3}),
+]
+_NITRATE_15N_ADDED = [
+    ("15NO3-", {"^N": 1, "O": 3}),
+    ("H15NO3.15NO3-", {"H": 1, "^N": 2, "O": 6}),
+    ("(H15NO3)2.15NO3-", {"H": 2, "^N": 3, "O": 9}),
+    ("15NO2-", {"^N": 1, "O": 2}),
+    ("H15NO2.15NO3-", {"H": 1, "^N": 2, "O": 5}),
+    ("H15NO4-", {"H": 1, "^N": 1, "O": 4}),
+]
+
+
+def _anion(label: str, d: dict, basis: str) -> dict:
+    return {"label": label, "mz": C.neutral_mass(d) + _M_E, "ion_formula": C.format_formula(d) + "-",
+            "basis": basis, "charge": -1}
+
+
+def _cation_entries(lib: list, basis: str) -> list[dict]:
+    return [{"label": lab, "mz": float(mz), "ion_formula": f, "basis": basis, "charge": 1} for lab, mz, f in lib]
+
+
+def batch_library(profile: str) -> list[dict]:
+    """[{label, mz, ion_formula, basis, charge}] of the profile's non-analyte ions (module
+    note above); [] for a profile without one. Ion formulas are written as the TOF
+    source-ion stamp writes them (`format_formula(...)` + charge sign), so identical ions
+    collapse in the stamping frame's (ion_formula, iso_label) grouping."""
+    p = str(profile or "")
+    if p in ("NO3_15N", "NO3"):
+        out = [_anion(lab, d, BASIS_SOURCE) for lab, d in _NITRATE_SOURCE]
+        if p == "NO3_15N":
+            out += [_anion(lab, d, BASIS_ADDED) for lab, d in _NITRATE_15N_ADDED]
+            out.append(_anion("CO3-.(H15NO3)", {"C": 1, "O": 6, "H": 1, "^N": 1}, BASIS_SOURCE))
+        else:
+            out.append(_anion("CO3-.(HNO3)", {"C": 1, "O": 6, "H": 1, "N": 1}, BASIS_SOURCE))
+            # the source-ion set of batch/source_ions.py on the 14N profile (H2CO3.NO3-, ion CH2NO6-)
+            out.append(_anion("H2CO3.NO3-", {"C": 1, "H": 2, "N": 1, "O": 6}, BASIS_SOURCE))
+        return out
+    if p == "Ur":
+        return _cation_entries(_build_positive_library("urea"), BASIS_ADDED)
+    if p == "EasyIC":
+        out = []
+        for label, d in _EASYIC_SOURCE_IONS.items():
+            basis = (BASIS_ADDED if "fluoranthene" in label
+                     else BASIS_SUSPECTED if "air plasma" in label else BASIS_SOURCE)
+            out.append({"label": label, "mz": C.neutral_mass(d) - _M_E, "ion_formula": C.format_formula(d) + "+",
+                        "basis": basis, "charge": 1})
+        # the urea crossover: the other source's reagent, a source ion here
+        out += [dict(e, label=e["label"] + " (urea crossover)") for e in
+                _cation_entries(_build_positive_library("urea"), BASIS_SOURCE)]
+        return out
+    if p == "NH4_15N":
+        lib = _build_ammonium_library()
+        ur = {f for _l, _m, f in _build_positive_library("urea")}
+        return [{"label": lab + (" (urea crossover)" if f in ur else ""), "mz": float(mz), "ion_formula": f,
+                 "basis": BASIS_SOURCE if f in ur else BASIS_ADDED, "charge": 1} for lab, mz, f in lib]
+    return []
+
+
+def reagent_class(label: str, profile: str) -> str | None:
+    """The basis (ADDED / SOURCE / SUSPECTED) of a batch-library entry, by label."""
+    for e in batch_library(profile):
+        if e["label"] == label:
+            return e["basis"]
     return None

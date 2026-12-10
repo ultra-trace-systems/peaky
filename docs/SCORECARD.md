@@ -44,17 +44,20 @@ docs/EVIDENCE_LEVELS.md §1.1), and two buckets reported beside the claims:
 
 | claim | levels | what a reader may say |
 |---|---|---|
-| identified | 1, 2, 3c | the compound is named: ion established, split pinned and a named context-list entry |
-| neutral | 4a | the neutral is established among the run's declared reagent channels, with no named identity ([EVIDENCE_LEVELS.md](EVIDENCE_LEVELS.md) §1.1) |
-| ion | 4b | the ion composition is established; the neutral / adduct split or the process stays open |
+| identified | 1, 2a, 2b, 2c, 3a, 3c (emitted: 2c, 3c) | the compound or its structure is identified: on a pinned split (4b or 4a; on a TOF under `tof_3c_base = 4a`, the default, 4a only) the neutral formula has exactly one compound in the local name universe, named by a lifting source (3c; with no universe installed nothing reads 3c, except under the level option `rule = legacy`), or the established neutral's formula permits one structure (2c) |
+| neutral | 4a, 4b; 3b, 3d (emitted: 3b, 4a, 4b) | the neutral is established among the run's declared reagent channels, with no named identity: with a positive fact (4a) or by exclusion (4b); 3b (a class from an MS2 neutral loss) names no compound ([EVIDENCE_LEVELS.md](EVIDENCE_LEVELS.md) §1.1) |
+| ion | 4c | the ion composition is established; the neutral / adduct split or the process stays open |
 | tentative | 5a, 5b, no level | a competitor is left, the reading is rejected, or the row has no level |
 | reagent (bucket) | `reagent` | a reagent ion or reagent cluster, not levelled |
-| not assessed (bucket) | `NA` | not assessed on this instrument class (a TOF-class or class-less run) |
+| not assessed (bucket) | `NA` | not assessed on this instrument class (a TOF-class run without a fitted TOF axis, or a class-less run) |
 
-The card's claim block is schema 2 (`CLAIMS_SCHEMA = 2`: the six keys above,
-zeros kept). Board rows written under schema 1 (three claims on the pre-release
-level scale) still render beside new ones; their deltas against a schema-2 row
-read None.
+The card's claim block is schema 4 (`CLAIMS_SCHEMA = 4`: the six keys above,
+zeros kept), shared by the scales of peaky 0.12.0, 0.12.1 and 0.13.0 (one code
+set); the row's `scale` key keeps them apart, and the board's claims table labels
+each row by its own scale (`row_scale`). Board rows written under schema 3 (the
+0.11.0 scale), 2 (0.10.0) or 1 (three claims on the pre-release level scale)
+still render beside new ones, each with its own level vector; no delta is taken
+across scales.
 
 The card always derives the claim from `evidence_level` (a run made before the
 `claim` column existed carries none; one made before the in-core level takes
@@ -64,7 +67,7 @@ the rows whose stored claim differs from the derived one are counted as
 makes a claim; every merged row has one (a row with no level reads tentative).
 
 - **Merged rows per claim**, and the **tier × claim crosstab** with three tier
-  rows: Assigned, Candidate and ion-only (the `ion_only_of` rows, 4b at best,
+  rows: Assigned, Candidate and ion-only (the `ion_only_of` rows, 4c at best,
   kept out of the Candidate row as the headline keeps them), by rows and by
   signal.
 - **Signal per claim.** The committed signal is every per-file M0 reading
@@ -93,13 +96,13 @@ board and the page:
 | criterion | read on (identified class) | the old metric, kept |
 |---|---|---|
 | roster recall not lower | `roster_identified` — roster formulas read as themselves whose reading is identified | `roster_assigned` |
-| roster recall not lower (neutral or better) | `roster_neutral_or_better` — the same, identified or neutral (3c + 4a): a class list names no single compound, so its formulas never reach 3c | `roster_assigned` |
+| roster recall not lower (neutral or better) | `roster_neutral_or_better` — the same, identified or neutral (2c, 3c, 3b, 4a, 4b): a class list names no single compound, so it lifts none of its formulas to 3c | `roster_assigned` |
 | roster misreads not higher | `roster_misread_identified` — a roster line read as another neutral that is identified | `roster_misread` |
 | decoy rate not higher, per arm | `decoy_shift_identified_rate`, `decoy_shift_identified_lt_350_rate` (the Da shift arm; on an Orbitrap row the below-350 criterion is marked blind there), `decoy_ppm_identified_rate`, `decoy_adducts_identified_rate` | `decoy_shift_rate`, `decoy_ppm_rate`, `decoy_adducts_rate` (each arm's own Assigned rate) |
 | decoy rate not higher below m/z 350 (the headline shift arm: the ppm arms when they ran) | `decoy_headline_lt_350_rate` (Assigned) | none: the headline is read on Assigned already |
 | bright M0 not worse | `bright_m0_not_identified` (ion-only rows excluded, as for the old count) | `bright_m0_not_assigned` |
 | M1 families not worse | `m1_families` (unchanged) | `m1_families` |
-| cross-instrument agreement not lower | `m3_own_missing_identified` — the other instrument's identified rows (3c) that this run lacks | `m3_other_instrument_own_missing` |
+| cross-instrument agreement not lower | `m3_own_missing_identified` — the other instrument's identified rows (2c, 3c) that this run lacks | `m3_other_instrument_own_missing` |
 
 The board rows written before the claim lack these keys: the delta reads None
 and the tables show a dash.
@@ -133,8 +136,13 @@ pre-0.10.0 scale and 2 on 0.10.0 is a change of scale, not a regression.
    batch's 50 brightest tracks overall are unstamped (those are named in M1).
    Every bright ion is either explained or a named miss.
 3. **The best-evidence 50** (the best level first, then the brightest), the level
-   vector `3c/4a/4b/5a/5b/reagent/NA`, the rows per claim and the tag-kind
-   histogram over every levelled row.
+   vector `2c/3b/3c/4a/4b/4c/5a/5b/reagent/NA`, the rows per claim and the tag-kind
+   histogram over every levelled row. The line under the vector names the sets it
+   counts by their levels, built from `GOOD_LEVELS` and `ESTABLISHED_LEVELS` in
+   scale order (`GOOD_TXT`, `ESTABLISHED_TXT`): `identified (2c, 3c)` and
+   `neutral established (2c, 3b, 3c, 4a, 4b)`; the roster and decoy lines use the
+   same two texts (`identified (...)`, `neutral or better (...)`, `neutral
+   established (...)`).
 4. **What was missed.**
    - *M1 unexplained*: the brightest unstamped **tracks** (the unstamped
      peaks binned by the batch tolerance) present in ≥ 50 % of spectra. Each
@@ -187,8 +195,8 @@ pre-0.10.0 scale and 2 on 0.10.0 is a change of scale, not a regression.
      the level scale its claims read (`scale`), the test and its window.
    - *M3 found elsewhere*: neutrals the other path (`--other`, ≥ 2 files or
      Assigned) holds and this run lacks; and neutrals the other instrument
-     (`--other-instrument`) establishes — level 3c, 4a or 4b on the evidence
-     scale — above the detection floor inside the overlap window (with the
+     (`--other-instrument`) reads at a level of the identified, neutral or ion
+     claim (2c, 3b, 3c, 4a, 4b, 4c; `M3_LEVELS`) — above the detection floor inside the overlap window (with the
      masked gaps removed), that this run lacks, counted twice on two level
      sets that differ: `m3_other_instrument_missing` reads the other
      instrument's in-core level (for a run levelled before the scale, its
@@ -201,10 +209,10 @@ pre-0.10.0 scale and 2 on 0.10.0 is a change of scale, not a regression.
      is TOF-class or class-less its rows read `NA` (not assessed), so M3
      counts its **Assigned** rows instead and its metric label says so. The
      counts are split by claim (`n_good_by_claim`, `n_missing_by_claim`:
-     identified = 3c, neutral = 4a, ion = 4b), before the listed rows are cut
+     identified = 2c, 3c, neutral = 3b, 4a, 4b, ion = 4c), before the listed rows are cut
      to 40. The other instrument's levels never feed this run's levels.
-5. **Is it right.** (a) roster recall (see M2; the rosters are unreviewed
-   until the user signs them off); (b) the element census of Assigned
+5. **Is it right.** (a) roster recall (see M2; the rosters stay unreviewed
+   until signed off); (b) the element census of Assigned
    neutrals — F, Si, P, Cl, Br, S, N and C > 20, with examples — and, on a
    TOF-class run, the Assigned rows the **mass-only flag** marks (no attached
    isotope line in any Assigned file speaks for the neutral;

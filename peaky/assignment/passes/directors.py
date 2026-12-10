@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 
 import numpy as np
 import pandas as pd
@@ -21,7 +22,7 @@ from peaky.assignment import series_gka as G
 
 
 from .config import PassConfig
-from .core import (ABSTRACTION_ADDUCTS, _f, _mech_to_adduct, arbitrate,
+from .core import (ABSTRACTION_ADDUCTS, UnknownAdductError, _f, _mech_to_adduct, _run_channels, arbitrate,
                    commit_winners, confidence_label)
 from .postprocess import _DBR, _peak_near, _si_m1_consistent, scored_line_is_own
 
@@ -30,6 +31,8 @@ __all__ = [
     "_known_species",
     "known_formulas",
     "curated_formulas",
+    "hard_budget_check",
+    "anchor_budget_check",
     "_D37CL",
     "_RECOVERABLE_KNOWN_FAMS",
     "run_pass0_known",
@@ -329,15 +332,64 @@ def known_formulas(polarity: str = "negative", context: str | None = None) -> fr
 
 
 def curated_formulas(polarity: str = "negative", context: str | None = None,
-                     reflist_formulas=()) -> frozenset[str]:
+                     reflist_formulas=(), *, roles=None) -> frozenset[str]:
     """The formulas a curated list stands behind for a run: the pass-0 registry
     for its polarity / context (`known_formulas`) and the active reference
     lists' formulas (`reflist_formulas`: cfg.reflist_formulas, or
     reflists.prior_formulas of the active lists). One set for every gate that
     spares a curated reading: the plausibility demotes, the degeneracy count,
     the element-evidence stage, pass 7's element gate, and the batch's
-    isotopologue gate and element-signature removal."""
-    return known_formulas(polarity, context) | frozenset(reflist_formulas or ())
+    isotopologue gate and element-signature removal.
+    ``roles`` (reflists.ListRoles, default ROLES_ON): the registry half only with ``registry_exempt``, the list
+    half only with ``exempt`` (the --list-roles switch)."""
+    from peaky.assignment import reflists as RL
+    roles = roles or RL.ROLES_ON
+    out = known_formulas(polarity, context) if roles.registry_exempt else frozenset()
+    return out | (frozenset(reflist_formulas or ()) if roles.exempt else frozenset())
+
+
+def _run_curated(profile, cfg) -> frozenset[str]:
+    from peaky.assignment import reflists as RL
+    return curated_formulas(getattr(profile, "polarity", "negative"), getattr(profile, "label", None),
+                            getattr(cfg, "reflist_formulas", None), roles=RL.list_roles_of(cfg))
+
+
+def hard_budget_check(profile, cfg, *, reagent=None):
+    """The run's element budget as a predicate (degeneracy.run_budget_check:
+    ``check(formula) -> (keep, reason)``) when the context declares it HARD
+    (ContextProfile.hard_element_budget), else None. Its spaces are the
+    context and the families it DECLARES (its pass-3 families, the reagent's
+    organohalogen family) -- never a family a series opened on GKA evidence,
+    which is exactly the widening a hard budget forbids; a curated formula is
+    always kept. Class-free: the budget is a property of the context."""
+    if profile is None or not getattr(profile, "hard_element_budget", False):
+        return None
+    from peaky.assignment import degeneracy as DG
+    return DG.run_budget_check(profile, DG.opened_families(profile, reagent), _run_curated(profile, cfg))
+
+
+def anchor_budget_check(ledger, profile, cfg, *, reagent=None):
+    """Which committed neutrals may SEED a series walk (pass 4's deep series,
+    pass 6's ladder gap-fill): a predicate over the anchor formula, or None
+    (every anchor, today's behaviour). Active on a hard budget (the hard
+    predicate, `hard_budget_check`) and on a TOF-class run (the batch's class,
+    cfg.instrument_class, which a trace-first sample keeps): there an anchor
+    must pass the element budget of the run's spaces -- the context, its
+    declared families and every family a committed row names
+    (degeneracy.opened_families) -- or be named by a curated list. A TOF
+    confirms no S / Si line and its Cl / Br lines only on the ion's own M+2,
+    so an off-budget, non-curated commit is a mass fit; walked as an anchor,
+    every rung it seeds inherits its heteroatoms (measured on a chamber
+    nitrate TOF bench: all 12 off-budget pass-6 commits extended off-budget
+    anchors). Orbitrap and unknown-class runs without a hard budget: None."""
+    hard = hard_budget_check(profile, cfg, reagent=reagent)
+    if hard is not None:
+        return hard
+    if profile is None or getattr(cfg, "instrument_class", None) != "tof":
+        return None
+    from peaky.assignment import degeneracy as DG
+    return DG.run_budget_check(profile, DG.opened_families(profile, reagent, None, ledger),
+                               _run_curated(profile, cfg))
 
 
 _D37CL = 1.9970499
@@ -448,6 +500,11 @@ def _record_known_lead(ledger: pd.DataFrame, pid, *, formula: str, fam: str, lbl
         "summary": summary or why})
 
 
+#: the pass-0 family of a carried-over reading (PassConfig.carried_readings): a class, never a compound
+#: (evidence.KNOWN_FAMILY_SCOPE reads an unlisted family as a class)
+CARRIED_FAMILY = "carried_over"
+
+
 def run_pass0_known(
     client,
     sample_id: str,
@@ -475,6 +532,19 @@ def run_pass0_known(
         getattr(profile, "polarity", "negative"), getattr(profile, "label", None)
     )
     label_of = {f: (fam, lbl) for fam, d in registry.items() for f, lbl in d.items()}
+    known = frozenset(label_of)
+    # CARRIED-OVER readings (PassConfig.carried_*: another reagent's clusters the batch located in its own
+    # spectra): scored on the carried channels' mechanisms; a carried channel's row stands only for a located
+    # reading (a known species is not opened there: a bromide cluster's 81Br twin sits where a chlorinated known
+    # species' 37Cl line would, so one file's C10H18Cl4.NO3- out-voted the files reading C10H15NO7.Br-), and a
+    # located-only formula is never committed on the run's own channels
+    carried = {(str(n), str(a)): str(lbl) for n, a, lbl in (getattr(cfg, "carried_readings", ()) or ())}
+    carried_mech = list(getattr(cfg, "carried_mechanism_ids", None) or [])
+    carried_ads = {a for _, a in carried} | {str(a) for a in (getattr(cfg, "carried_channels", ()) or ())}
+    if not carried_mech:
+        carried, carried_ads = {}, set()
+    for (n, _a), lbl in carried.items():
+        label_of.setdefault(n, (CARRIED_FAMILY, lbl))
     formulas = sorted(label_of)
     if not formulas:  # positive mode: pass 0 is a no-op
         log(
@@ -482,11 +552,23 @@ def run_pass0_known(
             f"{getattr(profile, 'polarity', 'negative')!r}; skipping"
         )
         return out
-    scored = score_fn(client, sample_id, formulas, mechanism_ids=cfg.mechanism_ids)
+    mech_ids = cfg.mechanism_ids
+    if carried_mech and mech_ids is not None:
+        mech_ids = list(mech_ids) + [m for m in carried_mech if m not in mech_ids]
+    scored = score_fn(client, sample_id, formulas, mechanism_ids=mech_ids)
     if scored is None or len(scored) == 0:
         log("[pass0] WARNING scoring returned EMPTY for the known-species list")
         out["scoring_empty"] = True
         return out
+    if carried_ads:
+        # every scored row -- base ions, their lines, what the isotope recovery re-anchors -- stands on the rule
+        _ad = scored.apply(_mech_to_adduct, axis=1)
+        _on = _ad.isin(carried_ads)
+        _kf = scored["compound_formula"].astype(str)
+        _ok = (_on & pd.Series([(f, a) in carried for f, a in zip(_kf, _ad)], index=scored.index, dtype=bool)) \
+            | (~_on & _kf.isin(known))
+        out["carried"] = int((_on & _ok & scored["is_base"].fillna(False).astype(bool)).sum())
+        scored = scored[_ok]
     base = scored[
         scored["is_base"]
         & scored["sample_peak_id"].notna()
@@ -551,6 +633,9 @@ def run_pass0_known(
             if L.role_of(ledger, pid) != L.ROLE_UNEXPLAINED:
                 continue
             fam, lbl = label_of[r["compound_formula"]]
+            if carried and (r["compound_formula"], _mech_to_adduct(r)) in carried:
+                # a located reading on its carried channel: the batch's own find, whatever the formula's family
+                fam, lbl = CARRIED_FAMILY, carried[(r["compound_formula"], _mech_to_adduct(r))]
             _cnt = C.parse_formula(r["compound_formula"])
             # the record a refused claim leaves on the peak (`known_lead`): the
             # batch pools it with the other files' commits and leads and decides
@@ -645,6 +730,8 @@ def run_pass0_known(
                 if fam == "cyclosiloxane"
                 else "indoor-sulfur"
                 if fam == "indoor_sulfur"
+                else "carried-over cluster"
+                if fam == CARRIED_FAMILY
                 else "contaminant"
             )
             # this ION's own scored satellites (C11+c, I7): the scorer returns the
@@ -810,6 +897,8 @@ def run_pass0_known(
                             else "a confirmed ³⁴S envelope (single channel)"
                         )
                         if fam == "indoor_sulfur"
+                        else "; another reagent's cluster the batch located in its own spectra (carried over)"
+                        if fam == CARRIED_FAMILY
                         else ""
                     )
                 ),
@@ -1076,7 +1165,7 @@ def run_pass5_completion(
         )
         out["scoring_empty"] = True
         return out
-    arb = arbitrate(scored, cfg)
+    arb = arbitrate(scored, cfg, ledger=ledger)
     s = commit_winners(
         ledger,
         arb,
@@ -1481,7 +1570,7 @@ def _resolve_acid_i2_clusters(
     return out
 
 
-def _target_peaks(ledger: pd.DataFrame, cfg: PassConfig) -> pd.DataFrame:
+def _target_peaks(ledger: pd.DataFrame, cfg: PassConfig, *, targeted: bool = True) -> pd.DataFrame:
     """The unexplained peaks ELIGIBLE for formula search: bright enough for the
     height gate OR persistent across the batch (admission.admissible).
 
@@ -1490,10 +1579,15 @@ def _target_peaks(ledger: pd.DataFrame, cfg: PassConfig) -> pd.DataFrame:
     `_resolve_acid_i2_clusters`) -- so one call to `admissible` here gates five
     of the eight gated sites. Anything added or removed from that caller list
     changes what an empty `admitted_by` means to a reader of the ledger; keep
-    `admission.py`'s module note (and the docs it feeds) in step."""
+    `admission.py`'s module note (and the docs it feeds) in step.
+
+    `targeted` (assignment/targeted.py): on a targeted run's ledger (an
+    `in_target` column) only rows in a search window are eligible. Pass 1 asks
+    with targeted=False: its whole-file grid is the calibration backbone a
+    targeted file shares with its full run."""
     from peaky.assignment import admission as ADM
     un = L.unassigned_peaks(ledger)
-    return un[ADM.admissible(un, cfg)]
+    return un[ADM.admissible(un, cfg, targeted=targeted)]
 
 
 def _family_ok(formula: str, ranges: dict[str, tuple[int, int]]) -> bool:
@@ -1514,7 +1608,7 @@ def _family_ok(formula: str, ranges: dict[str, tuple[int, int]]) -> bool:
     return True
 
 
-def _context_filter(formulas, context, rejected: dict | None = None) -> list[str]:
+def _context_filter(formulas, context, rejected: dict | None = None, *, hc0_sets=frozenset()) -> list[str]:
     """Context plausibility gate for the generic passes. ``context`` is the run's
     ContextProfile (its run-level switches: the NOx-skeleton reading) or a name.
 
@@ -1528,10 +1622,14 @@ def _context_filter(formulas, context, rejected: dict | None = None) -> list[str
     C2H3IO2, INO4, ...), each really an [acid-H+I2]- reagent cluster.
 
     ``rejected`` (a dict), when given, collects every refused formula with the
-    filter's reason -- what the passes note as blocked readings (blocked.py)."""
+    filter's reason -- what the passes note as blocked readings (blocked.py).
+
+    ``hc0_sets``: the halogen sets whose (H+X)/C upper bound the filter does not
+    apply (contexts.filter_by_profile; the whole-cluster dispatch hands its
+    target's set, `_halcluster_route`). Empty: the filter as it always read."""
     out = []
     for f in formulas:
-        keep, why = X.filter_by_context(f, context)
+        keep, why = X.filter_by_context(f, context, hc0_sets=hc0_sets)
         if keep:
             out.append(f)
         elif rejected is not None:
@@ -1606,7 +1704,7 @@ def run_pass1(
     *,
     log=print,
 ) -> dict:
-    tgt = _target_peaks(ledger, cfg)
+    tgt = _target_peaks(ledger, cfg, targeted=False)   # the whole file: the calibration backbone (targeted.py)
     mzs = tgt["mz"].tolist()
     mech_ids = _mech_ids_for(client, adducts)
     log(f"[pass1] {len(mzs)} target peaks; adducts={adducts}")
@@ -1627,7 +1725,7 @@ def run_pass1(
         client, sample_id, sorted(formulas), mechanism_ids=cfg.mechanism_ids
     )
     log(f"[pass1] scored rows={len(scored)}")
-    arb = arbitrate(scored, cfg, profile)
+    arb = arbitrate(scored, cfg, profile, ledger=ledger)
     summary = commit_winners(
         ledger,
         arb,
@@ -1637,6 +1735,7 @@ def run_pass1(
         cfg=cfg,
         lock=True,
         min_raw_score=cfg.tau_low,
+        profile=profile,
     )
     log(f"[pass1] {summary}")
     summary["outcomes"] = record_pass1_outcomes(
@@ -1664,12 +1763,23 @@ def record_pass1_outcomes(ledger, tgt, grid, formulas, scored, cfg, adducts, *,
       not-committed  a reading >= tau_low that commit_winners skipped (mass gate,
                    minor channel, Reject confidence, a conflict)
 
+    On a TOF-class run (cfg.instrument_class) a target pass 1 COMMITTED is
+    recorded too ('pass1 committed: <neutral> <adduct> raw <s>'), so a peak a
+    later stage clears -- the isotope audit's carbon clamp, the mass gate, the
+    element-evidence gate, the batch's per-file rewrite -- still says what pass
+    1 read there (its blocked_by names the clear); without it such a row had no
+    pass-1 record, the one hole in the unexplained rows' account. Orbitrap and
+    unknown-class ledgers are unchanged.
+
     Returns the count per outcome (also logged)."""
     if PASS1_COL not in ledger.columns:
         ledger[PASS1_COL] = pd.NA
     out = {"no-grid": 0, "context": 0, "unscored": 0, "below-tau": 0, "not-committed": 0}
     if tgt is None or not len(tgt):
         return out
+    tof = getattr(cfg, "instrument_class", None) == "tof"
+    if tof:
+        out["committed"] = 0
     gadducts = [a for a in adducts if a in C.ADDUCT_SHIFTS and a not in ABSTRACTION_ADDUCTS]
 
     def _ions(fs):
@@ -1700,7 +1810,17 @@ def record_pass1_outcomes(ledger, tgt, grid, formulas, scored, cfg, adducts, *,
                 best[pid] = (float(top["raw"]), str(top["compound_formula"]), ad, len(grp))
     tol = cfg.search_ppm * 1e-6
     for i, r in tgt.iterrows():
-        if i not in ledger.index or str(ledger.at[i, "role"]) != L.ROLE_UNEXPLAINED:
+        if i not in ledger.index:
+            continue
+        if (tof and str(ledger.at[i, "role"]) == L.ROLE_M0 and "pass_no" in ledger.columns
+                and pd.to_numeric(ledger.at[i, "pass_no"], errors="coerce") == 1):
+            raw = pd.to_numeric(pd.Series([ledger.at[i, c] for c in ("ion_score", "compound_score")
+                                           if c in ledger.columns]), errors="coerce").min()
+            ledger.at[i, PASS1_COL] = (f"pass1 committed: {ledger.at[i, 'neutral_formula']} {ledger.at[i, 'adduct']}"
+                                       + (f" raw {float(raw):.2f}" if pd.notna(raw) else ""))
+            out["committed"] += 1
+            continue
+        if str(ledger.at[i, "role"]) != L.ROLE_UNEXPLAINED:
             continue
         mz = float(r["mz"])
         lo, hi = mz * (1 - tol), mz * (1 + tol)
@@ -1775,7 +1895,7 @@ def run_pass2(
         scored = IO.score_candidates(
             client, sample_id, sorted(proposals), mechanism_ids=cfg.mechanism_ids
         )
-        arb = arbitrate(scored, cfg, profile)
+        arb = arbitrate(scored, cfg, profile, ledger=ledger)
         s = commit_winners(
             ledger,
             arb,
@@ -1787,6 +1907,7 @@ def run_pass2(
             min_raw_score=cfg.series_min_score,
             confidence_suffix="series",
             claim_unexplained_only=True,
+            profile=profile,
         )
         for k in total:
             total[k] += s[k]
@@ -1810,6 +1931,21 @@ def _gate_floor(cfg) -> float | None:
     except (AttributeError, RuntimeError, TypeError, ValueError):
         return None
     return fl if math.isfinite(fl) and fl > 0 else None
+
+
+def _gated_family_runs(fam_key: str, cfg) -> bool:
+    """Whether pass 3 runs the isotope-gated family `fam_key` on this run. A
+    family naming run channels (contexts.family_run_channels: the nitrate
+    source's organosulfur_34s_anion) runs only where one of them is among the
+    run's OWN analyte channels (cfg.run_adducts, `core._run_channels`: a
+    carried-over or side channel is not one; unstamped = none) and its own line
+    can be read (satellites.own_line_window_ppm: Orbitrap-class, not the
+    trace-first sample). Every other gated family runs as before (and is
+    skipped off an Orbitrap by `_iso_gate_targets`)."""
+    need = X.family_run_channels(fam_key)
+    if not need:
+        return True
+    return bool(set(need) & set(_run_channels(cfg))) and _SAT.own_line_window_ppm(cfg) is not None
 
 
 def _iso_gate_targets(ledger: pd.DataFrame, tgt: pd.DataFrame, fam_key: str, element: str, profile,
@@ -1901,6 +2037,190 @@ def _iso_gate_winners(ledger: pd.DataFrame, arb: dict, gate: dict, *, log=print,
     return {**arb, "winners": win, "iso_children": kids}
 
 
+# ---------------------------------------------------------------------------
+# The whole-cluster halogen route (batch.halclusters part (b)): an Orbitrap batch's HC0 read dispatches its
+# targets (lines whose whole blended cluster passes for one Br + Cl set) to the workers; pass 3 enumerates
+# each target peak in the context's box with Br / Cl lifted to the target's set, re-tests every exact ion on
+# the target's own HC0 reads, and commits the best reading that passes as an ordinary
+# `contaminant:halogen_cluster` row, listing every other reading of the window in `alternatives`.
+# ---------------------------------------------------------------------------
+_HETTYPES_RE = re.compile(r"^\d+ heteroatom types > \d+$")
+
+
+def _halcluster_dispatched(profile, cfg) -> bool:
+    """Pass 3 inserts the whole-cluster family: a dispatched target exists (the worker HC0 state), the
+    context is one of contexts.HALCLUSTER_CONTEXTS and the run is Orbitrap-class."""
+    from peaky.batch import halclusters as HC
+    return (bool(HC.targets()) and getattr(profile, "label", None) in X.HALCLUSTER_CONTEXTS
+            and _SAT.orbitrap_class(cfg))
+
+
+def _halcluster_targets(tgt: pd.DataFrame) -> dict:
+    """{peak_id: (mz, target)}: the file's unexplained peaks that sit on a dispatched target (within the
+    target's own line tolerance, halclusters.target_at -- the one the tier and plausibility reads use)."""
+    from peaky.batch import halclusters as HC
+    out = {}
+    for pid, mz0 in zip(tgt["peak_id"], pd.to_numeric(tgt["mz"], errors="coerce")):
+        if pd.notna(mz0):
+            t = HC.target_at(float(mz0))
+            if t is not None:
+                out[pid] = (float(mz0), t)
+    return out
+
+
+def _ion_text(counts: dict, adduct) -> str:
+    """An ion's formula with its charge sign ('C10H6Br2Cl2F3N2+')."""
+    a = str(adduct or "").rstrip(".")
+    return C.format_formula(counts) + (a[-1] if a[-1:] in ("+", "-") else "")
+
+
+def _hc0_entry(r: dict, status: str) -> dict:
+    return {"formula": r.get("formula"), "adduct": r.get("adduct"), "ion_score": r.get("ion_score"),
+            "raw_score": r.get("raw_score"), "eff_score": r.get("eff_score"), "ppm": r.get("ppm"),
+            "hc0_status": status}
+
+
+def _readings(arb: dict | None, pid) -> list[dict]:
+    """The readings one arbitration ranked at one peak: its winner first, then its alternatives (eff order)."""
+    win = (arb or {}).get("winners", pd.DataFrame())
+    if not len(win):
+        return []
+    sub = win[win["peak_id"] == pid]
+    if not len(sub):
+        return []
+    w = sub.iloc[0]
+    head = {"formula": w["neutral"], "adduct": w["adduct"], "ion_score": w.get("ion_score"),
+            "raw_score": w.get("raw_score"), "eff_score": w.get("eff_score"), "ppm": w.get("ppm_error")}
+    return [head] + [dict(a) for a in (w.get("alternatives") or [])]
+
+
+def _halcluster_winners(scored: pd.DataFrame, targets: dict, refused: set, cfg: PassConfig, profile,
+                        ledger: pd.DataFrame, *, log=print) -> dict:
+    """The (b) winners of one set's targets ({peak_id: (mz, target)}) from the scored readings.
+
+    Each base reading at a target peak is re-tested on the target's own HC0 reads
+    (halclusters.ion_test, the exact ion's fine structure blended at the line): it is ELIGIBLE when its
+    ion carries the target's (Br, Cl) and the HC0 set test does not fail it, EXCLUDED otherwise; a reading
+    whose neutral the heteroatom-type rule refuses (`refused`: degeneracy._space_reason, more than
+    MAX_HET_TYPES types) is scored and listed only. Three arbitrations on the three disjoint sets rank
+    them; the eligible one's winner is committed. Its `alternatives` hold every ranked reading with its
+    `hc0_status` (tiers.HC0_*): the winner's own entry, `left` (eligible), `excluded: HC0 set`, `removed
+    by the heteroatom-type rule, not by data` (with its ion and its delta to the winner's ion, mDa) and
+    `same ion (decomposition)` (the winner's ion under another split, whatever set it came from).
+    `eff_margin` / `tied` are the winner's against the `left` readings alone."""
+    from peaky.batch import halclusters as HC
+    from peaky.assignment import tiers as T
+    empty = {"winners": pd.DataFrame(), "iso_children": pd.DataFrame()}
+    if scored is None or not len(scored) or not targets:
+        return empty
+    sc = scored[(~scored["is_base"]) | scored["sample_peak_id"].isin(set(targets))]
+    status: dict = {}
+    for _, r in sc[sc["is_base"]].iterrows():
+        key = (r["compound_formula"], r["ion_formula"])
+        if key in status:
+            continue
+        if r["compound_formula"] in refused:
+            status[key] = "het"
+            continue
+        mz0, t = targets[r["sample_peak_id"]]
+        try:
+            ion = T._ion_counts(r["compound_formula"], _mech_to_adduct(r)) or {}
+        except UnknownAdductError:
+            status[key] = "excluded"
+            continue
+        ok = int(ion.get("Br", 0)) == t["n_br"] and int(ion.get("Cl", 0)) == t["n_cl"]
+        it = HC.ion_test(mz0, ion) if ok else None
+        status[key] = "eligible" if (it is not None and it["state"] != "F") else "excluded"
+    keys = pd.Series(list(zip(sc["compound_formula"], sc["ion_formula"])), index=sc.index)
+
+    def _arb(kind):
+        sub = sc[keys.map(lambda k: status.get(k) == kind).astype(bool)]
+        return arbitrate(sub, cfg, profile, ledger=ledger) if len(sub) else None
+
+    arb_e, arb_x, arb_h = _arb("eligible"), _arb("excluded"), _arb("het")
+    win = (arb_e or {}).get("winners", pd.DataFrame())
+    out = []
+    for pid in targets:
+        if not len(win) or not (win["peak_id"] == pid).any():
+            for rd in _readings(arb_x, pid)[:1]:
+                BL.note_winner({"peak_id": pid, "neutral": rd["formula"], "adduct": rd["adduct"],
+                                "raw_score": rd.get("raw_score"), "ppm_error": rd.get("ppm")},
+                               BL.short("halogen_cluster: no reading of the ion passes the HC0 set test"))
+            continue
+        w = win[win["peak_id"] == pid].iloc[0].to_dict()
+        w_ion = T._ion_counts(w["neutral"], w["adduct"])
+        w_mz = C.ion_mz(str(w["neutral"]), str(w["adduct"]))
+        ent = [_hc0_entry(_readings(arb_e, pid)[0], T.HC0_WINNER)]
+        for src, kind in ((arb_e, T.HC0_LEFT), (arb_x, T.HC0_EXCLUDED), (arb_h, T.HC0_HETTYPES)):
+            rds = _readings(src, pid)
+            for rd in (rds[1:] if src is arb_e else rds):
+                ion = T._ion_counts(rd["formula"], rd["adduct"])
+                e = _hc0_entry(rd, T.HC0_SAME_ION if ion is not None and ion == w_ion else kind)
+                if e["hc0_status"] == T.HC0_HETTYPES:
+                    e["ion"] = _ion_text(ion or {}, rd["adduct"])
+                    e["delta_mda"] = round((C.ion_mz(str(rd["formula"]), str(rd["adduct"])) - w_mz) * 1e3, 4)
+                ent.append(e)
+        left = [float(e["eff_score"]) for e in ent if e["hc0_status"] == T.HC0_LEFT and e["eff_score"] is not None]
+        margin = (float(w["eff_score"]) - max(left)) if left and w.get("eff_score") is not None else None
+        w.update(alternatives=ent, eff_margin=margin, tied=bool(margin is not None and margin < T.TIE_MARGIN))
+        out.append(w)
+    kids = (arb_e or {}).get("iso_children", pd.DataFrame())
+    if len(kids):
+        kids = kids[kids["parent_peak_id"].isin({w["peak_id"] for w in out})]
+    log(f"[pass3:halogen_cluster] {len(out)} of {len(targets)} target peak(s) with a reading that passes the "
+        "HC0 set test")
+    return {"winners": pd.DataFrame(out), "iso_children": kids}
+
+
+def _halcluster_route(client, sample_id: str, ledger: pd.DataFrame, tgt: pd.DataFrame, profile, pre,
+                      cfg: PassConfig, adducts: list[str], *, log=print) -> dict:
+    """The whole-cluster family's pass 3 on one file (`_halcluster_winners`, then the ordinary commit)."""
+    import dataclasses
+    from peaky.batch import halclusters as HC
+    from peaky.assignment import degeneracy as DG
+    total = {"committed": 0, "locked": 0, "iso_attached": 0}
+    if not _SAT.orbitrap_class(cfg):
+        log("[pass3:halogen_cluster] skipped: the whole-cluster read is an Orbitrap-class test")
+        return total
+    tg = _halcluster_targets(tgt)
+    if not tg:
+        log("[pass3:halogen_cluster] no unexplained peak sits on a dispatched target; skipping")
+        return total
+    fam = X.CONTAMINANT_FAMILIES["halogen_cluster"]
+    vk = HC.switch_on("vk")
+    run_adducts = [a for a in adducts if a in C.ADDUCT_SHIFTS]
+    mech_ids = _mech_ids_for(client, run_adducts)
+    by_set: dict = {}
+    for pid, (_mz, t) in tg.items():
+        by_set.setdefault((int(t["n_br"]), int(t["n_cl"])), []).append(pid)
+    for (nbr, ncl), pids in sorted(by_set.items()):
+        lifted = dataclasses.replace(profile, max_Br=max(int(profile.max_Br), nbr),
+                                     max_Cl=max(int(profile.max_Cl), ncl))
+        hs = frozenset({(nbr, ncl)}) if vk else frozenset()
+        extra = {"Br": (nbr, nbr), "Cl": (ncl, ncl)}
+        extra.update({el: (0, int(getattr(lifted, f"max_{el}"))) for el in ("S", "P", "Si")
+                      if int(getattr(lifted, f"max_{el}")) > 0})
+        ranges = build_ranges(lifted, pre, include_N=True, extra_elements=extra)
+        formulas = _enumerate(client, [tg[p][0] for p in pids], mech_ids, ranges, cfg, run_adducts)
+        het = {f for f in formulas
+               if _HETTYPES_RE.match(DG._space_reason(f, [lifted], frozenset(), hc0_sets=hs) or "")}
+        rejected = {} if BL.active() else None
+        ok = set(_context_filter(set(formulas) - het, lifted, rejected, hc0_sets=hs))
+        BL.note_context(tgt[tgt["peak_id"].isin(pids)], rejected, run_adducts, cfg.search_ppm)
+        if not ok:
+            log(f"[pass3:halogen_cluster] Br{nbr}Cl{ncl}: no reading passes the context filter"
+                + ("" if vk else " (the VK exemption is off)"))
+            continue
+        scored = IO.score_candidates(client, sample_id, sorted(ok | het), mechanism_ids=cfg.mechanism_ids)
+        arb = _halcluster_winners(scored, {p: tg[p] for p in pids}, het, cfg, profile, ledger, log=log)
+        s = commit_winners(ledger, arb, pass_no=3, method="contaminant:halogen_cluster", context=profile.label,
+                           cfg=cfg, lock=False, min_raw_score=cfg.tau_low, confidence_suffix="halogen_cluster",
+                           claim_unexplained_only=True, line_gate=fam.get("line_gate", "refuse"))
+        for k in total:
+            total[k] += s.get(k, 0)
+    return total
+
+
 def run_pass3(
     client,
     sample_id: str,
@@ -1929,8 +2249,9 @@ def run_pass3(
     opening anything. ``series`` runs later (after passes 4/5/7) and opens only
     the evidence-backed families, on whatever residual is left -- and then the
     profile's ISOTOPE-GATED families (contexts.family_iso_gate: the positive
-    sources' organosulfur_34s and organochlorine), last of all, with or without
-    series evidence. ``all`` runs those last too.
+    sources' organosulfur_34s and organochlorine; on a nitrate run's own
+    channels, ambient air's organosulfur_34s_anion -- `_gated_family_runs`),
+    last of all, with or without series evidence. ``all`` runs those last too.
 
     Why: pass 3 sits before the residual/completion/certified passes and claims
     from the same unexplained pool, so an evidence-opened family took peaks those
@@ -1949,9 +2270,22 @@ def run_pass3(
     if phase not in ("all", "curated", "series"):
         raise ValueError(f"run_pass3: unknown phase {phase!r}")
     tgt = _target_peaks(ledger, cfg)
+    # --- the reagent ACID-CLUSTER side channel (acid_clusters.py) -------------
+    # The per-file gate reads the anchors passes 0-2 committed, so it runs first,
+    # and also on a file with nothing left unassigned (the late relabel of the
+    # same-ion organonitrate readings needs its verdict). Its record rides back
+    # in `_acid_clusters` (assign._stage_pass3_curated keeps it on the run state).
+    acid = None
+    if phase != "series" and getattr(cfg, "acid_cluster_channels", ()):
+        from peaky.assignment import acid_clusters as _AC
+        rec, state = _AC.run_gate(ledger, cfg, log=log)
+        acid = {"record": rec, "state": state}
     if len(tgt) == 0:
         log(f"[pass3{'' if phase == 'all' else ':' + phase}] nothing unassigned; skipping")
-        return {"committed": 0, "locked": 0, "iso_attached": 0}
+        res = {"committed": 0, "locked": 0, "iso_attached": 0}
+        if acid is not None:
+            res["_acid_clusters"] = acid
+        return res
     mzs = tgt["mz"].tolist()
     total = {"committed": 0, "locked": 0, "iso_attached": 0}
     from peaky.chem import reagents as _RG
@@ -1963,6 +2297,13 @@ def run_pass3(
     # A peak at anchor+HX under [M+X]- is the analyte's HX cluster
     # (Y.HX.X-), NOT a new covalent organohalogen. Resolve these against the
     # anchors FIRST so the organohalogen family below never sees them.
+    if acid is not None and acid["record"] is not None and acid["record"]["acted"]:
+        # an open file on a TOF-class run: each anchor's unexplained +HNO3 partner
+        # is committed as the anchor's cluster (case (a)), before any family sees it
+        s = _AC.commit_partners(client, sample_id, ledger, cfg, acid["record"], acid["state"],
+                                targets=set(tgt["peak_id"]), log=log)
+        for k in total:
+            total[k] += s.get(k, 0)
     cluster_claimed: set[str] = set()
     if phase == "series":
         # reuse the curated phase's resolution: those peaks are no longer
@@ -1991,8 +2332,15 @@ def run_pass3(
     # neutral ownership), so these only win with a real score margin.
     # The profile's ISOTOPE-GATED families (contexts.family_iso_gate) claim last:
     # in the series phase when the pass is split, else after every other family.
-    gated = [f for f in profile.pass3_families if X.family_iso_gate(f)]
-    families = [] if phase == "series" else [f for f in profile.pass3_families if f not in gated]
+    gated_all = [f for f in profile.pass3_families if X.family_iso_gate(f)]
+    # a gated family that names run channels (contexts.family_run_channels) is not this run's
+    # unless `_gated_family_runs`: it is then neither held nor claimed, and the run reads as
+    # if the context did not declare it
+    gated = [f for f in gated_all if _gated_family_runs(f, cfg)]
+    if _halcluster_dispatched(profile, cfg):
+        # the whole-cluster family: inserted at run time only, first among the gated families
+        gated = ["halogen_cluster"] + [f for f in gated if f != "halogen_cluster"]
+    families = [] if phase == "series" else [f for f in profile.pass3_families if f not in gated_all]
     if phase != "series":
         if reagent == "Br" and "bromo_organic" not in families:
             families.append("bromo_organic")
@@ -2065,6 +2413,20 @@ def run_pass3(
     for fam_key in families:
         fam = X.CONTAMINANT_FAMILIES.get(fam_key)
         if not fam:
+            continue
+        if fam.get("route") == "halogen_cluster":
+            # the whole-cluster route never falls through to the generic iso-gate branch below
+            try:
+                s = _halcluster_route(client, sample_id, ledger, tgt, profile, pre, cfg, adducts, log=log)
+            except Exception as e:
+                from peaky.io import netwait as _netwait
+                if _netwait.propagates(e):
+                    raise
+                log(f"[pass3:{fam_key}] FAILED: {type(e).__name__}: {e}")
+                continue
+            for k in total:
+                total[k] += s[k]
+            log(f"[pass3:{fam_key}] {s}")
             continue
         # an isotope-gated family (contexts.family_iso_gate) reads only the
         # peaks that show a partner at its element's offset, and commits only
@@ -2181,7 +2543,7 @@ def run_pass3(
             )
             # the fluorinated family's sub-mDa aliases (C8 vs H1F5) also answer
             # to the peak's 13C line (fluorine.c13_alias_penalties)
-            arb = arbitrate(scored, cfg, profile,
+            arb = arbitrate(scored, cfg, profile, ledger=ledger,
                             c13_alias=(_FL.c13_lines(ledger, cfg) if fam_key == "fluorinated" else None))
             if gate:
                 arb = _iso_gate_winners(ledger, arb, gate, log=log, fam_key=fam_key)
@@ -2208,6 +2570,9 @@ def run_pass3(
                 line_gate=fam.get("line_gate", "refuse"),
             )
         except Exception as e:
+            from peaky.io import netwait as _netwait
+            if _netwait.propagates(e):
+                raise       # a dropped connection in a file the batch re-runs (io.netwait)
             log(f"[pass3:{fam_key}] FAILED: {type(e).__name__}: {e}")
             continue
         for k in total:
@@ -2220,6 +2585,8 @@ def run_pass3(
         # DataFrame and a set, neither of which belongs in the JSON summary.
         total["_carry"] = {"evidence": evidence, "fam_members": fam_members,
                            "cluster_claimed": cluster_claimed}
+    if acid is not None:
+        total["_acid_clusters"] = acid      # popped by the stage wrapper (holds a function)
     return total
 
 
@@ -2349,8 +2716,12 @@ def run_pass_certified(
     ([M-H]- with [M+NO3]- / [M+Br]-: X and X.HX, the ordinary cluster pattern)
     commits nothing that is non-curated and carries such a P / I, nor -- on an
     Orbitrap-class run -- an S / Cl / Br / Si winner none of whose elements the
-    predicate confirms. P / I forms stay in the ranking either way, so a tie is
-    a tie.
+    predicate confirms, nor -- on a TOF-class batch (cfg.instrument_class, also
+    on its trace-first sample) -- any S / Cl / Br / Si winner, a TOF confirming
+    none of them on two channels. P / I forms stay in the ranking either way, so
+    a tie is a tie. On a context whose element budget is hard
+    (ContextProfile.hard_element_budget) a candidate outside the run's element
+    spaces that no curated list names is never enumerated (`hard_budget_check`).
     """
     from peaky.assignment import certified_neutral as CN
 
@@ -2378,6 +2749,16 @@ def run_pass_certified(
         return out
     certs = CN.find_certificates(
         interro[["peak_id", "mz", "height"]].reset_index(drop=True), offsets)
+    # a TARGETED run (assignment/targeted.py): the certificates are found over the whole residual,
+    # as in a full run, and only those with a member peak in a search window are scored
+    from peaky.assignment import targeted as TG
+    _tm = TG.target_mask(ledger)
+    if _tm is not None and certs:
+        _tids = set(ledger.loc[_tm, "peak_id"].astype(str))
+        n_all = len(certs)
+        certs = [c for c in certs if TG.certificate_in_windows(c, _tids)]
+        out["targeted_certificates"] = {"found": n_all, "scored": len(certs)}
+        log(f"[pass7] targeted: {len(certs)} of {n_all} certificates have a member in a search window")
     if not certs:
         log("[pass7] no multi-channel certificates in the residual")
         return out
@@ -2385,8 +2766,8 @@ def run_pass_certified(
     # the element gate's inputs (the element_evidence stage's predicate): the
     # curated formulas, the class, the file's own exact-offset calibration
     # (Orbitrap-class only)
-    curated = curated_formulas(getattr(profile, "polarity", "negative"), getattr(profile, "label", None),
-                               getattr(cfg, "reflist_formulas", None))
+    # (the --list-roles switch reaches it: `_run_curated` passes the run's roles)
+    curated = _run_curated(profile, cfg)
     klass = None if getattr(cfg, "trace_sample", False) else getattr(cfg, "instrument_class", None)
     ee_ctx = (_SAT.evidence_context(ledger, klass="orbitrap", cal_sigma=getattr(cfg, "cal_sigma", None),
                                     resolution=resolving_power)
@@ -2394,6 +2775,17 @@ def run_pass_certified(
     # the commit contract (satellites.own_line_verdict; Orbitrap-class, inert elsewhere)
     line_gate = _SAT.LineGate(ledger, cfg, resolution=resolving_power)
     own_cache: dict = {}       # the members' envelopes, for the own-line test of their scored lines
+
+    # the reagent-acid pair gate on a TOF reads the BATCH's class: `klass` is
+    # nulled on a trace-first sample, whose pass 7 keeps today's behaviour on an
+    # Orbitrap or unknown-class batch (`tof_pair_gate` below)
+    tof_batch = getattr(cfg, "instrument_class", None) == "tof"
+    # a hard element budget (ContextProfile.hard_element_budget): no candidate
+    # outside the run's element spaces unless a curated list names it -- the
+    # certificate proposes a neutral MASS, not leave to break the declared budget
+    in_budget = hard_budget_check(profile, cfg, reagent=reagent)
+    if in_budget is not None:
+        out["budget_refused"] = 0
 
     # enumerate expanded-box candidates per certificate (off-grid P/S/Cl only:
     # plain CHON near the core is pass-1's territory and already lost there)
@@ -2404,6 +2796,10 @@ def run_pass_certified(
                                        tol_mda=_CERT_ENUM_TOL_MDA, force=True)
         forms = [f for f in forms
                  if any(C.parse_formula(f).get(el, 0) > 0 for el in ("P", "S", "Cl"))]
+        if in_budget is not None and forms:
+            kept = [f for f in forms if in_budget(f)[0]]
+            out["budget_refused"] += len(forms) - len(kept)
+            forms = kept
         if not forms:
             continue
         if len(forms) > _CERT_MAX_CANDIDATES:
@@ -2412,7 +2808,9 @@ def run_pass_certified(
         cert_formulas[ci] = forms
         all_formulas |= set(forms)
     if not all_formulas:
-        log(f"[pass7] {len(certs)} certificates, none with off-grid candidates")
+        log(f"[pass7] {len(certs)} certificates, none with off-grid candidates"
+            + (f" ({out['budget_refused']} outside the hard {getattr(profile, 'label', '?')} element budget)"
+               if out.get("budget_refused") else ""))
         return out
     out["certificates"] = len(cert_formulas)
     log(f"[pass7] {len(certs)} certificates -> {len(cert_formulas)} with "
@@ -2456,10 +2854,18 @@ def run_pass_certified(
         tied = len(ranked) > 1 and ranked[1][0] == n_anchored and (eff - ranked[1][1]) < 0.02
         anchored_by_pid = {r["sample_peak_id"]: r for _, r in win_rows.iterrows()}
         # the oracle's own ion string per channel of the winner (anchored or not):
-        # a ladder rung on a registered channel is committed under it
-        win_ions = {_mech_to_adduct(r_): r_["ion_formula"]
-                    for _, r_ in scored[scored["is_base"] & (scored["compound_formula"] == winner)].iterrows()
-                    if isinstance(r_["ion_formula"], str) and r_["ion_formula"]}
+        # a ladder rung on a registered channel is committed under it. A caller's
+        # scorer may also read a reagent-cluster rung no adduct registers (the
+        # urea dimer +(CH4N2O)2H+): no rung looks it up, so it is left out rather
+        # than keyed under a guessed label.
+        win_ions = {}
+        for _, r_ in scored[scored["is_base"] & (scored["compound_formula"] == winner)].iterrows():
+            if not (isinstance(r_["ion_formula"], str) and r_["ion_formula"]):
+                continue
+            try:
+                win_ions[_mech_to_adduct(r_)] = r_["ion_formula"]
+            except UnknownAdductError:
+                continue
         # the ion each member is committed under: an anchored member the oracle's
         # string, a ladder rung `_rung_ion`
         member_ion = {h.peak_id: (anchored_by_pid[h.peak_id]["ion_formula"] if h.peak_id in anchored_by_pid
@@ -2491,11 +2897,21 @@ def run_pass_certified(
         mono_off = [el for el in ("P", "I")
                     if wf.get(el, 0) > 0 and getattr(profile, f"max_{el}", 99) == 0 and non_curated]
         gate_ok = not contradicted and not (mono_off and cert.n_channels < 3)
+        # on a TOF-class batch no own S / Cl / Br / Si line counts as confirmed:
+        # ee_ctx is Orbitrap-only, and the scorer's 34S / 37Cl label is no
+        # evidence where M+1 / M+2 lines run ~1.3-2x their prediction (measured
+        # on a field TOF and a chamber nitrate TOF bench). About 70 % of the
+        # +HNO3 pairs a nitrate TOF's residual holds are chance coincidences
+        # (control offsets HNO3 + k x 4 mDa), and none of the pair commits there
+        # carried a reviewed line's formula; the curated S acids (MSA, H2SO4,
+        # the sulfonamides) commit in passes 0 / 3 and stay exempt here.
+        tof_pair_gate = tof_batch and bool(own)
         if _reagent_acid_pair(cert) and non_curated and (
-                mono_off or (ee_ctx is not None and own and not own_confirmed)):
+                mono_off or (ee_ctx is not None and own and not own_confirmed) or tof_pair_gate):
             out["gated"] += 1
             why = (f"{'/'.join(mono_off)} budgeted at 0 in {getattr(profile, 'label', '?')}" if mono_off
-                   else f"no {'/'.join(own)} line confirmed in the peak list")
+                   else f"no {'/'.join(own)} line confirmed in the peak list" if ee_ctx is not None
+                   else f"a TOF confirms no {'/'.join(own)} line of a two-channel pair")
             log(f"[pass7] {winner} @core {cert.core_mass:.4f} not committed: a two-channel "
                 f"{'/'.join(sorted(h.adduct for h in cert.hits))} pair differs by the reagent acid "
                 f"(the ordinary cluster pattern) and {why}")

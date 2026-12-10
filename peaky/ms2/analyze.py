@@ -65,13 +65,15 @@ from peaky.ms2 import arbitrate as AR
 from peaky.ms2 import attribute as AT
 from peaky.ms2 import breakdown as BD
 from peaky.ms2 import channels as CH
+from peaky.ms2 import levelfacts as LF
 from peaky.ms2 import readings as RD
 from peaky.ms2 import replicates as RP
 from peaky.ms2 import scans as SC
 from peaky.ms2 import sources as SRC
 from peaky.ms2 import subformula as SF
 
-__version__ = "0.4.0"  # + arbitration between rival formulas of one precursor
+__version__ = "0.5.0"  # 0.5.0: + ms2_level_facts.csv / ms2_loss_decoys.csv (levelfacts)
+# 0.4.0: + arbitration between rival formulas of one precursor
 #                          (ms2_arbitration.csv). 0.3.0: product channels against
 #                          each ion's adduct, a binding class per ion
 #                          (ms2_channels.csv, ms2_classes.csv). 0.2.0: replicate
@@ -2072,6 +2074,10 @@ class AnalyzeResult:
     classes: pd.DataFrame | None = None
     #: `arbitrate.ARBITRATION_COLUMNS` (None: no rival group given)
     arbitration: pd.DataFrame | None = None
+    #: `levelfacts.LEVEL_FACT_COLUMNS` / `levelfacts.LOSS_DECOY_COLUMNS`: the MS2 facts the evidence scale reads
+    #: and the run's own loss decoy test (None: no adduct given for any ion)
+    level_facts: pd.DataFrame | None = None
+    loss_decoys: pd.DataFrame | None = None
 
 
 def analyze_run(tables: RunTables, ions: Mapping[str, float], *, k_max: int | None = None,
@@ -2282,20 +2288,26 @@ def analyze_run(tables: RunTables, ions: Mapping[str, float], *, k_max: int | No
                            if adducts is not None else {}),
                         **({"rival_group": next((g.name for g in groups if f in g.rivals), "")}
                            if groups else {})} for f, m in ions.items()]}
+    readings = cat("readings", RD.READINGS_COLUMNS)
+    fragments = cat("fragments", FRAGMENT_COLUMNS)
+    classes = cat("classes", CH.CLASS_COLUMNS) if adducts is not None else None
+    arbitration = cat("arbitration", AR.ARBITRATION_COLUMNS) if groups else None
+    decoys = facts = None
+    if adducts is not None:
+        decoys = LF.loss_decoys(readings, adducts, tol_ppm=tol_ppm, tol_mda=tol_mda)
+        facts = LF.level_facts(fragments, classes, arbitration, adducts, decoys)
     return AnalyzeResult(windows=windows,
-                         readings=cat("readings", RD.READINGS_COLUMNS),
+                         readings=readings,
                          breakdown=cat("breakdown", BREAKDOWN_COLUMNS),
-                         e50=cat("e50", E50_COLUMNS), fragments=cat("fragments", FRAGMENT_COLUMNS),
+                         e50=cat("e50", E50_COLUMNS), fragments=fragments,
                          branching=cat("branching", BRANCHING_COLUMNS), params=params,
                          notes=notes,
                          replicates=(cat("replicates", RP.REPLICATE_COLUMNS) if per_scan
                                      else None),
                          channels=(cat("channels", CH.CHANNEL_COLUMNS) if adducts is not None
                                    else None),
-                         classes=(cat("classes", CH.CLASS_COLUMNS) if adducts is not None
-                                  else None),
-                         arbitration=(cat("arbitration", AR.ARBITRATION_COLUMNS) if groups
-                                      else None))
+                         classes=classes, arbitration=arbitration,
+                         level_facts=facts, loss_decoys=decoys)
 
 
 # ---------------------------------------------------------------------------
@@ -2501,7 +2513,8 @@ def write_outputs(res: AnalyzeResult, tables: RunTables, out_dir: str, *, figure
     """Write the four tables (+ ms2_branching.csv; + ms2_replicates.csv when
     the folder has per-scan tables; + ms2_channels.csv and ms2_classes.csv
     when the run read adducts; + ms2_arbitration.csv when it arbitrated
-    rival formulas), the per-window figures and the manifest into
+    rival formulas; + ms2_level_facts.csv and ms2_loss_decoys.csv, the MS2
+    facts the evidence scale reads, when it read adducts), the per-window figures and the manifest into
     `out_dir`; -> {file name: sha1}."""
     from peaky.reporting import provenance as PV
     out = Path(os.path.expanduser(out_dir))
@@ -2512,7 +2525,8 @@ def write_outputs(res: AnalyzeResult, tables: RunTables, out_dir: str, *, figure
                      ("ms2_branching.csv", res.branching),
                      ("ms2_replicates.csv", res.replicates),
                      ("ms2_channels.csv", res.channels), ("ms2_classes.csv", res.classes),
-                     ("ms2_arbitration.csv", res.arbitration)):
+                     ("ms2_arbitration.csv", res.arbitration),
+                     (LF.LEVEL_FACTS_FILE, res.level_facts), (LF.LOSS_DECOYS_FILE, res.loss_decoys)):
         if df is None:
             # a stale table of an earlier run with per-scan tables (or with
             # adducts) is not this run's: removed, so the folder holds what

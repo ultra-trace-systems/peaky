@@ -238,7 +238,9 @@ def test_claims_and_levels_pages_scope_the_neutral_claim_and_give_the_true_no_le
     _write_run(d, NEG_ROWS)
     ctx = _ctx(d)
     claims = _txt(_page(monkeypatch, tmp_path, R.claims, ctx))
-    assert "neutral = 4a (the neutral established among the run's declared reagent channels)" in claims
+    # the level gradient's words, worded by the fact families: 4a never says "measured" alone
+    assert "neutral = 4a (a positive fact) or 4b (by exclusion)" in claims
+    assert "4a (measured)" not in claims and "neutral measured" not in claims
     assert "side channels locked" in claims
     n = len(NEG_ROWS)
     assert (f"{n} merged row(s) carry no level because no file of the run calibrated the degeneracy window "
@@ -285,3 +287,15 @@ def test_coverage_and_methods_read_the_runs_amine_r_and_scorer(tmp_path, monkeyp
     assert f"amine co-variation r>={r0:g}, the code default; the run did not record it" in meth
     assert "this run did not record which" in meth
     assert np.isclose(r0, 0.6)
+
+
+def test_the_no_level_note_names_record_made_rows_apart_from_re_reads():
+    import numpy as np
+    from peaky.assignment import evidence as EV
+    from peaky.assignment.levels import records as REC
+    m = pd.DataFrame(dict(evidence_level=[np.nan, np.nan, np.nan, "4b"],
+                          evidence=[EV.NO_POOLED_PAIR_TEXT, REC.RECORD_NOPAIR_TEXT, REC.RECORD_HELD_TEXT, "4b · ion"]))
+    txt = R._unlevelled_text(m)
+    assert "1 because their reading exists in no pooled pair (a batch-level re-read)" in txt
+    assert "2 because a record made them (a record is no measurement of its own ion)" in txt
+    assert "for the reason their evidence gives" not in txt

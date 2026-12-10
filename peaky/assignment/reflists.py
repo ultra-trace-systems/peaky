@@ -32,6 +32,7 @@ manifest records per active list (id, version, sha256, pinned, how activated).
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import glob
 import json
 import os
@@ -46,7 +47,7 @@ from peaky.lists import snapshot as SN
 from peaky.lists.lock import SnapshotIntegrityError  # noqa: F401  (re-exported for callers)
 from peaky.paths import pkg_data
 
-__version__ = "0.3.0"   # + the commit contract on the rescue (satellites.own_line_verdict); 0.2.0 schema-v2 snapshots, catalog.lock verification, user dir, lists_record; 0.1.1 the rescue skips a locked unexplained peak (an element-evidence clear)
+__version__ = "0.3.1"   # + the TOF error model: the rescue judges at the gate's sigma for the reading (passes.reading_sigma); 0.3.0 the commit contract on the rescue (satellites.own_line_verdict); 0.2.0 schema-v2 snapshots, catalog.lock verification, user dir, lists_record; 0.1.1 the rescue skips a locked unexplained peak (an element-evidence clear)
 
 # Bundled peaklist catalog. Resolved from the package root (paths.pkg_data), not
 # this module's __file__, so it survives `reflists` moving into a sub-package.
@@ -453,15 +454,18 @@ def active_versions(lists) -> list:
 
 def lists_record(lists, activation=None) -> list:
     """What the run manifest records per active list: id, version, the content
-    hash it was read at, its declared roles, whether the catalog lock pinned it,
-    and how it was activated. A run re-executed later can check it read the
+    hash it was read at (`sha256`: the species; `content_sha256`: everything the
+    list holds but where it was read from), its declared roles, whether the
+    catalog lock pinned it, and how it was activated. A run re-executed later can check it read the
     same content (`sha256`) or say which list changed."""
     from peaky.assignment.levels.lists import activation_how
+    from peaky.io.replay import list_content_sha256
     out = []
     explicit = set((activation or {}).get("explicit") or ())
     for L in (lists or ()):
         how = "explicit (--lists)" if L.id in explicit else activation_how(L, activation)
         out.append({"id": L.id, "version": L.data_version, "sha256": L.sha256,
+                    "content_sha256": list_content_sha256(L),
                     "roles": list(L.effective_roles), "pinned": L.pinned,
                     "schema_version": int(L.schema_version), "file": L.source_file,
                     "how_activated": how})
@@ -547,6 +551,7 @@ def rescue_unexplained_by_reflist(client, sample_id, ledger, profile, cfg, lists
 
     from peaky.io import io_mascope as IO
     from peaky.assignment import ledger as L
+    from peaky.assignment.passes import core as _PC
     score_fn = score_fn or IO.score_candidates
     if not lists:
         return {"rescued": 0, "tentative": 0}
@@ -607,7 +612,10 @@ def rescue_unexplained_by_reflist(client, sample_id, ledger, profile, cfg, lists
         ppm = float(top["ppm_error"]) if pd.notna(top["ppm_error"]) else None
         # at the peak's m/z: a peak just outside the batch axis model's scope is judged at
         # the centre plus the model's edge (masscal.carried_centre)
-        z = (abs((ppm - MC.carried_centre(getattr(cfg, "axis_edge_carry", None), mu, mz)) / sigma)
+        # on a TOF-class run with the batch's error model the sigma is the gate's own for the reading
+        # (passes.reading_sigma: cal_sigma_at at the peak's S/N); the constant sigma as before elsewhere
+        sig_i = _PC.reading_sigma(cfg, sigma, mz, ledger, pid)
+        z = (abs((ppm - MC.carried_centre(getattr(cfg, "axis_edge_carry", None), mu, mz)) / sig_i)
              if (mu is not None and ppm is not None) else 0.0)
         if score < floor or ppm is None or z > z_acc:
             continue                                   # poor mass match / off-cal -> leave
@@ -724,3 +732,140 @@ def match_by_mass(mz_values, lists, adducts, *, tol_ppm: float = 5.0,
                     "aliases": [{"formula": t[2], "adduct": t[4], "list": t[3]}
                                 for t in ties[1:] if (t[2], t[4]) != (f, a)]})
     return out
+
+
+# ---------------------------------------------------------------------------
+# lists at assignment time: one switch (the --list-roles switch)
+# ---------------------------------------------------------------------------
+LIST_ROLE_PARTS = ("prior", "exempt", "rescue", "rearbitrate", "registry_exempt", "registry_commit")
+
+
+class ListRolesError(ValueError):
+    """A --list-roles value that may not be used (legacy without --reproduce, an unmapped active list, ...)."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ListRoles:
+    """Which assignment-time roles the active lists and the pass-0 registry play (``cfg.list_roles``). Readers use
+    ``list_roles_of(cfg)``: a cfg without the attribute reads ROLES_ON (today's behaviour)."""
+    prior: bool = True
+    exempt: bool = True
+    rescue: bool = True
+    rearbitrate: bool = True
+    registry_exempt: bool = True
+    registry_commit: bool = True
+    honour_never: bool = True
+    preset: str = "on"
+    reproduce: str | None = None
+
+    def record(self) -> dict:
+        return {"preset": self.preset, "parts": {k: getattr(self, k) for k in LIST_ROLE_PARTS},
+                "honour_never": self.honour_never, "reproduce": self.reproduce}
+
+
+LIST_ROLE_PRESETS = {
+    "on": dict(prior=True, exempt=True, rescue=True, rearbitrate=True, registry_exempt=True, registry_commit=True,
+               honour_never=True),
+    "off": dict(prior=False, exempt=False, rescue=False, rearbitrate=False, registry_exempt=True,
+                registry_commit=True, honour_never=True),
+    "none": dict(prior=False, exempt=False, rescue=False, rearbitrate=False, registry_exempt=False,
+                 registry_commit=False, honour_never=True),
+    "legacy": dict(prior=True, exempt=True, rescue=True, rearbitrate=True, registry_exempt=True, registry_commit=True,
+                   honour_never=False),
+}
+ROLES_ON = ListRoles(**LIST_ROLE_PRESETS["on"], preset="on")
+ROLES_LEGACY = ListRoles(**LIST_ROLE_PRESETS["legacy"], preset="legacy")
+
+
+#: the process's --list-roles (set by the CLI; spawned batch workers inherit it)
+LIST_ROLES_ENV = "PEAKY_LIST_ROLES"
+#: the preset a NEW run started from the CLI (`peaky assign | batch | pool`) uses when --list-roles is not given
+#: ("names only"): the lists name a pinned formula and never steer assignment (no prior,
+#: exemption, rescue or re-arbitration; the pass-0 registry keeps its roles). A library caller whose cfg carries no
+#: `list_roles` and whose process has no $PEAKY_LIST_ROLES reads ROLES_ON, as before (direct callers, goldens).
+CLI_DEFAULT_LIST_ROLES = "off"
+
+
+def list_roles_of(cfg) -> ListRoles:
+    """``cfg.list_roles``, else the process's --list-roles ($PEAKY_LIST_ROLES, as recorded), else ROLES_ON (a cfg
+    without the attribute -- a SimpleNamespace, an older PassConfig -- reads today's behaviour)."""
+    r = getattr(cfg, "list_roles", None) if cfg is not None else None
+    if isinstance(r, ListRoles):
+        return r
+    env = os.environ.get(LIST_ROLES_ENV)
+    if env:
+        spec, _sep, rep = env.partition("|")
+        return parse_list_roles(spec, reproduce=rep or None, new_run=False)
+    return ROLES_ON
+
+
+def parse_list_roles(spec: str | None, *, reproduce: str | None = None, new_run: bool = True) -> ListRoles:
+    """A preset ('on' | 'off' | 'none' | 'legacy') or parts ('prior=0,rescue=1,...' over 'on'). 'legacy' is refused
+    on a new run unless ``reproduce`` names the run being reproduced; parts can never clear honour_never."""
+    spec = (spec or "on").strip()
+    if spec in LIST_ROLE_PRESETS:
+        if spec == "legacy" and new_run and not reproduce:
+            raise ListRolesError("--list-roles legacy reproduces an old run only: give --reproduce RUN")
+        return ListRoles(**LIST_ROLE_PRESETS[spec], preset=spec, reproduce=reproduce)
+    parts = dict(LIST_ROLE_PRESETS["on"])
+    for item in spec.split(","):
+        if "=" not in item:
+            raise ListRolesError(f"--list-roles: {item!r} is neither a preset nor part=0|1")
+        k, v = (x.strip() for x in item.split("=", 1))
+        if k == "honour_never":
+            raise ListRolesError("--list-roles parts cannot change honour_never (assign = never always holds)")
+        if k not in LIST_ROLE_PARTS or v not in ("0", "1"):
+            raise ListRolesError(f"--list-roles: unknown part {k!r} or value {v!r}")
+        parts[k] = v == "1"
+    return ListRoles(**parts, preset="parts:" + spec, reproduce=reproduce)
+
+
+def source_of_snapshot(catalog_id: str, roles) -> str:
+    """The universe source a catalog snapshot maps to, ONLY through ``inputs[].snapshot`` of the merged roles.
+    Raises ListRolesError when it maps to none or to more than one (its assign flag is then unknown)."""
+    owners = [sid for sid, s in roles.sources.items() for inp in (s.get("inputs") or ()) if
+              inp.get("snapshot") == catalog_id]
+    if len(owners) != 1:
+        raise ListRolesError(f"list {catalog_id!r} " + ("has no source in sources.toml: its assign flag is unknown"
+                                                       if not owners else f"maps to several sources {owners}"))
+    return owners[0]
+
+
+def roles_in_force():
+    """The universe roles in force for this process (levels.universe.CONFIG: --universe-roles, inherited by batch
+    workers through $PEAKY_UNIVERSE_ROLES), else the committed sources.toml. Every reader of the roles at
+    assignment -- per file and batch -- takes them from here, so an override reaches both (roles are data)."""
+    from peaky.assignment.levels import universe as UV
+    from peaky.lists.universe import schema as SCH
+    return UV.CONFIG.get("roles") or SCH.load()
+
+
+def roles_from_record(rec: dict | None):
+    """schema.Roles rebuilt from a recorded ``{roles_toml, roles_sha256}`` (a batch_summary's
+    ``list_roles.universe_roles`` or ``universe``); None when nothing was recorded. A damaged record raises."""
+    import hashlib
+
+    from peaky.lists.universe import schema as SCH
+    if not rec or not rec.get("roles_toml"):
+        return None
+    if hashlib.sha256(rec["roles_toml"].encode()).hexdigest() != rec.get("roles_sha256"):
+        raise ValueError("recorded universe roles damaged (roles_toml sha256 mismatch)")
+    return SCH.from_toml_text(rec["roles_toml"], how="recorded")
+
+
+def acting(lists, roles=None, honour_never: bool = True) -> tuple[list, list]:
+    """(the active lists that act at assignment, a record [{id, source, acts}] of every active list). A list whose
+    source has ``assign = never`` does not act while ``honour_never``; an active list with no (or two) sources
+    refuses the run. ``roles``: universe roles (default: ``roles_in_force()``)."""
+    if not lists:
+        return [], []
+    if roles is None:
+        roles = roles_in_force()
+    out, rec = [], []
+    for L in lists:
+        sid = source_of_snapshot(L.id, roles)
+        acts = not (honour_never and roles.sources[sid].get("assign") == "never")
+        rec.append({"id": L.id, "source": sid, "acts": acts})
+        if acts:
+            out.append(L)
+    return out, rec

@@ -77,6 +77,11 @@ ships in `io_mascope.fetch_batch_peaks`.
 | `job_status(job_id)` | quick | status + recent log + result/paths |
 | `list_jobs()` | quick | recent jobs |
 
+`assign_sample` and `run_batch` start new runs with list roles `off` (names
+only: the reference lists never steer assignment), as a CLI run without
+`--list-roles`; `peaky mcp` sets it for the server and its workers, says so on
+its banner, and every run records the preset ([LISTS.md](LISTS.md)).
+
 ### Long runs are background jobs
 
 `assign_sample` (~minutes) and `run_batch` (~many minutes) return a `job_id`

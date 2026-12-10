@@ -108,6 +108,7 @@ _PV.record_run = lambda **kw: _got.__setitem__("rec", kw)
 _IO.connect = lambda *a, **k: _FakeClient()
 _TS = pd.DataFrame({"sample_item_id": ["s1", "s1", "s2", "s2"],
                     "mz": [100.0, 200.0, 100.0, 300.0], "height": [5.0] * 4,
+                    "signal_to_noise": [9.0] * 4,
                     "sample_batch_name": ["b1", "b1", "b2", "b2"]})
 try:
     with tempfile.TemporaryDirectory() as d:
@@ -129,7 +130,7 @@ try:
         # the residual stage's knobs reach assign_batch.run, defaults = sampling's
         check("run_batch forwards the residual knobs (defaults = sampling.RESIDUAL_*)",
               _got["ab"]["residual"] == _SS.RESIDUAL_DEFAULT
-              and _got["ab"]["residual_min_x_edge"] == _SS.RESIDUAL_MIN_X_EDGE
+              and _got["ab"]["bright_sn"] == _SS.BRIGHT_SN
               and _got["ab"]["residual_min_cps"] is None
               and _got["ab"]["residual_k_max"] == _SS.RESIDUAL_K_MAX,
               {k: v for k, v in _got["ab"].items() if k.startswith("residual")})
@@ -138,27 +139,26 @@ try:
         PL.run_batch(batch="B", dataset="D", reagent="TofP", base_out=d, ts=_TS,
                      when=WHEN, do_report=False, log=lambda *a: None,
                      residual=False, residual_k_max=3, residual_min_cps=800.0,
-                     residual_min_x_edge=7.0)
+                     bright_sn=7.0)
         check("run_batch forwards explicit residual knobs unchanged",
               (_got["ab"]["residual"], _got["ab"]["residual_k_max"],
-               _got["ab"]["residual_min_cps"], _got["ab"]["residual_min_x_edge"])
+               _got["ab"]["residual_min_cps"], _got["ab"]["bright_sn"])
               == (False, 3, 800.0, 7.0),
               {k: v for k, v in _got["ab"].items() if k.startswith("residual")})
         # the episode stage's switch and budget reach assign_batch.run, defaults = sampling's
-        check("run_batch forwards the episode knobs (defaults = sampling.EPISODE_DEFAULT / no cap / EPISODE_MIN_X_EDGE)",
+        check("run_batch forwards the episode knobs (defaults = sampling.EPISODE_DEFAULT / no cap)",
               _got["ab"]["episodes"] is _SS.EPISODE_DEFAULT
               and _got["ab"]["k_episode_max"] is None
-              and _got["ab"]["episode_min_x_edge"] == _SS.EPISODE_MIN_X_EDGE
               and _got["ab"]["episode_evidence"] == "promote-only",
               {k: _got["ab"].get(k) for k in ("episodes", "k_episode_max", "episode_evidence")})
     with tempfile.TemporaryDirectory() as d:
         _got.clear()
         PL.run_batch(batch="B", dataset="D", reagent="TofP", base_out=d, ts=_TS,
                      when=WHEN, do_report=False, log=lambda *a: None,
-                     episodes=False, k_episode_max=3, episode_min_x_edge=4.5, episode_evidence="strict")
+                     episodes=False, k_episode_max=3, episode_evidence="strict")
         check("run_batch forwards explicit episode knobs unchanged",
-              (_got["ab"]["episodes"], _got["ab"]["k_episode_max"], _got["ab"]["episode_min_x_edge"],
-               _got["ab"]["episode_evidence"]) == (False, 3, 4.5, "strict"),
+              (_got["ab"]["episodes"], _got["ab"]["k_episode_max"],
+               _got["ab"]["episode_evidence"]) == (False, 3, "strict"),
               {k: _got["ab"].get(k) for k in ("episodes", "k_episode_max")})
     # ONE cfg per run: the gate knobs (gate_config) and the profile's multiple
     # (apply_height_cutoff_x_edge) are stamped on the SAME object, which is what
@@ -192,6 +192,12 @@ try:
         check("run_pooled_batches: the gate knob rides that same cfg, assign + manifest",
               _got["ab"]["cfg"].occurrence_min == 0.42
               and _got["rec"]["cfg"].occurrence_min == 0.42, _got["ab"].get("cfg"))
+        # the trimmed time series the pool hands on keeps the server's S/N (the brightness
+        # the selection reads, sampling.brightness)
+        check("run_pooled_batches: the trimmed time series keeps signal_to_noise",
+              "signal_to_noise" in _got["ab"]["ts_peaks"].columns
+              and "signal_to_noise" in _got["ab"]["peaks"].columns,
+              list(_got["ab"]["ts_peaks"].columns))
         check("run_pooled_batches forwards the residual knobs too",
               _got["ab"]["residual"] == _SS.RESIDUAL_DEFAULT
               and _got["ab"]["residual_k_max"] == _SS.RESIDUAL_K_MAX,

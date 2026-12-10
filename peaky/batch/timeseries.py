@@ -33,7 +33,15 @@ import pandas as pd
 from peaky.assignment import ledger as L
 from peaky.batch import traces as TR
 
-__version__ = "0.3.2"  # flatness labels a row (ts_disposition) and never tiers it, on the
+__version__ = "0.5.4"  # 0.5.4: stamping_frame(stripped=): the pool isotopologue gate's stripped lines as observed iso_child rows of their parents; 0.5.3: annotate_peaks stamps a shallow copy (whole columns set; Copy-on-Write); collapse_peak_matches orders on its key columns only; 0.5.2 flag_sidelobe_channels: its working frame carries no attrs (not copied into the per-row frames)
+                       # 0.5.1: a same-spectrum pair asks for a clump cut only >= CLUMP_MIN_SEP_HWHM (2.0) model HWHM apart
+                       #   (closer: one ion read twice, the picker does not deconvolve), on any instrument
+                       # 0.5.0: observable_ids splits multi-ion clumps (split_same_sample_clumps, CLUMP_*): an observable
+                       #   holds two resolved picks of one spectrum in <= 2 % of its spectra; units need not nest bins
+                       # 0.4.1: observable_ids: no observable wider than one FWHM (OBSERVABLE_MAX_FWHM; wide groups split
+                       #   at their largest bin boundary); tol_ppm required
+                       # 0.4.0: + observable_ids / observable_gap_ppm: the gap rule at max(tol, 0.4 HWHM) of the width model;
+                       # 0.3.2: flatness labels a row (ts_disposition) and never tiers it, on the
                        # di-bromide / CO3 channels too (apply_timeseries has no demote switch);
                        # 0.3.1: the general flat demote removed; 0.3.0: predicted diagnostic
                        # satellites in the batch stamp (stamp_source, track coherence);
@@ -146,11 +154,12 @@ def collapse_peak_matches(peaks: pd.DataFrame, *, log=None) -> pd.DataFrame:
             asc.append(True)                       # deterministic final tie-break
     if rank:
         # mergesort == stable, so unmatched peaks (all-NaN scores) keep their order
-        order = d.sort_values(rank, ascending=asc, kind="mergesort",
-                              na_position="last").index.to_numpy()
+        # sorted on the rank columns alone (the order depends on the keys only): no copy of the whole frame
+        order = d[rank].sort_values(rank, ascending=asc, kind="mergesort",
+                                    na_position="last").index.to_numpy()
     else:
         order = np.arange(len(d))
-    lost = d.iloc[order].duplicated(subset=key, keep="first").to_numpy()
+    lost = d[key].iloc[order].duplicated(subset=key, keep="first").to_numpy()
     out = d.iloc[np.sort(order[~lost])].reset_index(drop=True)
     if log:
         log(f"[ts] collapsed {int(lost.sum())} match-expanded row(s) -> "
@@ -162,6 +171,275 @@ def collapse_peak_matches(peaks: pd.DataFrame, *, log=None) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # matrix construction
 # ---------------------------------------------------------------------------
+def _gap_rule(peaks: pd.DataFrame, tol_ppm: float, gap_ppm, mz_col, height_col,
+              sample_col, max_span=None, clump_hwhm=None) -> np.ndarray:
+    """The gap rule shared by `bin_ids` and `observable_ids`: sort the kept rows
+    by m/z and start a new group wherever the step to the next m/z exceeds the
+    gap -- `tol_ppm`, or, when `gap_ppm` is given, `gap_ppm(m)` (an array of
+    ppm gaps at the lower m/z of each step). With `max_span` (a function of m/z
+    giving the widest a group may be, in Th) a group wider than that at its
+    centre is then split at its largest internal step that is also a `tol_ppm`
+    bin boundary, recursively, until every piece fits or is a single bin
+    (`_split_wide`). With `clump_hwhm` (a function of m/z giving the model's
+    HWHM in Th) a group holding two RESOLVED picks of one spectrum in more
+    than a rare share of its spectra is then split into ions
+    (`split_same_sample_clumps`), bin boundaries or not. Dropped rows get -1."""
+    n = len(peaks)
+    out = np.full(n, -1, dtype=np.int64)
+    if n == 0:
+        return out
+    d = peaks[[sample_col, mz_col, height_col]]
+    idx = np.flatnonzero(d.notna().all(axis=1).to_numpy())
+    if len(idx) == 0:
+        return out
+    mz = d[mz_col].to_numpy()[idx]           # native dtype: the same arithmetic
+    order = np.argsort(mz, kind="mergesort")  # as the matrix's sorted column
+    ms = mz[order]
+    b = np.zeros(len(ms), dtype=np.int64)
+    if len(ms) > 1:
+        gaps = np.diff(ms) / ms[:-1] * 1e6
+        thr = tol_ppm if gap_ppm is None else gap_ppm(np.asarray(ms[:-1], dtype=float))
+        brk = gaps > thr
+        if max_span is not None:
+            _split_wide(np.asarray(ms, dtype=float), gaps, brk, tol_ppm, max_span)
+        if clump_hwhm is not None:
+            codes = pd.factorize(d[sample_col].to_numpy()[idx][order])[0]
+            msf = np.asarray(ms, dtype=float)
+            with np.errstate(invalid="ignore", over="ignore"):
+                hw = np.asarray(clump_hwhm(msf), dtype=float)
+            split_same_sample_clumps(msf, codes, hw, brk)
+        b[1:] = np.cumsum(brk)
+    out[idx[order]] = b
+    return out
+
+
+def _split_wide(ms: np.ndarray, gaps: np.ndarray, brk: np.ndarray, tol_ppm: float,
+                max_span) -> None:
+    """Split, in place (`brk`, one flag per step between sorted rows), every
+    group wider than `max_span(centre)` Th at its largest internal step in ppm
+    that exceeds `tol_ppm` (a bin boundary: this rule never cuts inside a bin),
+    recursively, until each piece fits or holds no such step (one bin: never
+    split). Ties go to the first step. Pure arithmetic on the sorted m/z."""
+    n = len(ms)
+    starts = np.r_[0, np.flatnonzero(brk) + 1]
+    ends = np.r_[starts[1:] - 1, n - 1]
+    cen = 0.5 * (ms[starts] + ms[ends])
+    with np.errstate(invalid="ignore", over="ignore"):
+        cap = np.asarray(max_span(cen), dtype=float)
+    wide = np.flatnonzero(np.isfinite(cap) & (cap > 0) & (ms[ends] - ms[starts] > cap))
+    if not len(wide):
+        return
+    eligible = gaps > tol_ppm
+    for g in wide:
+        stack = [(int(starts[g]), int(ends[g]))]
+        while stack:
+            lo, hi = stack.pop()
+            if hi <= lo:
+                continue
+            c = float(np.asarray(max_span(np.array([0.5 * (ms[lo] + ms[hi])])), dtype=float)[0])
+            if not (np.isfinite(c) and c > 0) or ms[hi] - ms[lo] <= c:
+                continue
+            cand = eligible[lo:hi]
+            if not cand.any():
+                continue                     # one tol_ppm bin: this rule leaves it whole
+            k = lo + int(np.argmax(np.where(cand, gaps[lo:hi], -np.inf)))
+            brk[k] = True
+            stack.append((k + 1, hi))
+            stack.append((lo, k))
+
+
+#: Multi-ion clumps (sampling module note, OBSERVABLES: CLUMPS ARE SPLIT INTO IONS). An observable
+#: may hold two RESOLVED picks (>= CLUMP_MIN_SEP_HWHM, 2.0 model HWHM, apart) of one spectrum in at
+#: most this share of the spectra it is present in; above it, it is split into ions. On a TOF
+#: campaign batch the share per observable is bimodal (measured at the 0.4 HWHM fit floor: of
+#: 1,018 observables with any such spectrum, 460 hold it in > 20 % of their spectra -- clumps of
+#: 2-5 resolved ions -- and 292 in < 2 %: a picker's occasional split of one ion).
+CLUMP_MAX_SHARE = 0.02
+#: ... and a cut is made only where it separates at least this many same-spectrum pairs ...
+CLUMP_MIN_PAIRS = 2
+#: ... and only where it divides two ions, not one ion whose centroid drifts: the two sides must
+#: co-occur in their spectra at least this share of what independent presence predicts (one
+#: drifting ion cut in two gives sides that exclude each other: an Orbitrap ion read in 1,292
+#: spectra, 28 of them with a second pick, cut at the max-count step, gave sides in 704 and 609
+#: spectra co-occurring in 28 against 332 expected, 0.08; two ions read side by side give ~1.0) ...
+CLUMP_MIN_COOCCUR = 0.5
+#: ... or where the pooled m/z has a valley (two ions that take turns co-occur little): the picks
+#: within +-CLUMP_VALLEY_HWHM model HWHM of the cut at most this share of the densest such window
+#: on either side, each of which holds >= CLUMP_VALLEY_MIN_MODE picks (fewer: no density to read)
+CLUMP_VALLEY_FRAC = 1.0 / 3.0
+CLUMP_VALLEY_HWHM = 0.1
+CLUMP_VALLEY_MIN_MODE = 10
+#: Two picks of one spectrum count as two RESOLVED IONS -- a pair that may ask for a cut, here
+#: and in the merge (assign_batch.align) -- only when they lie at least this many model HWHM
+#: apart (2026-11-14; any instrument). The picker does not
+#: deconvolve: two equal Gaussians closer than ~1.7 HWHM give ONE maximum, so a closer pair is
+#: not two ions the picker resolved but one ion read twice. Measured on an Orbitrap campaign
+#: batch at the 0.4 HWHM fit floor: of the cut pairs, 63 % sat < 1.7 HWHM apart (median 1.45,
+#: some 0.57-0.9) at near-equal heights (median ratio 0.85), 2.1-4.6 ppm apart, clustered at
+#: m/z 250-280 and 400-410 and present in every one of its 1,991 spectra -- an axis / segment
+#: artefact, not two ions. Closer pairs are left to the fit floor (they never justify a split).
+CLUMP_MIN_SEP_HWHM = 2.0
+
+
+def split_same_sample_clumps(ms: np.ndarray, codes: np.ndarray, hwhm: np.ndarray, brk: np.ndarray, *,
+                             max_share: float = CLUMP_MAX_SHARE, min_pairs: int = CLUMP_MIN_PAIRS,
+                             min_sep_hwhm: float = CLUMP_MIN_SEP_HWHM) -> int:
+    """Split, in place (`brk`: one flag per step between the ascending `ms`, True =
+    a group boundary), every group that holds two RESOLVED picks of one spectrum
+    in more than `max_share` of the spectra it holds (and in >= `min_pairs` of
+    them) into ions. `codes` is each row's spectrum (any integer code), `hwhm`
+    the width model's HWHM at each row, in Th. Two picks of one spectrum are
+    two RESOLVED ions when they lie >= `min_sep_hwhm` (CLUMP_MIN_SEP_HWHM, 2.0)
+    model HWHM apart: the picker does not deconvolve, and two equal peaks
+    closer than ~1.7 HWHM give one maximum, so a closer pair is one ion read
+    twice (an axis or segment artefact on an Orbitrap) and never asks for a
+    cut.
+
+    Per group, each pick and the nearest pick of its spectrum at least
+    `min_sep_hwhm` HWHM above it (`_resolved_pairs`) form a pair that wants a
+    cut between them. The cut tried is a step separating the most such pairs
+    (they all lie between two ions when the group is two ions). It is made only
+    where it divides two ions: when some such step has sides co-occurring in
+    their spectra at >= CLUMP_MIN_COOCCUR of what independent presence
+    predicts, the cut is the step whose sides co-occur best (then the lowest
+    pooled density, picks within +-CLUMP_VALLEY_HWHM HWHM, then the largest
+    step); when none does, the lowest-density step, and only if it sits in a
+    valley of the pooled m/z (<= CLUMP_VALLEY_FRAC of the densest window on
+    either side: two ions that take turns co-occur little). A cut through one
+    ion whose centroid drifts gives sides that exclude each other
+    and no valley: refused, and the group stays whole (its ions overlap in m/z
+    over the batch; no m/z cut separates them). Each piece is judged again,
+    recursively, until no piece holds such pairs in more than `max_share` of
+    its spectra, no cut separates `min_pairs`, or the cut is refused. Pieces
+    are contiguous in m/z, so units stay disjoint m/z intervals; they need not
+    respect any `tol_ppm` bin boundary (a 6 ppm bin that chains several ions
+    is split). Returns the number of cuts made."""
+    n = len(ms)
+    if n < 2:
+        return 0
+    ms = np.asarray(ms, dtype=float)
+    codes = np.asarray(codes)
+    hw = np.asarray(hwhm, dtype=float)
+    gid = np.r_[0, np.cumsum(brk)]
+    a, b = _resolved_pairs(ms, codes, gid, hw, float(min_sep_hwhm))
+    if not len(a):
+        return 0
+    pg = gid[a]
+    cand = np.unique(pg)
+    made = 0
+    starts = np.r_[0, np.flatnonzero(brk) + 1]
+    ends = np.r_[starts[1:] - 1, n - 1]
+    order_pg = np.argsort(pg, kind="mergesort")
+    a_s, b_s, pg_s = a[order_pg], b[order_pg], pg[order_pg]
+    for g in cand:
+        lo_i, hi_i = np.searchsorted(pg_s, [g, g + 1])
+        stack = [(int(starts[g]), int(ends[g]), a_s[lo_i:hi_i], b_s[lo_i:hi_i])]
+        while stack:
+            lo, hi, pa, pb = stack.pop()
+            if hi <= lo or not len(pa):
+                continue
+            n_multi = len(np.unique(codes[pa]))
+            n_sp = len(np.unique(codes[lo:hi + 1]))
+            if n_multi < min_pairs or n_multi <= max_share * n_sp:
+                continue
+            diff = np.zeros(hi - lo + 2, dtype=np.int64)
+            np.add.at(diff, pa - lo, 1)
+            np.add.at(diff, pb - lo, -1)
+            cnt = np.cumsum(diff)[: hi - lo]          # cut k (between k and k+1), k = lo .. hi-1
+            top = int(cnt.max())
+            if top < min_pairs:
+                continue
+            ks = np.flatnonzero(cnt == top) + lo
+            seg = ms[lo:hi + 1]
+            cut = 0.5 * (ms[ks] + ms[ks + 1])
+            w = CLUMP_VALLEY_HWHM * hw[ks]
+            dens = (np.searchsorted(seg, cut + w, "right") - np.searchsorted(seg, cut - w, "left"))
+            steps = (ms[ks + 1] - ms[ks]) / ms[ks]
+            co = _cooccurrence(codes[lo:hi + 1], ks - lo)
+            if co.max() >= CLUMP_MIN_COOCCUR:
+                # two ions read side by side: the cut whose sides co-occur best, then the lowest
+                # density, then the largest step
+                j = int(np.lexsort((-steps, dens, -co))[0])
+            else:
+                # no cut whose sides co-occur: only a valley of the pooled m/z can place one
+                j = int(np.lexsort((-steps, dens))[0])
+                if not _in_valley(ms, hw, lo, int(ks[j]), hi, int(dens[j])):
+                    continue
+            k = int(ks[j])
+            brk[k] = True
+            made += 1
+            left = (pb <= k)
+            right = (pa > k)
+            stack.append((k + 1, hi, pa[right], pb[right]))
+            stack.append((lo, k, pa[left], pb[left]))
+    return made
+
+
+def _resolved_pairs(ms, codes, gid, hw, min_sep_hwhm: float):
+    """The same-spectrum pairs that ask for a cut: each pick of a group with
+    the NEAREST pick of its spectrum in that group lying >= `min_sep_hwhm` x
+    its HWHM above it. Returns (a, b), positions in the ascending `ms`, a < b.
+    Nearest-at-the-bar rather than the next pick: a pick closer than the bar
+    between two ions (one ion read twice beside a neighbour) does not hide the
+    two ions' pair. Vectorised over rows, one step per pick of the longest
+    spectrum block."""
+    n = len(ms)
+    o = np.lexsort((np.arange(n), codes, gid))      # by group, spectrum, then m/z
+    g_o, c_o = gid[o], codes[o]
+    new = np.r_[True, (g_o[1:] != g_o[:-1]) | (c_o[1:] != c_o[:-1])]
+    bid = np.cumsum(new) - 1
+    size = np.bincount(bid)
+    v = ms[o]
+    with np.errstate(invalid="ignore"):
+        thr = min_sep_hwhm * hw[o]
+    partner = np.full(n, -1, dtype=np.int64)
+    pending = np.flatnonzero(size[bid] >= 2)
+    k = 1
+    while len(pending):
+        j = pending + k
+        inb = j < n
+        pending, j = pending[inb], j[inb]
+        same = bid[j] == bid[pending]
+        pending, j = pending[same], j[same]
+        with np.errstate(invalid="ignore"):
+            ok = (v[j] - v[pending]) >= thr[pending]
+        partner[pending[ok]] = j[ok]
+        pending = pending[~ok]
+        k += 1
+    has = np.flatnonzero(partner >= 0)
+    return o[has], o[partner[has]]
+
+
+def _cooccurrence(c: np.ndarray, ks: np.ndarray) -> np.ndarray:
+    """For cuts after positions `ks` of a piece whose rows (in m/z order) belong to
+    spectra `c`: the spectra holding both sides over what independent presence of
+    the two sides predicts, n_both * n / (n_left * n_right)."""
+    codes_u, inv = np.unique(c, return_inverse=True)
+    n = len(c)
+    first = np.full(len(codes_u), n, dtype=np.int64)
+    last = np.full(len(codes_u), -1, dtype=np.int64)
+    np.minimum.at(first, inv, np.arange(n))
+    np.maximum.at(last, inv, np.arange(n))
+    n_sp = len(codes_u)
+    n_l = np.cumsum(np.bincount(first, minlength=n))[ks]          # spectra with a row at <= k
+    n_r = n_sp - np.cumsum(np.bincount(last, minlength=n))[ks]    # spectra with a row at > k
+    both = n_l + n_r - n_sp
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = both * n_sp / (n_l * n_r)
+    return np.where((n_l > 0) & (n_r > 0), out, 0.0)
+
+
+def _in_valley(ms, hw, lo: int, k: int, hi: int, n_at_cut: int) -> bool:
+    """Is the cut between rows k and k+1 of the piece lo..hi in a valley of the
+    pooled m/z: its +-CLUMP_VALLEY_HWHM window holds <= CLUMP_VALLEY_FRAC of the
+    densest such window on either side (each >= CLUMP_VALLEY_MIN_MODE picks)?"""
+    seg = ms[lo:hi + 1]
+    w = CLUMP_VALLEY_HWHM * hw[lo:hi + 1]
+    win = np.searchsorted(seg, seg + w, "right") - np.searchsorted(seg, seg - w, "left")
+    mode = min(int(win[: k - lo + 1].max()), int(win[k - lo + 1:].max()))
+    return mode >= CLUMP_VALLEY_MIN_MODE and n_at_cut <= CLUMP_VALLEY_FRAC * mode
+
+
 def bin_ids(peaks: pd.DataFrame, *, tol_ppm: float = DEFAULT_TOL_PPM,
             mz_col="mz", height_col="height", sample_col="sample_item_id") -> np.ndarray:
     """The m/z bin of every ROW of `peaks`, by the gap rule `build_matrix` pivots
@@ -177,23 +455,90 @@ def bin_ids(peaks: pd.DataFrame, *, tol_ppm: float = DEFAULT_TOL_PPM,
     `assign_batch.run` (sampling.residual_universe) reads the per-peak stamp
     and the per-sample heights off the long table, bin by bin, at a fraction
     of the dense matrix's memory."""
-    n = len(peaks)
-    out = np.full(n, -1, dtype=np.int64)
-    if n == 0:
-        return out
-    d = peaks[[sample_col, mz_col, height_col]]
-    idx = np.flatnonzero(d.notna().all(axis=1).to_numpy())
-    if len(idx) == 0:
-        return out
-    mz = d[mz_col].to_numpy()[idx]           # native dtype: the same arithmetic
-    order = np.argsort(mz, kind="mergesort")  # as the matrix's sorted column
-    ms = mz[order]
-    b = np.zeros(len(ms), dtype=np.int64)
-    if len(ms) > 1:
-        gaps = np.diff(ms) / ms[:-1] * 1e6
-        b[1:] = np.cumsum(gaps > tol_ppm)
-    out[idx[order]] = b
-    return out
+    return _gap_rule(peaks, tol_ppm, None, mz_col, height_col, sample_col)
+
+
+def _coerce_resolution(resolution):
+    """A chem.resolution.Resolution from a model, its `as_dict` record (as
+    batch_summary['resolution'] holds it: FWHM in Th = coef * m**exponent +
+    offset) or a constant resolving power."""
+    from peaky.chem.resolution import Resolution
+    if isinstance(resolution, Resolution):
+        return resolution
+    if isinstance(resolution, dict):
+        return Resolution.from_dict(resolution)
+    return Resolution.coerce(float(resolution))
+
+
+#: the widest an observable may be, in FWHM of the width model at its centre (sampling module
+#: note, OBSERVABLES): the pairwise gap (0.4 HWHM = 0.2 FWHM between NEIGHBOURS) does not bound a
+#: group, because neighbours chain -- on a TOF campaign batch 261 observables were wider than
+#: 0.5 Th (the widest 21 Th, 479 bins) and 813 (18.7 %) wider than 2 FWHM. One resolution element
+#: is the most that can still be one ion read in many spectra.
+OBSERVABLE_MAX_FWHM = 1.0
+
+
+def observable_gap_ppm(mz, resolution, *, tol_ppm: float) -> np.ndarray:
+    """The observable gap at `mz`, in ppm: max(tol_ppm, FIT_FLOOR_HWHM (0.4) x
+    the HWHM of the width model there). Where the model gives no positive
+    width, the tolerance."""
+    from peaky.chem.resolution import FIT_FLOOR_HWHM
+    res = _coerce_resolution(resolution)
+    m = np.asarray(mz, dtype=float)
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        fwhm = float(res.coef) * m ** float(res.exponent) + float(res.offset)
+        floor = FIT_FLOOR_HWHM * 0.5 * fwhm / m * 1e6
+    floor = np.where(np.isfinite(floor) & (floor > 0), floor, 0.0)
+    return np.maximum(float(tol_ppm), floor)
+
+
+def observable_fwhm(mz, resolution) -> np.ndarray:
+    """The width model's FWHM at `mz`, in Th (NaN where it is not positive)."""
+    res = _coerce_resolution(resolution)
+    m = np.asarray(mz, dtype=float)
+    with np.errstate(invalid="ignore", over="ignore"):
+        fw = float(res.coef) * m ** float(res.exponent) + float(res.offset)
+    return np.where(np.isfinite(fw) & (fw > 0), fw, np.nan)
+
+
+def observable_ids(peaks: pd.DataFrame, *, resolution=None, tol_ppm: float,
+                   mz_col="mz", height_col="height", sample_col="sample_item_id",
+                   split_clumps: bool = True) -> np.ndarray:
+    """The OBSERVABLE of every row of `peaks` (sampling module note, OBSERVABLES):
+    `bin_ids`' gap rule with the gap at max(`tol_ppm`, 0.4 x HWHM(m)) from the
+    batch's measured peak-width model (`resolution`: a chem.resolution.Resolution,
+    its `as_dict` record -- batch_summary['resolution'], FWHM in Th, NOT a
+    resolving power -- or a constant resolving power). Below 0.4 HWHM two picked
+    peaks are one observable whatever the fit (Cubison & Jimenez 2015), so a
+    TOF ion whose centroid wanders +-13 ppm between spectra at R ~ 7 700 (0.4
+    HWHM = 26 ppm at m/z 200) is one observable where 6 ppm bins make several;
+    on an Orbitrap 0.4 HWHM is ~1-2 ppm and the tolerance binds, so the
+    observables ARE the bins. Numbered 0.. in ascending m/z; a dropped row is
+    -1. With `resolution` None this is `bin_ids` exactly.
+
+    No observable is wider than one resolution element (`OBSERVABLE_MAX_FWHM`):
+    the gap is pairwise, and a crowded stretch of peaks each within 0.4 HWHM of
+    the next chains into one group many FWHM wide (on a TOF campaign batch up
+    to 21 Th). A group wider than FWHM(m) at its centre is split at its largest
+    internal step that is also a `tol_ppm` bin boundary, recursively, until
+    every piece spans <= FWHM(m); a piece that is one `tol_ppm` bin is not
+    split by this rule. Then (`split_clumps`, default on) a group holding two
+    RESOLVED picks of one spectrum (>= CLUMP_MIN_SEP_HWHM, 2.0 model HWHM,
+    apart) in more than CLUMP_MAX_SHARE of its spectra
+    is cut into ions wherever a cut divides two ions
+    (`split_same_sample_clumps`), bin boundary or not: the units no longer
+    nest `tol_ppm` bins (sampling module note, CLUMPS ARE SPLIT INTO IONS).
+    `split_clumps=False` reproduces the units before that rule. `tol_ppm` is
+    required: it must be the batch's binning tolerance
+    (sampling.BATCH_TOL_PPM)."""
+    if resolution is None:
+        return bin_ids(peaks, tol_ppm=tol_ppm, mz_col=mz_col, height_col=height_col,
+                       sample_col=sample_col)
+    res = _coerce_resolution(resolution)
+    return _gap_rule(peaks, tol_ppm, lambda m: observable_gap_ppm(m, res, tol_ppm=tol_ppm),
+                     mz_col, height_col, sample_col,
+                     max_span=lambda m: OBSERVABLE_MAX_FWHM * observable_fwhm(m, res),
+                     clump_hwhm=(lambda m: 0.5 * observable_fwhm(m, res)) if split_clumps else None)
 
 
 def build_matrix(peaks: pd.DataFrame, *, tol_ppm: float = DEFAULT_TOL_PPM,
@@ -269,6 +614,7 @@ def flag_sidelobe_channels(merged: pd.DataFrame, ts_peaks: pd.DataFrame, *,
         return {"suspect": 0, "checked": 0, "demoted": 0}
 
     ts = ts_peaks[["sample_item_id", "mz", "height"]].dropna().sort_values("mz")
+    ts.attrs = {}               # not deep-copied into the per-row frames below (a batch's run record)
     tmz = ts["mz"].to_numpy(dtype=float)
     # saturating parents: m/z bins whose MEDIAN height clears min_parent
     med = ts.assign(_r=ts["mz"].round(3)).groupby("_r")["height"].median()
@@ -366,7 +712,7 @@ def flag_sidelobe_channels(merged: pd.DataFrame, ts_peaks: pd.DataFrame, *,
 
 def _consensus_offsets(n_ions: int, ion: np.ndarray, signed: np.ndarray,
                        height: np.ndarray, halfwin: np.ndarray, *,
-                       anchor_margin: float = ANCHOR_MARGIN) -> np.ndarray:
+                       anchor_margin: float = ANCHOR_MARGIN, offtrack: dict | None = None) -> np.ndarray:
     """Per-ion systematic raw-vs-ledger m/z offset, returned as an array indexed by
     ledger-ion position (0.0 for ions with no candidate).
 
@@ -393,6 +739,21 @@ def _consensus_offsets(n_ions: int, ion: np.ndarray, signed: np.ndarray,
       ``anchor_margin`` x brighter. Where no candidate sits within ``halfwin`` of
       the ledger mass there is nothing to anchor to and the brightest track wins
       outright (the C18H30O6 case this whole stage exists for).
+
+    OFF-TRACK GUARD (`offtrack`, Orbitrap-class batches; the non-analyte rules): {"theo": per-ion offset of
+    the THEORETICAL ion m/z from the ledger m/z (Da, NaN = no formula), "elig": the largest
+    distance from theory a track may sit at (Da: max(half a FWHM, 3 sigma)), "split": the
+    track-splitting gap (Da: half a FWHM)}. The candidates are split into tracks at the
+    smaller of `halfwin` and `split` FIRST (two centroids further apart than half a line width
+    are two peaks); each whole track is then judged by its height-weighted mean against
+    theory. The brightest eligible track wins (the theory-holding track keeps it unless one
+    `anchor_margin` x brighter); the candidates of ineligible tracks are not the ion's
+    (`offtrack["drop"]`, per input candidate); with no eligible track the ion stamps nothing
+    (`offtrack["none"][ion] = True`). A brighter track 4-11 ppm away is a different, resolved
+    line on a 180k Orbitrap. Single linkage at half a FWHM can chain two dense lines about one
+    FWHM apart into one track; a REJECTED track that still holds a candidate near theory is
+    re-split (`_resplit_tracks`: at gaps of a few sigma, else at a density valley) and its parts
+    judged, so the line at theory is not stranded.
     """
     out = np.zeros(n_ions, dtype=float)
     if not len(ion):
@@ -402,9 +763,42 @@ def _consensus_offsets(n_ions: int, ion: np.ndarray, signed: np.ndarray,
     h_s = np.clip(np.nan_to_num(h_s, nan=0.0), 0.0, None)
     starts = np.flatnonzero(np.r_[True, i_s[1:] != i_s[:-1]])
     ends = np.r_[starts[1:], len(i_s)]
+    ot = offtrack
     for s, e in zip(starts, ends):
         o, h = o_s[s:e], h_s[s:e]
         w = halfwin[i_s[s]]
+        th = el = np.nan
+        if ot is not None:
+            th, el = ot["theo"][i_s[s]], ot["elig"][i_s[s]]
+        if np.isfinite(th):
+            # the off-track guard: split the candidates into tracks at half a FWHM FIRST (two
+            # centroids further apart are two lines), then judge each whole track by its
+            # height-weighted mean against theory; a line is kept or left whole, never cut
+            gw = min(w, ot["split"][i_s[s]])
+            ts_ = np.r_[0, np.flatnonzero(np.diff(o) > gw) + 1]
+            te_ = np.r_[ts_[1:], len(o)]
+            ts_, te_ = _resplit_tracks(o, h, ts_, te_, th, el, ot["resplit"][i_s[s]], ot["vbin"][i_s[s]])
+            br = np.maximum.reduceat(h, ts_)
+            ws = np.add.reduceat(h, ts_)
+            wm = np.array([float(np.average(o[a:z], weights=h[a:z])) if ws[t] > 0 else float(np.mean(o[a:z]))
+                           for t, (a, z) in enumerate(zip(ts_, te_))])
+            ok_t = np.abs(wm - th) <= el
+            if not ok_t.any():
+                ot["none"][i_s[s]] = True
+                ot["drop"][order[s:e]] = True
+                out[i_s[s]] = float(th)
+                continue
+            b = int(np.argmax(np.where(ok_t, br, -np.inf)))
+            j = int(np.argmin(np.abs(o - th)))
+            c0 = int(np.searchsorted(ts_, j, side="right") - 1)
+            if ok_t[c0] and b != c0 and br[b] <= anchor_margin * br[c0]:
+                b = c0
+            out[i_s[s]] = float(wm[b])
+            ot["track_ppm"][i_s[s]] = out[i_s[s]] - th
+            # the candidates of the ineligible tracks are not this ion's (left unknown, not dup)
+            tr = np.searchsorted(ts_, np.arange(len(o)), side="right") - 1
+            ot["drop"][order[s:e]] = ~ok_t[tr]
+            continue
         if len(o) == 1:
             out[i_s[s]] = o[0]
             continue
@@ -431,7 +825,8 @@ def _consensus_offsets(n_ions: int, ion: np.ndarray, signed: np.ndarray,
 
 def _resolve_one_to_one(peaks: pd.DataFrame, ok: np.ndarray, near: np.ndarray,
                         signed: np.ndarray, n_ions: int, halfwin: np.ndarray,
-                        sample_col: str, height_col: str, *, consensus: bool = True
+                        sample_col: str, height_col: str, *, consensus: bool = True,
+                        offtrack: dict | None = None
                         ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Reduce the many-to-one mass match to ONE peak per (sample, ledger ion).
 
@@ -463,9 +858,21 @@ def _resolve_one_to_one(peaks: pd.DataFrame, ok: np.ndarray, near: np.ndarray,
         h = np.nan_to_num(h, nan=-np.inf)
     else:
         h = np.zeros(len(pos), dtype=float)
-    cons = (_consensus_offsets(n_ions, ion, off, h, halfwin) if consensus
+    if offtrack is not None:
+        offtrack["drop"] = np.zeros(len(ion), dtype=bool)
+    cons = (_consensus_offsets(n_ions, ion, off, h, halfwin, offtrack=offtrack) if consensus
             else np.zeros(n_ions, dtype=float))
     d = np.abs(off - cons[ion])          # distance from the ion's consensus m/z
+    if offtrack is not None and consensus:
+        # the off-track guard: candidates of an ineligible track (or of an ion with none) are
+        # not the ion's peaks -- left unknown, not dup
+        drop = offtrack["drop"]
+        if drop.any():
+            keep = ~drop
+            pos, ion, off, h, d = pos[keep], ion[keep], off[keep], h[keep], d[keep]
+            samp = samp[keep]
+            if not len(pos):
+                return np.zeros(len(peaks), bool), np.zeros(len(peaks), bool), cons
     # sort within each (sample, ion) group: nearest first, then brightest, then
     # first-seen. np.lexsort applies the LAST key as primary.
     order = np.lexsort((pos, -h, d, ion, samp))
@@ -621,8 +1028,32 @@ def recentre_ledger(merged: pd.DataFrame, ts_peaks: pd.DataFrame | None = None, 
 _TIER_RANK_TRACE = {"Assigned": 2, "Candidate": 1}
 
 
+#: `collapse_trace_labels(label_order=)`: 'files' ranks the labels on one trace by the merged row's
+#: n_files (all files of its cluster) first; 'vote' ranks them as the merge's vote (assign_batch._vote)
+#: ranks ions, from the winning ion's own figures align writes on the row (VOTE_ORDER_COLUMNS)
+TRACE_LABEL_ORDERS = ("files", "vote")
+#: the vote's ion keys in the vote's order: a regular reading before an ion-only one, the evidence
+#: class, the files carrying the ion, the files where it is Assigned, its best ion_score (all
+#: descending), then the ion's text (ascending)
+VOTE_ORDER_COLUMNS = ("win_regular", "win_vote_class", "n_files_ion", "win_n_assigned", "win_best_ion",
+                      "win_ion")
+#: the most `label_differs` entries `collapse_trace_labels` records under 'vote'
+LABEL_DIFFERS_MAX = 200
+
+
+def _trace_label(merged: pd.DataFrame, i: int) -> str:
+    """One merged row's label for the 'vote' record: '<win_ion> <adduct>' (ion formula, adduct);
+    a missing column or an empty cell is written '?'."""
+    def cell(col):
+        if col not in merged.columns:
+            return "?"
+        v = merged[col].iat[i]
+        return "?" if v is None or (isinstance(v, float) and np.isnan(v)) or str(v) == "" else str(v)
+    return f"{cell('win_ion')} {cell('adduct')}"
+
+
 def collapse_trace_labels(merged: pd.DataFrame, *, tol_ppm: float = DEFAULT_TOL_PPM,
-                          log=print) -> dict:
+                          log=print, label_order: str = "files") -> dict:
     """Rows whose trace centres fall within `tol_ppm` of each other are competing
     labels for ONE ion (in place). Adds `trace_id` (gap-cluster of `mz_trace`) and
     `trace_role`: 'single' (alone on its trace), 'winner' (the label kept), or
@@ -640,11 +1071,34 @@ def collapse_trace_labels(merged: pd.DataFrame, *, tol_ppm: float = DEFAULT_TOL_
     the score ordering picked the reference-list label in 4 of the 4 same-file,
     same-tier ties where exactly one label was on the list. Nothing is dropped:
     collapsed rows stay in the ledger, flagged, exactly like `dup_candidate`
-    peaks."""
+    peaks.
+
+    `label_order` (TRACE_LABEL_ORDERS): 'files' (the default) is the order above, n_files
+    first; 'vote' ranks by the vote's own ion keys in the vote's order (VOTE_ORDER_COLUMNS;
+    a missing number ranks last), then tier, score, proximity and m/z as above. Without
+    those columns 'vote' falls back to 'files'; the returned `trace_label_order` says
+    which order ran.
+
+    When 'vote' ran (not on the fall-back), the returned dict also records where the two
+    orders disagree; the winner is still the vote's, the record only reports. For each
+    multi-label trace the row the 'files' order would have kept is ranked as above;
+    `n_label_differs` counts the traces where it is not the kept row, `label_differs` lists
+    at most LABEL_DIFFERS_MAX (200) of them in ascending m/z, each `{trace_id, mz_trace,
+    kept, files_order}` (`mz_trace` = the kept row's trace m/z rounded to 4 decimals; the two
+    labels as '<win_ion> <adduct>', read from the merged columns `win_ion` (the ion formula)
+    and `adduct`, a missing column or empty cell written '?'), and
+    `label_differs_truncated` is true when more traces differ than are listed. Under
+    'files' none of these keys is present."""
+    if label_order not in TRACE_LABEL_ORDERS:
+        raise ValueError(f"trace label order {label_order!r}: one of {TRACE_LABEL_ORDERS}")
     n = len(merged)
     merged["trace_id"] = -1
     merged["trace_role"] = TRACE_SINGLE
-    out = {"n_traces": 0, "n_collapsed": 0, "n_multi_label_traces": 0}
+    by_vote = label_order == "vote" and set(VOTE_ORDER_COLUMNS) <= set(merged.columns)
+    out = {"n_traces": 0, "n_collapsed": 0, "n_multi_label_traces": 0,
+           "trace_label_order": "vote" if by_vote else "files"}
+    if by_vote:
+        out.update(n_label_differs=0, label_differs=[], label_differs_truncated=False)
     if n == 0 or "mz_trace" not in merged.columns:
         return out
     mzt = pd.to_numeric(merged["mz_trace"], errors="coerce").to_numpy(dtype=float)
@@ -670,21 +1124,47 @@ def collapse_trace_labels(merged: pd.DataFrame, *, tol_ppm: float = DEFAULT_TOL_
                                errors="coerce").fillna(0).to_numpy())
     sc = pd.to_numeric(merged.get("ion_score", pd.Series(0.0, index=merged.index)),
                        errors="coerce").fillna(0).to_numpy()
+    if by_vote:
+        # the vote's keys, most significant LAST (lexsort): descending numbers with a missing
+        # one last, then the ion's text ascending (a missing text last)
+        vk = [-pd.to_numeric(merged[c], errors="coerce").astype(float).fillna(-np.inf).to_numpy()
+              for c in VOTE_ORDER_COLUMNS[:-1]]
+        txt = merged["win_ion"].astype(object)
+        codes, _u = pd.factorize(txt.where(txt.notna(), None), sort=True)
+        vk.append(np.where(codes < 0, len(_u), codes))
+        vote_keys = vk[::-1]          # ion text (least significant of the vote) ... win_regular (most)
     multi = 0
+    differs: list = []
     for t in np.unique(tid):
         rows = order[tid == t]
         if len(rows) < 2:
             continue
         multi += 1
         # lexsort: last key is primary -- n_files, tier, ion_score, then proximity
-        # to the trace centre, then the row's m/z (deterministic).
-        k = np.lexsort((mzt[rows], off[rows], -sc[rows], -tr[rows], -nf[rows]))
+        # to the trace centre, then the row's m/z (deterministic). 'vote': the vote's
+        # keys first, then tier, ion_score, proximity and m/z.
+        if by_vote:
+            k = np.lexsort((mzt[rows], off[rows], -sc[rows], -tr[rows], *[v[rows] for v in vote_keys]))
+        else:
+            k = np.lexsort((mzt[rows], off[rows], -sc[rows], -tr[rows], -nf[rows]))
         win = rows[k[0]]
         role[rows] = TRACE_COLLAPSED
         role[win] = TRACE_WINNER
+        if by_vote:
+            # record only: the row the 'files' order would have kept (its own ranking, above)
+            fw = rows[np.lexsort((mzt[rows], off[rows], -sc[rows], -tr[rows], -nf[rows]))[0]]
+            if fw != win:
+                differs.append((float(mzt[win]), int(t), int(win), int(fw)))
     merged["trace_role"] = role
     out.update(n_traces=int(len(np.unique(tid))), n_collapsed=int((role == TRACE_COLLAPSED).sum()),
                n_multi_label_traces=int(multi))
+    if by_vote:
+        differs.sort()
+        out.update(n_label_differs=len(differs),
+                   label_differs=[{"trace_id": t, "mz_trace": round(m, 4),
+                                   "kept": _trace_label(merged, w), "files_order": _trace_label(merged, f)}
+                                  for m, t, w, f in differs[:LABEL_DIFFERS_MAX]],
+                   label_differs_truncated=len(differs) > LABEL_DIFFERS_MAX)
     if log and out["n_collapsed"]:
         log(f"[traces] {out['n_collapsed']} competing label(s) collapsed: {n} ledger rows "
             f"sit on {out['n_traces']} traces ({multi} traces carried more than one label)")
@@ -1050,7 +1530,7 @@ def predicted_satellite_rows(stamp: pd.DataFrame, *, tol_ppm: float = DEFAULT_TO
 def stamping_frame(merged: pd.DataFrame,
                    identified: pd.DataFrame | None, *,
                    tol_ppm: float = DEFAULT_TOL_PPM, mz_floor_da: float = 1.5e-3,
-                   predict_satellites: bool = True) -> pd.DataFrame:
+                   predict_satellites: bool = True, stripped: pd.DataFrame | None = None) -> pd.DataFrame:
     """Union frame for `annotate_peaks`: the merged ANALYTE ledger plus one row
     per identified NON-analyte ion, so the parquet stamp distinguishes
     'identified non-analyte' (reagent ladder, isotope satellites, artifacts)
@@ -1076,7 +1556,13 @@ def stamping_frame(merged: pd.DataFrame,
     will use). `stamp_id` / `parent_stamp_id` link a predicted row to its parent
     for the intensity gate; `iso_rel` is its predicted height relative to the
     parent. `predict_satellites=False` restores the observed-only stamp. The
-    frame's `.attrs['predicted_satellites']` carries the prediction counts."""
+    frame's `.attrs['predicted_satellites']` carries the prediction counts.
+
+    `stripped` (mz, role, ion_formula, iso_label; iso_checks.stripped_aux_rows): the
+    lines the pool's isotopologue gate took off the merged ledger, each its own
+    observed iso_child row of its parent at its own m/z (not pooled with the per-file
+    rows), so the post-strip stamp still names them -- an M+4 line beyond the
+    predicted satellites' reach included."""
     stamp = merged.copy()
     # trace-level reconciliation (recentre_ledger / collapse_trace_labels): stamp
     # from each ion's TRACE CENTRE, not the merge anchor, and never from a
@@ -1123,6 +1609,12 @@ def stamping_frame(merged: pd.DataFrame,
                     start = i
         if aux:
             stamp = pd.concat([stamp, pd.DataFrame(aux)], ignore_index=True)
+    if stripped is not None and len(stripped):
+        st = pd.DataFrame({"mz": pd.to_numeric(stripped["mz"], errors="coerce").astype(float).to_numpy(),
+                           "role": "iso_child", "ion_formula": stripped["ion_formula"].to_numpy(dtype=object),
+                           "iso_label": stripped["iso_label"].to_numpy(dtype=object),
+                           "stamp_source": STAMP_OBSERVED})
+        stamp = pd.concat([stamp, st[np.isfinite(st["mz"])]], ignore_index=True)
     # A merged reading NO per-file ledger holds -- a batch-level re-read on the
     # merged frame (cleanup.relabel_reagent_n_adducts, prefer_amine_over_ammonium,
     # a known-species lock) -- has no per-file ion to borrow, so the modal lookup
@@ -1328,6 +1820,137 @@ def _predicted_track_table(led: pd.DataFrame, pos_pred: np.ndarray, near_pred: n
     })[PRED_TRACK_COLS]
 
 
+OFFTRACK_FWHM = 0.5     # a track further than half a FWHM from theory is another line
+RESPLIT_SIGMA = 3.0     # a rejected track is re-split at gaps wider than 3 sigma of the measured scatter ...
+RESPLIT_FWHM = 0.1      # ... (or 0.1 FWHM with no measured scatter), and density valleys are read in bins of
+                        # max(sigma, 0.1 FWHM)
+VALLEY_FRAC = 0.5       # a valley splits a track where its density is <= half the lower of its two flanking peaks
+RESPLIT_MIN_SHARE = 0.1  # a re-split counts only if its part at theory holds >= 10 % of the track's
+RESPLIT_MIN_N = 5        # ... and >= 5 candidates: the sparse tail of ONE line is not a second line
+
+
+def _wmean(o, h):
+    return float(np.average(o, weights=h)) if h.sum() > 0 else float(np.mean(o))
+
+
+def _valley_cut(o, h, th, vbin):
+    """Index into sorted offsets `o` at which a density valley separates the cluster at theory
+    from the rest of one track, or None (no valley: one line). Counts per `vbin` bin; the valley is
+    the emptiest bin between the theory-side peak and the far peak, accepted when it holds <=
+    VALLEY_FRAC x the lower of the two peaks."""
+    if len(o) < 6 or vbin <= 0:
+        return None
+    edges = np.arange(o[0], o[-1] + vbin, vbin)
+    if len(edges) < 4:
+        return None
+    cnt, _ = np.histogram(o, bins=edges)
+    k_th = int(np.clip(np.searchsorted(edges, th) - 1, 0, len(cnt) - 1))
+    lo = max(k_th - 1, 0)
+    k_peak_th = lo + int(np.argmax(cnt[lo:k_th + 2]))
+    far = _wmean(o, h)
+    if far >= th:
+        rng = range(k_peak_th + 1, len(cnt))
+    else:
+        rng = range(0, k_peak_th)
+    rng = list(rng)
+    if len(rng) < 2:
+        return None
+    k_far = rng[int(np.argmax(cnt[rng]))]
+    a, b = sorted((k_peak_th, k_far))
+    if b - a < 2:
+        return None
+    k_v = a + 1 + int(np.argmin(cnt[a + 1:b]))
+    if cnt[k_v] > VALLEY_FRAC * min(cnt[k_peak_th], cnt[k_far]):
+        return None
+    cut = edges[k_v] + 0.5 * vbin
+    i = int(np.searchsorted(o, cut))
+    return i if 0 < i < len(o) else None
+
+
+def _resplit_tracks(o, h, ts_, te_, th, el, gap, vbin):
+    """Tracks after re-splitting every track that is REJECTED (weighted mean beyond `el`) but holds
+    a candidate within `el` of theory: first at gaps wider than `gap` (a few sigma of the measured
+    scatter), then, if no sub-track is eligible, at a density valley (`_valley_cut`). Single linkage
+    at half a FWHM chains two dense lines about one FWHM apart through their tails; this separates
+    the line at theory without cutting any single line."""
+    S, E = [], []
+    for a, z in zip(ts_, te_):
+        oo, hh = o[a:z], h[a:z]
+        if abs(_wmean(oo, hh) - th) <= el or not (np.abs(oo - th) <= el).any() or z - a < 2:
+            S.append(a)
+            E.append(z)
+            continue
+        cuts = list(np.flatnonzero(np.diff(oo) > gap) + 1) if gap > 0 else []
+        segs = list(zip([0] + cuts, cuts + [len(oo)]))
+        def _supported(sg):
+            n_ok = sum(y - x for x, y in sg if abs(_wmean(oo[x:y], hh[x:y]) - th) <= el)
+            return n_ok >= max(RESPLIT_MIN_N, RESPLIT_MIN_SHARE * len(oo))
+        if not _supported(segs):
+            c = _valley_cut(oo, hh, th, vbin)
+            segs = [(0, c), (c, len(oo))] if c is not None else [(0, len(oo))]
+            if not _supported(segs):
+                segs = [(0, len(oo))]
+        for x, y in segs:
+            S.append(a + x)
+            E.append(a + y)
+    return np.asarray(S, dtype=np.int64), np.asarray(E, dtype=np.int64)
+OFFTRACK_SIGMA = 3.0    # ... or than 3 sigma of the batch's measured scatter, whichever is wider
+
+
+def _offtrack_arrays(led1: pd.DataFrame, lmz1: np.ndarray, offtrack: dict, win1=None) -> dict:
+    """Per-ion arrays of the off-track guard (`_consensus_offsets`): theory offsets for the
+    merged analyte rows with an ion formula (M0 stamp rows), their eligibility and split gaps."""
+    from peaky.chem import chemistry as C
+    res = offtrack.get("resolution")
+    sig = offtrack.get("sigma_ppm")
+    sig = float(sig) if sig is not None and np.isfinite(float(sig)) else 0.0   # unmeasured scatter: FWHM only
+    n = len(lmz1)
+    win1 = np.full(n, np.inf) if win1 is None else np.asarray(win1, dtype=float)
+    theo = np.full(n, np.nan)
+    src = (led1["stamp_source"].astype(str).to_numpy() if "stamp_source" in led1.columns
+           else np.full(n, STAMP_M0))
+    fml = led1["ion_formula"].to_numpy() if "ion_formula" in led1.columns else np.full(n, None, object)
+    for k in range(n):
+        f = fml[k]
+        if src[k] != STAMP_M0 or not isinstance(f, str) or not f:
+            continue
+        ch = f.count("+") - f.count("-")
+        try:
+            m = C.ion_mass(f.rstrip("+-"), ch)
+        except Exception:  # noqa: BLE001 -- an unparsable formula: no guard for this row
+            continue
+        # guarded only where theory lies inside the row's own stamping window: a formula
+        # whose ion mass is further from the anchor than that is not this line's reading
+        if np.isfinite(m) and m > 0 and abs(m - lmz1[k]) <= win1[k]:
+            theo[k] = m - lmz1[k]
+    fw = (float(res.coef) * np.power(lmz1, float(res.exponent)) + float(getattr(res, "offset", 0.0) or 0.0)
+          if res is not None else lmz1 * 1e-5)
+    sig_da = sig * 1e-6 * lmz1
+    return {"theo": theo, "elig": np.maximum(OFFTRACK_FWHM * fw, OFFTRACK_SIGMA * sig_da),
+            "split": OFFTRACK_FWHM * fw,
+            "resplit": np.where(sig_da > 0, RESPLIT_SIGMA * sig_da, RESPLIT_FWHM * fw),
+            "vbin": np.maximum(sig_da, RESPLIT_FWHM * fw),
+            "none": np.zeros(n, dtype=bool), "track_ppm": np.full(n, np.nan)}
+
+
+def _offtrack_table(led1: pd.DataFrame, lmz1: np.ndarray, ot: dict) -> pd.DataFrame:
+    """tables/stamp_offtrack.csv: every guarded row whose ledger anchor or winning track sits
+    away from theory, or that has no eligible track."""
+    k = np.isfinite(ot["theo"])
+    t = pd.DataFrame({"neutral_formula": led1["neutral_formula"].to_numpy()[k] if "neutral_formula" in led1 else None,
+                      "adduct": led1["adduct"].to_numpy()[k] if "adduct" in led1 else None,
+                      "ion_formula": led1["ion_formula"].to_numpy()[k],
+                      "mz_ledger": lmz1[k], "mz_theory": lmz1[k] + ot["theo"][k],
+                      "anchor_ppm": -ot["theo"][k] / (lmz1[k] + ot["theo"][k]) * 1e6,
+                      "track_ppm": ot["track_ppm"][k] / (lmz1[k] + ot["theo"][k]) * 1e6,
+                      "elig_ppm": ot["elig"][k] / lmz1[k] * 1e6, "no_eligible_track": ot["none"][k]})
+    flag = t.no_eligible_track | (t.anchor_ppm.abs() > t.elig_ppm)
+    t["note"] = np.where(t.no_eligible_track & (t.anchor_ppm.abs() > t.elig_ppm),
+                         "formula's line absent near theory (anchor off theory); row kept",
+                         np.where(t.no_eligible_track, "no track within half a FWHM of theory; row kept", ""))
+    return t[flag | (t.track_ppm.abs() > 1.0)].reset_index(drop=True)
+
+
 def annotate_peaks(peaks: pd.DataFrame, ledger: pd.DataFrame, *,
                    tol_ppm: float = DEFAULT_TOL_PPM, mz_floor_da: float = 1.5e-3,
                    mz_col: str = "mz", sample_col: str = "sample_item_id",
@@ -1337,7 +1960,7 @@ def annotate_peaks(peaks: pd.DataFrame, ledger: pd.DataFrame, *,
                    pred_track_min_n: int = PRED_TRACK_MIN_N,
                    pred_track_min_share: float = PRED_TRACK_MIN_SHARE,
                    stats: dict | None = None, tracks: dict | None = None,
-                   time_col: str = "datetime_utc") -> pd.DataFrame:
+                   time_col: str = "datetime_utc", offtrack: dict | None = None) -> pd.DataFrame:
     """Stamp every time-series peak with the assigned formula/channel of the nearest
     ledger ion within tolerance. Returns a COPY of ``peaks`` with these added columns:
 
@@ -1445,7 +2068,10 @@ def annotate_peaks(peaks: pd.DataFrame, ledger: pd.DataFrame, *,
     (PRED_TRACK_COLS: samples judged / passed, pass share, judged, kept, peaks
     stamped) -- the batch writes it as tables/predicted_satellites.csv.
     """
-    out = peaks.copy()
+    # a shallow copy: the stamp only sets whole columns, and under Copy-on-Write a column set on
+    # `out` never reaches `peaks` (a stamped series is a full-size frame; a deep copy per stamp
+    # was one more series alive at every stamp and re-stamp)
+    out = peaks.copy(deep=False)
     n = len(out)
     nf = np.full(n, None, dtype=object)
     ad = np.full(n, None, dtype=object)
@@ -1513,9 +2139,13 @@ def annotate_peaks(peaks: pd.DataFrame, ledger: pd.DataFrame, *,
                     # so two tracks separated by more than that stay resolved as
                     # separate modes
                     halfwin = np.maximum(lmz1 * ltol1 * 1e-6, mz_floor_da) / 3.0
+                    ot1 = _offtrack_arrays(led.iloc[pos1], lmz1, offtrack,
+                                           np.maximum(lmz1 * ltol1 * 1e-6, mz_floor_da)) if (offtrack and tracks is None) else None
                     ok1, dup1, _cons = _resolve_one_to_one(
                         out, ok1, nr1, sg1, len(lmz1), halfwin,
-                        sample_col, height_col, consensus=consensus)
+                        sample_col, height_col, consensus=consensus, offtrack=ot1)
+                    if ot1 is not None and stats is not None:
+                        stats["offtrack"] = _offtrack_table(led.iloc[pos1], lmz1, ot1)
                     dup[dup1] = True
                 ok[ok1] = True
                 near[ok1] = pos1[nr1[ok1]]

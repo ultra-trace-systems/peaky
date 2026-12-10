@@ -23,13 +23,16 @@ from peaky.assignment import evidence as EV
 from peaky.assignment import ledger as L
 from peaky.assignment.levels import competitors as CP
 from peaky.assignment.levels import decide as DC
+from peaky.assignment.levels import lines as LN
 from peaky.assignment.levels import lists as LS
+from peaky.assignment.levels import naming as NM
 from peaky.assignment.levels import scale as SC
 from peaky.assignment.levels import source as SRC
 from peaky.assignment.levels import space as SP
 from peaky.assignment.levels import split as SPL
 from peaky.chem import chemistry as C
 from peaky.chem.resolution import Resolution
+from tests.universe_fixtures import uv_from_lists
 
 ACTIVE = [["contaminants_keller2008", "2008.2"], ["monoterpene_hom_kang2024", "2024.2"]]
 #: how the two lists were activated on the batches: one always, one by a keyword in the dataset name
@@ -115,6 +118,8 @@ def _case(rows, run="nitrate", *, merged=(), per_file=(), ts=None, protected=(),
     S = DC.Prepared(name="t", P=P, comps=cm, pf=pf, ctx=ctx, lists=lists, ts=None, tol_ppm=1.0, pol=R["pol"],
                     run_classes=DC.run_classes_of(R["engine"]), below={}, alien=frozenset(alien), arm=False,
                     skip_m0=frozenset(), gate=gate, lead_by={})
+    # the name universe -- here every formula the run's lists name is one compound
+    S.uv = uv_from_lists(lists, P["neutral_formula"])
     res = DC.inpass(S, partners)
     texts = DC.inpass_texts(S, res)
     lv = DC.relevel(S, res)
@@ -143,7 +148,7 @@ NO_PARENT_TS = _ts({}, extra=(300.0,))
 
 def test_dipea_nh4_admissible_through_ys_urea_ion_under_another_reading_is_the_open_amine_default():
     r = _one(DIPEA, "uronium", ts=NO_PARENT_TS, **DIPEA_Y_ION)
-    assert r.evidence_level == "4b" and r.claim == "ion" and not r.split_pinned
+    assert r.evidence_level == "4c" and r.claim == "ion" and not r.split_pinned
     assert r.split_how == (
         "amine default (NH4 reading unconfirmed: C8H16 [M+NH4]+ -- parent channels absent) [NH4 admissibility rule: "
         "Y's uronium adduct ion is present under another reading: C8H16 -- urea cluster m/z 173.1648 as C8H16 "
@@ -157,8 +162,10 @@ def test_dipea_nh4_admissible_through_ys_urea_ion_under_another_reading_is_the_o
 
 
 def test_dipea_mutant_without_ys_ion_the_nh4_reading_is_inadmissible_and_the_name_lifts_it_to_3c():
-    r = _one(DIPEA, "uronium", ts=NO_PARENT_TS)
+    r = _one(dict(DIPEA, **C13), "uronium", ts=NO_PARENT_TS)       # 3c builds on 4a (an own 13C line)
     assert r.evidence_level == "3c" and r.split_pinned
+    r0 = _one(DIPEA, "uronium", ts=NO_PARENT_TS)          # since 0.13.0: without the line, 3c on 4b
+    assert r0.evidence_level == "3c" and r0.rung_base == "4b"
     # Y's [M+H]+ lies below the scan: only the urea cluster is testable, and it is absent
     assert r.split_how == ("NH4 reading inadmissible: no uronium adduct of Y (C8H16 [M+NH4]+ -- no uronium adduct ion "
                            "of Y present (merged + per-file ledgers): urea cluster m/z 173.16 in scan, absent, [M+H]+ "
@@ -169,7 +176,7 @@ TBA = dict(neutral_formula="C12H27N", adduct="[M+H]+")
 
 
 def test_tba_nh4_inadmissible_pins_the_split_and_a_named_entry_makes_it_3c():
-    r = _one(TBA, "uronium", ts=NO_PARENT_TS)
+    r = _one(dict(TBA, **C13), "uronium", ts=NO_PARENT_TS)          # 3c builds on 4a
     assert r.evidence_level == "3c" and r.claim == "identified"
     assert r.split_how == (
         "NH4 reading inadmissible: no uronium adduct of Y (C12H24 [M+NH4]+ -- no uronium adduct ion of Y present "
@@ -178,9 +185,9 @@ def test_tba_nh4_inadmissible_pins_the_split_and_a_named_entry_makes_it_3c():
     assert r.named_list == "reflist:contaminants_keller2008 = TBA" and r.nh4_gate == "NH4 inadmissible"
     assert r.nh4_inadmissible.endswith("(gate: presence-reread)")
     assert "NH4 reading inadmissible" in _kinds(r)
-    assert r.would_lift == "level 2 (MS2 / standards) is not automatic"
-    assert r.evidence.startswith("3c (split pinned + named context-list entry) · ion: unique in the calibrated window"
-                                 " · split: PINNED -- NH4 reading inadmissible")
+    assert r.would_lift == "level 2 (MS2 / standards) is not automatic; " + DC.LIFT_SPLIT_FACT    # an isotope-only 3c
+    assert r.evidence.startswith("3c (ion confirmed by a measured line, split by exclusion + one compound for the formula in the universe, named by a lifting source) · ion: unique in the calibrated window"
+                                 "; own lines in band: 13C · split: PINNED -- NH4 reading inadmissible")
 
 
 def test_tba_mutant_ys_protonated_ion_in_the_run_opens_the_split():
@@ -189,7 +196,7 @@ def test_tba_mutant_ys_protonated_ion_in_the_run_opens_the_split():
     with no trace to confirm it the gate does not keep it, and an [M+H]+ with an
     admissible NH4 reading is open -- 4b, the name not used."""
     r = _one(TBA, "uronium", ts=NO_PARENT_TS, merged=[("C12H24", "[M+H]+")])
-    assert r.evidence_level == "4b" and not r.split_pinned
+    assert r.evidence_level == "4c" and not r.split_pinned
     assert r.nh4_gate == "amine default"
     assert r.split_how == "amine default (NH4 reading unconfirmed: C12H24 [M+NH4]+ -- parent flat, adduct unconfirmable)"
     assert r.nh4_admissible == "C12H24: uronium adduct ion present: [M+H]+ m/z 169.1951 as C12H24 [M+H]+ (merged)"
@@ -206,8 +213,10 @@ def test_c12h23n_nh4_inadmissible_with_an_own_13c_line_is_4a():
     assert r.split_how.startswith("NH4 reading inadmissible: no uronium adduct of Y (C12H20 [M+NH4]+ -- no uronium "
                                   "adduct ion of Y present (merged + per-file ledgers): [M+H]+ m/z 165.16 in scan, "
                                   "absent, urea cluster m/z 225.20 in scan, absent); only decomposition")
-    assert r.positive_fact == "own in-band isotope line(s) 13C (C of the neutral)"
-    assert r.would_lift == "3c needs a NAMED context-list entry naming the neutral"
+    assert r.positive_fact == "ion: own in-band isotope line(s) 13C (C of the neutral)"
+    # the rule's own 3c text (the universe built from the run's lists knows no compound for it)
+    assert r.would_lift == ("3c needs exactly one compound for the formula, named by a lifting source: no compound "
+                            "known for the formula; " + DC.LIFT_SPLIT_FACT)
 
 
 def test_c12h23n_mutant_without_the_13c_line_is_4b():
@@ -227,7 +236,7 @@ def _tracking_ts(Y, *, track=True):
 def test_gate_keep_leaves_the_amine_reading_open_and_contested(x, y):
     r = _one(dict(neutral_formula=x, adduct="[M+H]+"), "uronium", ts=_tracking_ts(y),
              per_file=[(y, "[M+(CH4N2O)H]+")])
-    assert r.evidence_level == "4b" and not r.split_pinned
+    assert r.evidence_level == "4c" and not r.split_pinned
     assert r.nh4_gate == "NH4 kept"
     # a hydrocarbon Y is weak (cleanup.nh4_weak_neutral): kept, but its tracking pins nothing
     assert r.split_how.startswith(f"NH4 reading kept by the amine gate: {y} [M+NH4]+ (tracks its own [M+H]+/urea "
@@ -244,7 +253,7 @@ def test_gate_keep_mutants(x, y):
     reading is inadmissible and the split pins."""
     r = _one(dict(neutral_formula=x, adduct="[M+H]+"), "uronium", ts=_tracking_ts(y, track=False),
              per_file=[(y, "[M+(CH4N2O)H]+")])
-    assert r.nh4_gate == "amine default" and not r.split_pinned and r.evidence_level == "4b"
+    assert r.nh4_gate == "amine default" and not r.split_pinned and r.evidence_level == "4c"
     r = _one(dict(neutral_formula=x, adduct="[M+H]+"), "uronium", ts=_tracking_ts(y))
     assert r.nh4_gate == "NH4 inadmissible" and r.split_pinned
 
@@ -255,7 +264,7 @@ C8H17N = dict(neutral_formula="C8H17N", adduct="[M+H]+", **C13)
 def test_c8h17n_amine_default_is_open_even_with_an_own_13c_line():
     r = _one(C8H17N, "uronium", ts=NO_PARENT_TS, merged=[("C9H18N2O", "[M+H]+")],
              per_file=[("C8H14", "[M+(CH4N2O)H]+")])
-    assert r.evidence_level == "4b" and r.nh4_gate == "amine default"
+    assert r.evidence_level == "4c" and r.nh4_gate == "amine default"
     assert r.split_how.startswith("amine default (NH4 reading unconfirmed: C8H14 [M+NH4]+ -- parent channels absent) "
                                   "[NH4 admissibility rule: Y's uronium adduct ion is present under another reading: "
                                   "C8H14 -- urea cluster m/z 171.1492 as ")
@@ -274,7 +283,7 @@ SILOX_Y_ION = [("C16H48O8Si8", "[M+(CH4N2O)H]+")]
 
 def test_siloxane_nh4_reading_is_kept_by_the_si_exception_when_admissible():
     r = _one(SILOX, "uronium", ts=NO_PARENT_TS, per_file=SILOX_Y_ION)
-    assert r.nh4_gate == "NH4 kept" and not r.split_pinned and r.evidence_level == "4b"
+    assert r.nh4_gate == "NH4 kept" and not r.split_pinned and r.evidence_level == "4c"
     assert "(Si (siloxane NH4 adducts are real))" in r.split_how
 
 
@@ -303,9 +312,9 @@ def test_siloxane_lowconf_with_a_veto_is_still_5b():
 @pytest.mark.parametrize("neutral,name", [("C16H32O2", "Palmitic acid"), ("C18H36O2", "Stearic acid"),
                                           ("C18H34O2", "Oleic acid")])
 def test_fatty_acids_protonated_are_3c_with_the_mode_flag(neutral, name):
-    r = _one(dict(neutral_formula=neutral, adduct="[M+H]+"), "uronium", ts=NO_PARENT_TS)
+    r = _one(dict(neutral_formula=neutral, adduct="[M+H]+", **C13), "uronium", ts=NO_PARENT_TS)   # on 4a
     assert r.evidence_level == "3c" and r.split_how == "only decomposition"
-    assert r.evidence.startswith("3c (split pinned + named context-list entry) [FLAG: every named entry's source "
+    assert r.evidence.startswith("3c (ion confirmed by a measured line, split by exclusion + one compound for the formula in the universe, named by a lifting source) [FLAG: every named entry's source "
                                  "mode contradicts this run (MODE CONTRADICTS); flag only, not a block] · ")
     assert name.lower() in r.named_list.lower()
     assert "MODE CONTRADICTS: entry recorded in ESI-, this run is ESI+" in r.named_mode_flag
@@ -315,14 +324,14 @@ def test_fatty_acids_protonated_are_3c_with_the_mode_flag(neutral, name):
 
 
 def test_fatty_acid_mutant_on_its_own_polarity_carries_no_flag():
-    r = _one(dict(neutral_formula="C16H32O2", adduct="[M-H]-"), "nitrate")
+    r = _one(dict(neutral_formula="C16H32O2", adduct="[M-H]-", **C13), "nitrate")
     assert r.evidence_level == "3c" and r.named_mode_flag == "" and "[FLAG" not in r.evidence
     assert "3c name: mode contradicts" not in _kinds(r)
 
 
 @pytest.mark.parametrize("neutral,name", [("C10H10O4", "Dimethyl phthalate"), ("C11H16O2", "BHA")])
 def test_esi_plus_entries_deprotonated_are_3c_with_the_mode_flag(neutral, name):
-    r = _one(dict(neutral_formula=neutral, adduct="[M-H]-"), "nitrate")
+    r = _one(dict(neutral_formula=neutral, adduct="[M-H]-", **C13), "nitrate")
     assert r.evidence_level == "3c"
     assert f"reflist:contaminants_keller2008 = {name} [MODE CONTRADICTS: entry recorded in ESI+, this run is " \
            f"ESI-]" in r.named_list
@@ -331,7 +340,7 @@ def test_esi_plus_entries_deprotonated_are_3c_with_the_mode_flag(neutral, name):
 
 @pytest.mark.parametrize("neutral", ["C10H10O4", "C11H16O2"])
 def test_esi_plus_entry_mutant_protonated_on_a_positive_run_is_unflagged(neutral):
-    r = _one(dict(neutral_formula=neutral, adduct="[M+H]+"), "uronium", ts=NO_PARENT_TS)
+    r = _one(dict(neutral_formula=neutral, adduct="[M+H]+", **C13), "uronium", ts=NO_PARENT_TS)
     assert r.evidence_level == "3c" and r.named_mode_flag == ""
 
 
@@ -339,7 +348,7 @@ TFA_NO3 = dict(neutral_formula="C2HF3O2", adduct="[M+NO3]-")
 
 
 def test_tfa_nitrate_cluster_is_3c_with_the_ion_form_flag():
-    r = _one(TFA_NO3, "nitrate")
+    r = _one(dict(TFA_NO3, **C13), "nitrate")                      # 3c builds on 4a
     assert r.evidence_level == "3c" and r.split_how == "only decomposition"
     assert r.named_list == ("reflist:contaminants_keller2008 = Trifluoroacetic acid, TFA (anion) [ion form differs: "
                             "entry = the anion [M-H]-, this pair = [M+NO3]-]")
@@ -348,15 +357,18 @@ def test_tfa_nitrate_cluster_is_3c_with_the_ion_form_flag():
 
 
 def test_tfa_mutant_the_anion_itself_carries_no_ion_form_flag():
-    r = _one(dict(TFA_NO3, adduct="[M-H]-"), "nitrate")
+    r = _one(dict(TFA_NO3, adduct="[M-H]-", **C13), "nitrate")
     assert r.evidence_level == "3c" and r.named_mode_flag == ""
 
 
 # =========================================================================== the context window
 @pytest.mark.parametrize("neutral,name,other", [("C6H5NO3", "nitrophenol", "C6H4"),
                                                 ("C6H5NO4", "nitrocatechol", "C6H4O")])
-def test_nitroaromatics_are_3c_pinned_only_by_the_context_window(neutral, name, other):
-    r = _one(dict(neutral_formula=neutral, adduct="[M-H]-"), "nitrate")
+def test_nitroaromatics_are_3c_pinned_only_by_the_context_window(neutral, name, other, monkeypatch):
+    from peaky.assignment.levels import citations as CI          # a registry name needs a citation for 3c
+    for f in ("C6H5NO3", "C6H5NO4"):
+        monkeypatch.setitem(CI.REGISTRY_CITATIONS, ("nitroaromatic", f), "test citation")
+    r = _one(dict(neutral_formula=neutral, adduct="[M-H]-", **C13), "nitrate")      # 3c on 4a
     assert r.evidence_level == "3c" and r.named_list == f"registry:nitroaromatic = {name}"
     assert r.split_how.startswith(f"only decomposition [pinned only by the context window: {other} [M+NO3]- ((H+X)/C=")
     assert r.window_only.startswith(f"{other} [M+NO3]- ((H+X)/C=")
@@ -365,9 +377,12 @@ def test_nitroaromatics_are_3c_pinned_only_by_the_context_window(neutral, name, 
 
 
 @pytest.mark.parametrize("neutral", ["C6H5NO3", "C6H5NO4"])
-def test_nitroaromatic_mutant_a_wider_window_opens_the_split(neutral):
+def test_nitroaromatic_mutant_a_wider_window_opens_the_split(neutral, monkeypatch):
+    from peaky.assignment.levels import citations as CI          # a registry name needs a citation for 3c
+    for f in ("C6H5NO3", "C6H5NO4"):
+        monkeypatch.setitem(CI.REGISTRY_CITATIONS, ("nitroaromatic", f), "test citation")
     r = _one(dict(neutral_formula=neutral, adduct="[M-H]-"), "nitrate", context="combustion")
-    assert not r.split_pinned and r.evidence_level == "4b"
+    assert not r.split_pinned and r.evidence_level == "4c"
     assert "named list (not used: split open): registry:nitroaromatic" in r.tags
 
 
@@ -376,7 +391,7 @@ DMF = dict(neutral_formula="C3H7NO", adduct="[M+(CH4N2O)H]+")
 
 def test_urea_cluster_and_the_protonated_x_plus_urea_isobar_admitted_over_the_window():
     r = _one(DMF, "uronium", ts=NO_PARENT_TS)
-    assert r.evidence_level == "4b" and not r.split_pinned
+    assert r.evidence_level == "4c" and not r.split_pinned
     assert r.window_isobar == "C4H11N3O2 [M+H]+ (X+urea; window (H+X)/C=2.75 out of (0.4, 2.6))"
     assert "[X+reagent isobar admitted over the context window: C4H11N3O2 [M+H]+ (X+urea; window" in r.split_how
     assert "X+reagent isobar admitted over the window" in _kinds(r)
@@ -398,7 +413,7 @@ BR_CLUSTER = dict(neutral_formula="C4H6O4", adduct="[M+Br]-", **C13)
 @pytest.mark.parametrize("X,n_c", [("C4H6O4", 4), ("C3H4O4", 3)])
 def test_bromide_cluster_and_the_deprotonated_x_plus_hbr_isobar_admitted_over_the_window(X, n_c):
     r = _one(dict(BR_CLUSTER, neutral_formula=X), "nitrate")
-    assert r.evidence_level == "4b" and not r.split_pinned
+    assert r.evidence_level == "4c" and not r.split_pinned
     Y = C.format_formula({**C.parse_formula(X), "H": C.parse_formula(X)["H"] + 1, "Br": 1})
     isobar = f"{Y} [M-H]- (X+HBr; window Br in neutral needs C>=5 (got C={n_c}); likely reagent alias)"
     assert r.window_isobar == isobar
@@ -419,7 +434,7 @@ def test_bromide_cluster_mutant_without_the_hbr_isobar_the_window_pins_it(monkey
 def test_bromide_cluster_contrast_with_c5_the_x_plus_hbr_reading_is_an_ordinary_decomposition():
     """C >= 5: the X+HBr reading passes the window, so it is a full decomposition (open), with no isobar note."""
     r = _one(dict(BR_CLUSTER, neutral_formula="C5H8O4"), "nitrate")
-    assert r.evidence_level == "4b" and not r.split_pinned and r.window_isobar == ""
+    assert r.evidence_level == "4c" and not r.split_pinned and r.window_isobar == ""
     assert r.split_how == "2 decompositions: C5H9BrO4 [M-H]-; C5H8O4 [M+Br]-"
 
 
@@ -438,7 +453,7 @@ def test_c11_deprotonated_pinned_only_by_the_side_channel_lock_is_4a():
 def test_c11_mutant_formate_unlocked_opens_the_split(monkeypatch):
     monkeypatch.setattr(EV, "UNLOCKED", frozenset({"formate"}))
     r = _one(C11, "nitrate")
-    assert not r.split_pinned and r.evidence_level == "4b"
+    assert not r.split_pinned and r.evidence_level == "4c"
     assert "C10H14O3 [M+CHO2]-" in r.split_how
 
 
@@ -451,13 +466,13 @@ def test_a_chlorinated_acid_names_the_locked_chloride_channel_that_would_open_it
     assert r.split_how == ("only decomposition; side channels locked (acetate, chloride, formate would open it: "
                            "formate: C9H15ClO2 [M+CHO2]-; acetate: C8H13ClO2 [M+C2H3O2]-; chloride: C10H16O4 [M+Cl]-)")
     assert "chloride would open the split (locked)" in _kinds(r)
-    assert r.positive_fact == "own in-band isotope line(s) 37Cl (Cl of the neutral)"
+    assert r.positive_fact == "ion: own in-band isotope line(s) 37Cl (Cl of the neutral)"
 
 
 def test_chloride_mutant_unlocked_opens_the_split(monkeypatch):
     monkeypatch.setattr(EV, "UNLOCKED", frozenset({"chloride"}))
     r = _one(CHLORO, "nitrate")
-    assert not r.split_pinned and r.evidence_level == "4b" and r.chloride_open == ""
+    assert not r.split_pinned and r.evidence_level == "4c" and r.chloride_open == ""
     assert "C10H16O4 [M+Cl]-" in r.split_how
 
 
@@ -469,14 +484,15 @@ def test_the_15n_label_pins_the_split_and_is_the_positive_fact():
     r = _one(LABEL, "nitrate")
     assert r.evidence_level == "4a" and r.split_pinned
     assert r.split_how == "label (the ion carries the reagent's ^N)"
-    assert r.positive_fact == "15N label"
+    assert r.positive_fact == "split: 15N label" and r.fact_family == "split"
+    assert r.evidence.startswith("4a (split measured) · ") and DC.LIFT_SPLIT_FACT not in r.would_lift
 
 
 def test_label_mutants():
     """The 14N cluster of the same neutral carries no label; a label twin that
     vetoes the reading rejects it; an alien pair (rule K) loses the label pin."""
     r = _one(dict(LABEL, adduct="[M+NO3]-"), "nitrate")
-    assert r.positive_fact == "" and r.evidence_level == "4b"
+    assert r.positive_fact == "" and r.evidence_level == "4c"
     r = _one(dict(LABEL, label_veto=True), "nitrate")
     assert r.evidence_level == "5b" and r.would_lift == "refuted: label_veto"
     r = _one(LABEL, "nitrate", alien=[("C10H16O4", "[M+^NO3]-")])
@@ -564,7 +580,7 @@ def test_an_other_source_partner_on_an_open_split_anchor_is_not_counted():
     assert mid.evidence_level == "5a" and int(mid.n_series_excl) == 0 and mid.competitors_left == "C7H18O5 [M-H]-"
     for anchor in (OPEN_CHAIN[0], OPEN_CHAIN[2]):
         r = out.loc[anchor]
-        assert not r.split_pinned and r.evidence_level == "4b"
+        assert not r.split_pinned and r.evidence_level == "4c"
         assert r.split_how.startswith("2 decompositions: ")
         assert "other-source route (protonation) not counted: this ion's own split is open" in r.tags.split(" | ")
         assert r.anchor_kind == "none" and r.inpass_why != "routes"
@@ -589,13 +605,13 @@ def test_a_committed_nh4_whose_amine_is_valence_impossible_is_kept_pinned_and_it
     assert r.split_how == ("NH4 adduct kept by the amine gate: amine C6H17NO4 valence-impossible (kept unconfirmed; "
                            "no time series: nothing can be confirmed)")
     assert r.nh4_gate_detail.startswith("C6H14O4: amine-impossible (amine C6H17NO4 valence-impossible")
-    assert r.positive_fact.startswith("own in-band isotope line(s) 13C")
+    assert r.positive_fact.startswith("ion: own in-band isotope line(s) 13C")
 
 
 def test_valence_impossible_mutant_a_neutral_whose_amine_is_possible_is_the_open_amine_default():
     """A weak X (C6H12O, one O) whose amine is possible: the open amine default."""
     r = _one(dict(neutral_formula="C6H12O", adduct="[M+NH4]+", **C13), "uronium", ts=None)
-    assert r.evidence_level == "4b" and not r.split_pinned and r.nh4_gate == "amine default"
+    assert r.evidence_level == "4c" and not r.split_pinned and r.nh4_gate == "amine default"
     assert r.split_how == ("amine default (NH4 reading unconfirmed: no time series: nothing can be confirmed; the "
                            "engine's gate reads this ion as C6H15NO [M+H]+)")
 
@@ -606,7 +622,7 @@ def test_a_multifunctional_neutral_whose_amine_is_possible_keeps_its_nh4_reading
     side = _one(dict(neutral_formula="C6H12O4", adduct="[M+NH4]+", **C13), "uronium", ts=None)
     assert side.nh4_gate == "amine default"
     r = _one(dict(neutral_formula="C6H12O4", adduct="[M+NH4]+", **C13), "uronium", ts=None, nh4_main=True)
-    assert r.evidence_level == "4b" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
+    assert r.evidence_level == "4c" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
     assert r.split_how == ("NH4 adduct reading kept, split open (multifunctional oxygenate kept as the NH4 adduct "
                            "by default (no time series: nothing can be confirmed))")
 
@@ -616,21 +632,36 @@ def _nh4_parent_ts(X, *, track=True):
     return _ts({(X, "[M+H]+"): SHAPE, (X, "[M+NH4]+"): SHAPE * 0.3 if track else NOISE})
 
 
-def test_a_committed_nh4_that_tracks_its_parent_is_kept_and_tracking_is_the_positive_fact():
+def test_a_committed_nh4_that_tracks_its_parent_is_kept_open_and_tracking_is_a_tag_only():
+    """NH4 tracking, checked on reference identifications: the gate keeps the tracking [M+NH4]+ reading, but tracking neither
+    pins the split nor counts as a 4a fact -- the row reads 4c and carries the tracking TAG."""
     X = "C6H12O3"
     r = _one(dict(neutral_formula=X, adduct="[M+NH4]+"), "uronium", ts=_nh4_parent_ts(X),
              merged=[(X, "[M+H]+"), (X, "[M+NH4]+")])
-    assert r.evidence_level == "4a" and r.split_pinned and r.nh4_gate == "committed NH4"
-    assert r.positive_fact == "NH4 adduct tracks its parent"
-    assert r.split_how == "NH4 adduct tracks its parent (tracks its own [M+H]+/urea parent, r 1.00 over 40 2-h bins)"
-    assert r.would_lift == "3c needs a NAMED context-list entry naming the neutral"
+    assert r.evidence_level == "4c" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
+    assert "NH4 adduct tracks its parent" in _kinds(r) and "NH4 reading kept by the gate" in _kinds(r)
+    assert r.positive_fact == "" and r.fact_kind == "" and r.fact_family == ""
+    assert "tracks its parent" not in str(r.positive_fact)
+    assert r.split_how == ("NH4 adduct reading kept, split open (tracks its own [M+H]+/urea parent, r 1.00 over 40 "
+                           "2-h bins)")
+    assert r.ion_only_why.startswith("split open: NH4 adduct reading kept, split open (tracks its own")
+
+
+def test_a_tracked_nh4_with_its_own_13c_line_is_still_4c():
+    """The 13C line is an ion fact; with the split open (tracking pins nothing) no fact lifts a row above 4c."""
+    X = "C6H12O3"
+    r = _one(dict(neutral_formula=X, adduct="[M+NH4]+", **C13), "uronium", ts=_nh4_parent_ts(X),
+             merged=[(X, "[M+H]+"), (X, "[M+NH4]+")])
+    assert r.evidence_level == "4c" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
+    assert "NH4 adduct tracks its parent" in _kinds(r)
+    assert "tracks its parent" not in str(r.positive_fact) and r.fact_kind == ""
 
 
 def test_tracking_mutant_an_independent_trace_is_the_open_amine_default():
     X = "C6H12O"                                     # weak: one O
     r = _one(dict(neutral_formula=X, adduct="[M+NH4]+"), "uronium", ts=_nh4_parent_ts(X, track=False),
              merged=[(X, "[M+H]+"), (X, "[M+NH4]+")])
-    assert r.evidence_level == "4b" and not r.split_pinned and r.nh4_gate == "amine default"
+    assert r.evidence_level == "4c" and not r.split_pinned and r.nh4_gate == "amine default"
     assert r.positive_fact == "" and r.split_how.startswith("amine default (NH4 reading unconfirmed: independent "
                                                             "time trace, r ")
 
@@ -639,7 +670,7 @@ def test_tracking_mutant_a_multifunctional_neutral_with_an_independent_trace_kee
     X = "C6H12O3"
     r = _one(dict(neutral_formula=X, adduct="[M+NH4]+"), "uronium", ts=_nh4_parent_ts(X, track=False),
              merged=[(X, "[M+H]+"), (X, "[M+NH4]+")])
-    assert r.evidence_level == "4b" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
+    assert r.evidence_level == "4c" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
     assert r.positive_fact == "" and r.split_how.startswith(
         "NH4 adduct reading kept, split open (multifunctional oxygenate kept as the NH4 adduct by default "
         "(independent time trace, r ")
@@ -650,7 +681,7 @@ def test_a_weak_neutral_that_tracks_its_parent_earns_no_4a():
     X = "C5H8O"
     r = _one(dict(neutral_formula=X, adduct="[M+NH4]+"), "uronium", ts=_nh4_parent_ts(X),
              merged=[(X, "[M+H]+"), (X, "[M+NH4]+")])
-    assert r.evidence_level == "4b" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
+    assert r.evidence_level == "4c" and not r.split_pinned and r.nh4_gate == "NH4 kept, open"
     assert r.positive_fact == "" and "but X is small or mono-oxygenated" in r.split_how
 
 
@@ -681,11 +712,14 @@ def _rmin_source(r_min, noise_sd):
 def test_the_level_gate_reads_the_runs_recorded_amine_r_min(r_min, noise_sd, kept):
     r = _rmin_source(r_min, noise_sd)
     if kept:
-        assert r.evidence_level == "4a" and r.nh4_gate == "committed NH4"
-        assert r.positive_fact == "NH4 adduct tracks its parent"
+        # kept by tracking: a tag only, the split open (scale 0.12.1)
+        assert r.evidence_level == "4c" and r.nh4_gate == "NH4 kept, open" and r.positive_fact == ""
+        assert "NH4 adduct tracks its parent" in _kinds(r)
+        assert r.split_how.startswith("NH4 adduct reading kept, split open (tracks its own [M+H]+/urea parent, r ")
     else:
         # C6H12O3 is multifunctional: the untracked reading stays the NH4 adduct, open
-        assert r.evidence_level == "4b" and r.nh4_gate == "NH4 kept, open" and r.positive_fact == ""
+        assert r.evidence_level == "4c" and r.nh4_gate == "NH4 kept, open" and r.positive_fact == ""
+        assert "NH4 adduct tracks its parent" not in _kinds(r)
         assert r.split_how.startswith("NH4 adduct reading kept, split open (multifunctional oxygenate kept as the "
                                       "NH4 adduct by default (only weak tracking, r 0.")
 
@@ -705,10 +739,11 @@ def _one_file_with_its_13c_line(mode):
     return src, EV.level_source(src).iloc[0]
 
 
-def test_a_file_levelled_alone_tests_its_isotopes_with_a_one_file_minimum():
+def test_a_file_levelled_alone_tests_its_isotopes_with_a_one_file_minimum(monkeypatch):
     """The per-file stage and the adapted decoy arms: one file is enough to test (and match) the 13C line."""
+    monkeypatch.setattr(LN, "C13_BAND_MIN_N", 1)    # one reading calibrates the run's 13C band here (Q4)
     src, r = _one_file_with_its_13c_line("adapted")
-    assert r.evidence_level == "4a" and r.positive_fact == "own in-band isotope line(s) 13C (C of the neutral)"
+    assert r.evidence_level == "4a" and r.positive_fact == "ion: own in-band isotope line(s) 13C (C of the neutral)"
     assert "own lines in band: 13C" in r.evidence
     assert src.nmin == 1
 

@@ -25,11 +25,165 @@ Three sources of correction, in the order they are tried on an Orbitrap-class ba
    calibration-free locks found in the batch's own peaks; on the step-free (W) series when a
    frame was built, on the served series otherwise.
 3. **The reference-ion wave** (`batch/massqc.py`, `--mass-axis reference` or the fallback when
-   the locks build no model): the reagent's formula-certain ions (nitrate, labelled nitrate
-   and bromide have a table).
+   the locks build no model): the reagent's formula-certain ions (nitrate, labelled nitrate,
+   bromide and -- provisional -- propylamine have a table).
 
-A TOF is measured and never corrected; a pool of several batches and server-side scoring
+A TOF is corrected by its own TOF axis (below), never by the lock model or massqc's wave; a pool of several batches and server-side scoring
 (`PEAKY_LOCAL_SCORING=0`) are measured and held. `--mass-axis off` skips the stage.
+
+**The TOF axis for the evidence windows** (`batch/tofaxis.py`). On a TOF the same reference-ion
+probe also yields the axis the evidence scale's windows read: a constant or a hinge
+c(m) = a + s·max(0, m − m0), fitted on every usable reference ion (found, occurrence ≥ 0.5, trace
+sigma ≤ 4 ppm, its 81Br twin agreeing, not one of the bright reagent ions, and never a reagent's own
+ion however faint: NO3-, NO2-, NO3-·H2O, NO3-·HNO3, NO3-·(HNO3)2, Br-, Br-·H2O, HBr·Br-, isotopologues
+included, `tofaxis.REAGENT_IONS` -- they form in the source and read off the analyte axis; one
+nitrate TOF's NO2- at m/z 46, its cleanest trace, read +27 ppm and outweighed the hinge thirteen
+analyte ions agreed on to 2 ppm, so a constant 16 ppm moved its small acids 18 ppm off), each weighted by
+1/trace-sigma², outliers beyond 3 robust sigmas clipped; the hinge only when it predicts held-out
+ions better than the constant (leave-one-out RMS ≤ 0.8×, or the same gain on the weighted median absolute
+leave-one-out error -- recorded as `selected_by: robust LOO`, with ≥ 6 ions only: a median of four or five
+errors is one ion's -- so one blended reference ion cannot hide a rise the others agree on; on a chamber nitrate TOF bench it picks the hinge on one day of five, the field runs keep
+their axis). Its sigma is the robust residual scatter,
+floored at 2 ppm (analyte lines scatter ~1.5–2 ppm about a TOF axis even where the reference ions
+sit tighter), and grows by 0.03 ppm/Da outside the fitted span; an observed position beyond the
+span's end ions by more than the window's half-width (3 sigma at the end) is `extrapolated`. On a bromide batch the nitrate core is probed too (a dual-reagent instrument
+carries NO3- clusters over). The anchor-tier verdict can read "clean" while the axis climbs above
+the last anchor -- on one nitrate TOF the reference ions sat near 0 ppm to m/z ~220 and rose to
++5.3 ppm at m/z 292 -- which is why every usable ion is offered. Recorded as
+`batch_summary['mass_axis']['tof_axis']` and `tables/tof_axis.csv`. On a bromide (or iodide) batch the same
+probe says whether the instrument carries the nitrate reagent over at all (`tofaxis.carryover`:
+NO3- in >= 90 % of the spectra and >= 3 nitrate clusters of non-reagent neutrals usable for the
+fit); `tof_axis.carryover` records it (`reagent`, `adduct`, `occurrence`, `n_clusters`,
+`clusters`, `readings`), the evidence levels count that cluster channel among an ion's mass competitors
+([EVIDENCE_LEVELS.md](EVIDENCE_LEVELS.md) §1.3), and every file's pass 0 commits the located `readings`
+([ASSIGNMENT_DETAIL.md](ASSIGNMENT_DETAIL.md) §3.0). The nitrate core is probed on any negative reagent
+without a nitrate channel of its own (bromide, iodide).
+
+**Propylamine (PAm, provisional).** `reference_ions.propylamine`: C3H5+ 41.039, C3H7+ 43.054, the reagent
+ion C3H10N+ 60.081, dipropylamine H+ 102.128, the reagent dimer (C3H9N)2H+ 119.154 and C6H18N3O+ 148.144
+(C3H8N2O on the reagent ion, the only always-present ion above m/z 140). The reagent ion and its dimer are
+NOT in `tofaxis.REAGENT_IONS`: on the one batch probed (a 9-day propylamine TOF, 1262 spectra, R ~2800 at
+m/z 200, the server's two-parameter axis applied per file) they are its cleanest traces (+1.2 / +3.9 ppm).
+NH4+ and H3O+ are always present but not listed: below m/z 40 that axis curves (NH4+ about -48 ppm over the
+batch, day medians -54 to -42; H3O+ about -36 ppm, day medians -46 to -28) and no axis form peaky fits
+follows that end without losing the rest. Leave-one-out RMS over the eight (the six plus NH4+ and H3O+):
+constant 21.2, line 14.2, `tof2` (A + B/√m) 7.9, `tof3` (A + B/√m + C√m) 8.5 ppm; over the six: 9.1 / 6.2 /
+6.8 / 9.4 ppm. The six read -12.8 to +8.5 ppm, the same pattern every day (blends at that resolution: C3H7+
+beside C2H3O+, C6H16N+ beside C5H12NO+; C6H18N3O+ drifted from about +21 to +3 ppm by day, +18 again on the last, partial day).
+
+**What the +1.18 ppm constant is.** `tofaxis.fit`'s constant is a 1/sigma²-weighted median of the
+references' offsets, and C3H10N+ has by far the lowest trace sigma (0.50 ppm: about half the total weight),
+so the median lands on that ion itself: **+1.18 ppm is the reagent ion's own offset**, not a consensus of the
+six. Their unweighted median is about -2.7 ppm, their standard deviation about 8.3 ppm (the fit's sigma, 1.4826
+MAD of the residuals, 8.48 ppm). The fitter's recorded leave-one-out (`loo_constant` 5.38 ppm) is weighted by
+the same 1/sigma² and leans on the same ion. The fit is not changed for this: with sigma above 4 ppm the m/z is
+not moved, and what the levels use is the wide window (sigma 8.5 ppm) over m/z 41-148, not the centre's
+exact value. Above m/z 148 the levels read it as extrapolated (E(d) is the nitrate bench's curve, not
+measured here), and the self-calibration does not run (the `aminium` context opens P in a neutral, which it
+does not enumerate). A chamber's own cluster ions (an oxidation product on the reagent ion, say) can extend
+the span through `peaky batch --reference-ions` with `reagent` PAm.
+
+**Applied** (assign_batch `_apply_tof_axis`). The TOF axis corrects the batch's m/z: the time
+series here and every scored sample's peaks (`io.set_axis_correction`; `wave` is the axis,
+`kind: tof_axis`), at every m/z -- inside the fitted span by the model, beyond it at the span's end
+value (the shape is measured only inside it: a hinge carried on would have moved one nitrate TOF's
+m/z 1100 by +66 ppm on a slope fitted to m/z 292), where the evidence levels read positions
+`extrapolated`. It is held when the caller holds
+the batch's axis, when its largest centre over the span is under 0.4 ppm (nothing to correct) or
+above 30 ppm, when its sigma is above 4 ppm (`tofaxis.MAX_APPLY_SIGMA_PPM`: reference ions
+scattered that far agree on no axis -- one nitrate TOF's read ±10–26 ppm about any centre; the
+fitted axis, its wide spread with it, stays the evidence windows' axis), and when no axis was fitted.
+Once applied, `tof_axis` records the residual axis
+(centred at 0, the same spread, span and growth) for the evidence windows and the applied one under
+`applied`; a same-air registration moves the probe table's offsets onto the corrected axis first.
+A trace-first batch measures no axis and corrects nothing.
+
+**Self-calibration** (`batch/tofselfcal.py`, run from `_fit_tof_axis` after the reference fit when the batch
+knows its context). The reference list ends near m/z 308 and a cold chamber run sees two to five of its ions; the
+raw offsets keep rising beyond (+8 ppm at m/z 375 to +16 at 575 on a chamber nitrate TOF bench, against a +3 ppm
+constant). A ladder measures the axis on the batch's own persistent peaks: clusters of the raw time series (one
+peak per spectrum, in ≥ 80 % of the spectra, cross-spectrum scatter ≤ 4 ppm, m/z 100–700); a cluster is a
+self-calibrant when exactly one ion composition of a COMPETITOR set lies within ±W(m) of its centre-corrected
+position and that one is a strict candidate with C ≥ 3. Candidates: the context profile's element caps, min_C_for,
+ratio windows and closed shell, under every analyte channel of the reagent profile (a channel without an ion
+composition fails the calibration closed), deduplicated by ion composition. Competitors: the same caps on widened
+windows, radicals, the carried-over nitrate channel, every 81Br / 37Cl isotopologue, the reagent's reference
+list and, where the run profile carries it (`assign_batch._axis_context` derives the profile a TOF file judges on:
+the strict C3-C4 small-acid band of a negative-mode run), the band's acids -- C3H2O4, C4H2O6 at DBE/C 1 sit outside
+the widened windows, and a peak the run may read as one is not unique by its mass; no band acid is a candidate. Also refused: an own M+1 outside 0.5–3× its 13C prediction, and the 13C line of an observed M−1 neighbour
+(predicted 13C height × the run's measured M+1 excess ≥ 0.3 of the cluster's). W(m) = max(6, 3·hypot(σ, 0.03 ×
+distance beyond the span)), no selection above 12 ppm; seeds are the usable reference ions (weight 4, one or two
+count), else centre 0 at ±20 ppm. Forms: constant, line, A + B/√m (the two-parameter flight-time error) and
+A + B/√m + C√m (a quadratic term in √(m/z) = a t + b + c t²: it keeps rising above m/z 400 where A + B/√m
+flattens), the richer only when its weighted median absolute leave-one-out error is ≤ 0.9× the simpler's; ≤ 12
+rounds, a repeating calibrant set ends in the cycle's intersection. **Bounded**: the context's density (the share
+of strict ion compositions near m/z 300 unique within ±8 ppm: 0.99 in a clean chamber, ≤ 0.05 in every other
+built-in context) is read on that window alone FIRST, and a context under 0.6 is not self-calibrated at all, with or
+without a reference axis; a sparse one is enumerated to m/z 700 at most (`MZ_MAX_SELFCAL`), whatever m/z the
+batch's persistent peaks reach -- the space grows ~ m⁴ (ambient air: 2 GB at m/z 1000), the ladder's calibrants end
+near m/z 400–450. **Adoption**: with a reference axis ≥ 5 self-calibrants reaching ≥ 30 Da beyond its span and
+≥ 80 % of the reference ions within max(2.5σ, 3 ppm) of their leave-one-out prediction (the axis refitted without
+that ion, which weighs four calibrants in the fit); with none ≥ 8 self-calibrants over ≥ 100 Da and a leave-one-out
+σ ≤ 2 ppm (over every calibrant, the clipped ones included). Adopted, `tof_axis` carries `form`/`coef` (its `a` is
+the axis's representative centre, the weighted median of its centre over its kept points, never the form's
+intercept), a continuation beyond the span at its end slope (≤ 0.1 ppm/Da) for at most 60 Da
+and then held, and the levels' `scope: self-calibrated` (`ref_first`/`ref_last`, `self_sigma`, `self_cal`); the
+30 ppm cap is judged over the batch's whole m/z range. Not adopted, `tof_axis` is the reference record byte for
+byte. `mass_axis.tof_selfcal` records the outcome either way (`adopted`, `why`, `n`, `span`, `form`, `loo_sigma`,
+`n_clipped`, `density_unique`, `mz_max`, `n_clusters_above_max`, `m1_excess`, `rounds`, `cycle`, `a`) and `tables/tof_selfcal.csv` the calibrants (raw and
+theoretical m/z, ion, neutral, channel, offset, occurrence, scatter, M+1 ratio, residual, leave-one-out error).
+An applied m/z-dependent TOF axis owns the trend: no file then fits masscal's 1/mz trend on top of it
+(`PassConfig.axis_trend_owner`). A same-air registration (levels.source.attach_same_air) never replaces a
+self-calibrated axis: its refit is rebuilt from the reference table alone and would drop the self-calibrated scope.
+
+**The TOF error model** (`assignment/tof_error.py`, recorded as `batch_summary['gate']['tof_error']`). Once the
+axis is applied, a TOF batch judges every mass-gate band per reading: `sigma = max(calibrated sigma, min(cap,
+sqrt(s_ion^2 + g(m)^2 + k^2/SNR)))` at the sample peak's own S/N. The calibrated sigma alone is truncated on a TOF --
+its backbone is selected on a score with a mass term, among commits (0.85-1.3 ppm on a chamber nitrate TOF bench
+whose same lines scatter 2.3-4.5 ppm from file to file) -- so a correct weak reading 2-3 ppm off was refused while the
+scorer proposed to 8 ppm. `k` (ppm sqrt(S/N)) is measured without truth on the batch's isolated repeat readings
+(no other picked peak of the spectrum within one FWHM; chained across spectra at <= 15 ppm, >= 3 spectra; each
+spectrum's offset removed; scaled MAD of deviation x sqrt(S/N) over S/N 20-300, >= 100 readings; a 200-draw
+fixed-seed bootstrap over links gives its spread): 20.6 / 25.7 / 21.9 / 20.6 / 22.3 on the bench's five days,
+14-16 on a field TOF. `s_ion` is the applied axis's calibrants' leave-one-out sigma (the self-calibrants' 1.44 and
+1.60 ppm on two bench days; else the reference ions'), `g(m)` the axis growth past its span. The cap is 2 ppm: the
++-2-sigma band never past +-4 ppm (`tof_error.BAND_MAX_PPM`), the 4-sigma pattern band never past the 8 ppm TOF
+grid (`tof_error.model_cap` lowers it for a narrower grid or a wider z_accept), so the audit's z > 4 clear still
+fires inside what the scorer proposes. Under the S/N floor `(k / (z_accept x cap))^2` (~27 at k 21) the reading's
+own scatter outruns the widest band, the mass cannot judge it and the gate keeps its calibrated sigma (the band is
+not monotone across the floor: under it the gate keeps the strictest band it had rather than grant a width no
+reading there can use); a committed M0's 13C / 13C2 line is never what the wider band admits, in the arbitration's
+penalty too (it reads the ledger's S/N through `peak_snr`); on a TOF that 13C line is recognised as the TOF isotope
+scoring reads it -- predicted at the parent's whole nominal +1 share and explained up to the run's M+1 ceiling at
+its height (`tof_m1`; a dim TOF M+1 reads 3-9x its share), never under the 3.5x of the classic band. The local scorer judges each matched line at max(its
+scoring sigma, the model's sigma) -- not on a sample whose S/N column was swapped for the counting-statistics
+stand-in -- and the TOF grid reaches z_pattern x cap (8 ppm: no change on the class grid). No model -- fewer than 3 spectra or 100 isolated readings, no applied axis, no measurable
+leave-one-out sigma, or a signal-to-noise column that does not track height (a field TOF's reads Spearman 0.2-0.4:
+its model is off) -- and every reader is as before; off a TOF nothing is recorded. The sweeps that set the cap and
+the floor (every mass-gate refusal of the self-calibrated bench runs re-judged; truth only measured): without a
+floor caps 2-4 and none restore the same refusals (all within 4 ppm); floors 0 / 10 / 15 / 20 / 30 restore 121 /
+110 / 105 / 94 / 85 refusals, 42 / 42 / 42 / 42 / 41 right readings of reviewed ions, 68 / 57 / 52 / 41 / 34 off
+the lists; the derived floor at cap 2 restores 87 / 41 / 36 (11 of them C >= 17), at cap 3 107 / 42 / 54 (18). The
+share of found readings inside +-2 sigma (77 % at cap 2, 86-88 % at 3) rises with any wider band and set nothing.
+With the model a chain proposal (series / GKA / completion in-pass, pass 4's deep series) buys the 2..4-sigma band
+only where it grades High / Good (`passes.core.chain_buys_band`) -- the rows the end audit keeps; the audit clears
+a weak one (chain membership is the proposer's evidence, not an observed line), and a commit the audit would clear
+must not anchor a cascade first. Later readers (the residual-tier demotion, the halogen-isotope recovery, the
+reference-list rescue) judge at the gate's own sigma for the reading (`passes.core.reading_sigma`); off a TOF model
+they keep the constant sigma they always used.
+
+**Same-air registration** (`assignment/levels/sameair.py`). A dual-reagent TOF's other channel
+(a TOF-class `--corroborate` run dir, or `level_source(..., same_air=)`) extends the axis: a
+neutral that channel levelled at 4b or above on its own cluster, whose cluster here is a committed
+trace (occurrence over the batch's spectra), committed in ≥ 3 files (its offset = the median of
+their positions against the cluster's theoretical m/z), whose 81Br / 37Cl twin balances by height
+where the cluster carries one, and whose residual series co-varies with the partner's at the
+calibrated same-air bar, joins the fit as a `same-air partner` row under the same gates, weights
+and clip -- from 30 Da below the reference fit's last ion upward only: registration extends the
+axis, it never re-shapes the span the formula-certain reference ions define. The refit replaces
+the levels' `tof_axis` only when it carries the span further, with a `registered` record
+(partner, anchors offered and used, the span before and after). Its reach is bounded: an anchor's
+formula must be established in the partner channel, on that channel's own axis.
 
 ## 2. The lock model (what the frame sits in front of)
 
@@ -248,6 +402,9 @@ offline runs, tests). How the documents were read is recorded (`source`: `sdk`, 
 | `assign_batch.FRAME_QUALITY_CV_RATIO` | 1.5 | gate (e) |
 | `assign_batch.FRAME_INVERSE_SPREAD_PPM` | 0.05 | `to_server_axis`: a merged row's source inverses counted as disagreeing in its log line |
 | `assign_batch.LOCK_MAX_CORRECTION_PPM` | 7 | the lock model's cap, applied to the W model too |
+| `tof_error.SIGMA_CAP_PPM` / `BAND_MAX_PPM` | 2.0 / 4.0 | the TOF error model's cap; the z_accept band's reach (`model_cap` also bounds z_pattern x cap by the grid) |
+| `tof_error.ISOLATION_FWHM` / `LINK_PPM` / `MIN_FILES` / `MIN_READINGS` | 1.0 / 15 / 3 / 100 | `k`: an isolated reading, its link, the counts it needs |
+| `tof_error.SNR_LO` / `SNR_HI` / `N_BOOT` | 20 / 300 / 200 | `k`'s S/N range and bootstrap draws (seed 0) |
 | `pipeline.REPORT_FRAME_CORRECTED_TS_PPM` | 4 | a frame reaching past this hands the PDF's coverage tables the corrected series |
 | `io_mascope.AXIS_FINGERPRINT_CACHE` | `axis_fingerprint.v1.json` | the per-sample cache file |
 | `io_mascope.AXIS_FINGERPRINT_CACHED_STATUSES` | `ok`, `no_fingerprint` | the statuses cached |

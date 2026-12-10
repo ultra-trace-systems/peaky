@@ -224,7 +224,7 @@ def test_reference_mode_skips_the_locks_and_a_tof_never_uses_them(stepped):
     _, info, _ = AB.measure_axis(ts, "NO3", "orbitrap", mode="reference", log=_quiet)
     assert info.get("model") == "reference" and "locks" not in info
     _, info, _ = AB.measure_axis(ts, "NO3", "tof", log=_quiet)
-    assert "locks" not in info and not info["applied"]
+    assert "locks" not in info and (not info["applied"] or info["wave"]["kind"] == "tof_axis")   # its TOF axis only
 
 
 def test_a_hold_measures_the_lock_model_without_applying_it(stepped):

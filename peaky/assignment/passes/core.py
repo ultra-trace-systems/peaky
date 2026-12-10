@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,7 @@ from peaky.assignment import ledger as L
 from peaky.assignment import masscal as MC
 from peaky.assignment import satellites as SAT
 from peaky.assignment import series_gka as G
+from peaky.assignment import tof_error as TE
 
 
 from .config import PassConfig
@@ -27,11 +29,16 @@ __all__ = [
     "z_of",
     "cal_center",
     "cal_sigma_at",
+    "tof_error_model",
+    "peak_snr",
+    "reading_sigma",
+    "chain_buys_band",
+    "iso_line_of_committed",
     "_conf_suffix",
     "relabel_confidence",
     "arbitrate",
     "_f",
-    "_DIFF_TO_ADDUCT",
+    "UnknownAdductError",
     "ABSTRACTION_ADDUCTS",
     "_mech_to_adduct",
     "commit_winners",
@@ -164,10 +171,19 @@ def calibrate(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> tuple | No
     trend_ppm = trend_rows["ppm_error"].astype(float).to_numpy()
     if carry:
         trend_ppm = trend_ppm - MC.edge_carry_at(carry, trend_mz)
-    fit = MC.fit_mass_trend(
+    owner = getattr(cfg, "axis_trend_owner", None)
+    fit = None if owner else MC.fit_mass_trend(
         trend_mz, trend_ppm,
         min_n=cfg.cal_min_n, sigma_floor=cfg.cal_sigma_floor)
-    if fit is not None:
+    if owner:
+        # the batch's applied axis already removed the m/z-dependent offset (PassConfig.axis_trend_owner): a trend fitted
+        # on its residuals would apply the same correction twice
+        cfg.cal_a = cfg.cal_b = cfg.cal_sigma_trend = None
+        cfg.cal_mz_lo = cfg.cal_mz_hi = None
+        cfg.cal_trend_n = None
+        log(f"[calibrate] mass trend not fitted: the batch's applied {owner} owns the m/z-dependent centre; "
+            "constant centre kept")
+    elif fit is not None:
         cfg.cal_a, cfg.cal_b, cfg.cal_sigma_trend = fit.a, fit.b, fit.sigma
         cfg.cal_mz_lo, cfg.cal_mz_hi = fit.mz_lo, fit.mz_hi
         cfg.cal_trend_n = fit.n
@@ -212,28 +228,160 @@ def cal_center(cfg: PassConfig, mz=None) -> float | None:
     return c
 
 
-def cal_sigma_at(cfg: PassConfig, mz=None) -> float | None:
+def cal_sigma_at(cfg: PassConfig, mz=None, snr=None) -> float | None:
     """The calibrated ppm sigma: the trend sigma with the absolute floor at `mz`
     when the trend is fitted (masscal.sigma_at), else the constant cal_sigma;
-    None when uncalibrated."""
+    None when uncalibrated. On a TOF-class run with the batch's error model
+    (PassConfig.tof_error, assignment.tof_error) and the reading's own signal-to-
+    noise `snr`, max(that, the model's S/N-aware sigma) -- never tighter, and
+    exactly as before without a model, without an S/N, under the model's S/N floor
+    or off a TOF (tof_error.gate_sigma)."""
     if cfg.cal_sigma is None:
         return None
     if _has_trend_at(cfg, mz):
-        return MC.sigma_at(cfg.cal_sigma_trend or cfg.cal_sigma, mz,
+        base = MC.sigma_at(cfg.cal_sigma_trend or cfg.cal_sigma, mz,
                            getattr(cfg, "cal_abs_floor_mda", MC.ABS_FLOOR_MDA))
-    return cfg.cal_sigma
+    else:
+        base = cfg.cal_sigma
+    model = tof_error_model(cfg)
+    if model is None or snr is None:
+        return base
+    return TE.gate_sigma(base, model, mz, snr)
 
 
-def z_of(ppm, cfg: PassConfig, mz=None) -> float | None:
+def reading_sigma(cfg: PassConfig, base, mz, ledger: pd.DataFrame | None, peak_id):
+    """The sigma a later-stage reader (cleanup, the reference-list rescue) judges one ledger reading at: its own
+    `base` (the constant cfg.cal_sigma it always used) off a TOF error model -- exactly as before, so an
+    Orbitrap-class run is unchanged even with a fitted trend -- and on a TOF-class run with the model the gate's own
+    sigma, cal_sigma_at(cfg, mz, peak_snr(...)): the trend base and the S/N term the commit used, so a reading the
+    gate accepted is not read 'off-calibration' a few stages later. `base` where cal_sigma_at has no answer."""
+    if tof_error_model(cfg) is None:
+        return base
+    try:
+        m = None if mz is None or pd.isna(mz) else float(mz)
+    except (TypeError, ValueError):
+        m = None
+    s = cal_sigma_at(cfg, m, peak_snr(ledger, peak_id, cfg))
+    return base if s is None else s
+
+
+def chain_buys_band(cfg: PassConfig, score, ppm, n_iso, tied, mz=None) -> bool:
+    """Whether a chain proposal (a series / GKA / completion commit in commit_winners, pass 4's deep series) buys the
+    2..4-sigma band on its chain membership alone. Off a TOF error model: always, as before. On a TOF-class run with
+    the model: only where the end audit (postprocess.audit_mass_gate) would keep it too -- a reading graded High or
+    Good (confidence_label; the audit never clears those). A weak chain commit beyond 2 sigma is one the audit clears,
+    and an in-pass commit the audit will clear must not anchor a cascade first. An observed isotope line (n_iso) buys
+    the band in every case; the caller tests that."""
+    if tof_error_model(cfg) is None:
+        return True
+    if score is None or pd.isna(score):
+        return False
+    return confidence_label(float(score), ppm, int(n_iso or 0), bool(tied), cfg,
+                            mz=mz).startswith(("High", "Good"))
+
+
+def tof_error_model(cfg: PassConfig) -> dict | None:
+    """The batch's TOF error model when this run judges readings by it: a TOF-class run
+    carrying one (assign_batch stamps PassConfig.tof_error); None everywhere else."""
+    model = getattr(cfg, "tof_error", None)
+    if not model or getattr(cfg, "instrument_class", None) != "tof":
+        return None
+    return model
+
+
+def peak_snr(ledger: pd.DataFrame | None, peak_id, cfg: PassConfig):
+    """The signal-to-noise of the sample peak `peak_id` as the TOF error model reads it
+    (cal_sigma_at's `snr`): None without a model (nothing is looked up, so an
+    Orbitrap-class run never pays for it), without the peak or its S/N, and where
+    the peak is a committed M0's own 13C / 13C2 line (`iso_line_of_committed`): the
+    widened band is never what admits a parent's isotope line as an M0 of its own."""
+    if tof_error_model(cfg) is None or ledger is None or peak_id is None:
+        return None
+    hit = ledger.index[ledger["peak_id"] == peak_id] if "peak_id" in ledger.columns else []
+    if not len(hit):
+        return None
+    row = ledger.loc[hit[0]]
+    snr = pd.to_numeric(pd.Series([row.get("signal_to_noise")]), errors="coerce").iloc[0]
+    if not np.isfinite(snr):
+        return None
+    if iso_line_of_committed(ledger, row.get("mz"), row.get("height"), exclude=peak_id, cfg=cfg):
+        return None
+    return float(snr)
+
+
+#: `iso_line_of_committed`: the carbon isotope lines a committed M0 owns, their position window (ppm; a TOF line is
+#: ~100 ppm wide, so its 13C line sits inside the same few ppm as the parent's axis error) and the height band in
+#: which the parent's predicted line explains the peak (iso-envelope sweep's loose band, postprocess)
+ISO_LINE_SHIFTS = (1.0033548378, 2.0067096756)
+ISO_LINE_PPM = 6.0
+ISO_LINE_RATIO = (0.3, 3.5)
+#: 13C / 12C natural abundance ratio (1.07 % / 98.93 %): an ion of n carbons carries its 13C line at ~n x this
+C13_PER_C = 0.0108
+
+
+def iso_line_of_committed(ledger: pd.DataFrame, mz, height, *, exclude=None, cfg: PassConfig | None = None) -> bool:
+    """Whether a peak at (`mz`, `height`) is the 13C (+1.00335) or 13C2 (+2.00671) line of
+    a committed M0 of `ledger` that explains it: within ISO_LINE_PPM of the position and
+    its height within ISO_LINE_RATIO x the parent's predicted line (chemistry.c13_ratio
+    of the parent's ion formula; the 13C2 line as its square over two). A 13C / M+2 line
+    read as M0 is a mass-coincidence the narrow gate refused correctly; the TOF error
+    model's wider band must not restore it (peak_snr).
+
+    On a TOF-class `cfg` the M+1 line is read as the TOF isotope scoring reads it
+    (assignment.tof_m1): predicted at the parent's whole nominal +1 share, and explained
+    up to the run's M+1 ceiling at its height (cfg.tof_m1_model, the prior before the
+    `tof_m1` stage fits it -- never fitted here), never less than ISO_LINE_RATIO's upper
+    end: a dim TOF M+1 reads 3-9x its share, and the one band that calls it the parent's
+    line elsewhere (the one-sided clamp, the sweeper's attach cap) must call it so here."""
+    try:
+        mz, height = float(mz), float(height)
+    except (TypeError, ValueError):
+        return False
+    if not (np.isfinite(mz) and np.isfinite(height) and height > 0):
+        return False
+    m0 = ledger[ledger["role"] == L.ROLE_M0]
+    if exclude is not None:
+        m0 = m0[m0["peak_id"] != exclude]
+    if not len(m0):
+        return False
+    pmz = pd.to_numeric(m0["mz"], errors="coerce").to_numpy(float)
+    tof = getattr(cfg, "instrument_class", None) == "tof"
+    if tof:
+        from peaky.assignment import tof_m1 as TM
+        m1 = getattr(cfg, "tof_m1_model", None)
+        m1_edge = (m1 or {}).get("edge") or getattr(cfg, "noise_edge_cps", None)
+    for n, shift in enumerate(ISO_LINE_SHIFTS, start=1):
+        near = np.flatnonzero(np.abs(pmz + shift - mz) / mz * 1e6 <= ISO_LINE_PPM)
+        for j in near:
+            r = m0.iloc[j]
+            ph = pd.to_numeric(pd.Series([r.get("height")]), errors="coerce").iloc[0]
+            nc = C.parse_formula(str(r.get("ion_formula") or "")).get("C", 0)
+            if not (np.isfinite(ph) and ph > 0 and nc > 0):
+                continue
+            rel = nc * C13_PER_C if n == 1 else (nc * C13_PER_C) ** 2 / 2.0
+            hi = ISO_LINE_RATIO[1]
+            if n == 1 and tof:
+                rel = TM.m1_ratio(str(r.get("ion_formula") or ""))
+                hi = max(hi, TM.ceiling(m1, TM.x_of(rel, float(ph), m1_edge)))
+            ratio = height / (ph * rel)
+            if ISO_LINE_RATIO[0] <= ratio <= hi:
+                return True
+    return False
+
+
+
+def z_of(ppm, cfg: PassConfig, mz=None, snr=None) -> float | None:
     """Calibrated z-score of a ppm error; None when uncalibrated or ppm is NaN.
     With the peak's `mz` and a fitted mass trend (cfg.cal_b) the centre and
     sigma are mass-dependent (cal_center / cal_sigma_at -> masscal); without an
-    m/z the constant centre applies."""
+    m/z the constant centre applies. `snr` (the sample peak's own signal-to-noise)
+    reaches cal_sigma_at: on a TOF-class run with the batch's error model it widens
+    the sigma to the reading's own precision (assignment.tof_error)."""
     if cfg.cal_mu is None or cfg.cal_sigma is None:
         return None
     if ppm is None or pd.isna(ppm):
         return None
-    return abs(float(ppm) - cal_center(cfg, mz)) / cal_sigma_at(cfg, mz)
+    return abs(float(ppm) - cal_center(cfg, mz)) / cal_sigma_at(cfg, mz, snr)
 
 
 def _conf_suffix(conf) -> str:
@@ -300,23 +448,75 @@ def relabel_confidence(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> i
 _NITRATE_CLUSTER = {"[M+NO3]-": "N", "[M+^NO3]-": "^N"}
 
 
-def _nitrate_twin_first(grp: pd.DataFrame, profile) -> tuple[pd.DataFrame, object]:
-    """The NOx-skeleton twin tie-break. X [M+NO3]- and (X + HNO3) [M-H]- are the
-    same ion. Before the skeleton reading the context filter kept the [M-H]-
-    reading of an organonitrate-shaped X + HNO3 out, so the cluster reading was
-    the one reported; with it both often pass, and the order would fall to the
-    scores. So an [M-H]- winner the run's filter admits ONLY through a NOx
-    skeleton (contexts.skeleton_only) yields to its scored [M+NO3]- (or
-    [M+^NO3]-) twin -- the reagent-cluster reading is the preferred
-    decomposition (reflists, tiers._drop_decomposition_aliases). The opposite
-    case (a skeleton-only cluster reading beside a raw-admissible [M-H]- twin)
-    does not arise on the ambient C3-C8 CHNO grid: X + HNO3 keeps X's DBE/C and
-    raises O/C and N/C.
+def _tof_run(cfg) -> bool:
+    """The run is TOF-class (PassConfig.instrument_class 'tof': the batch's
+    resolved class, or assign.run's own). The same-ion cluster-first rules below
+    are TOF-only: an Orbitrap nitrate run reads the NOx-skeleton tie-break alone
+    (`nox_skeleton`), and an unknown class keeps today's order."""
+    return cfg is not None and getattr(cfg, "instrument_class", None) == "tof"
+
+
+def _run_channels(cfg) -> tuple:
+    """The run's own analyte channels (`PassConfig.run_adducts`, stamped by
+    assign.run): the one channel guard of both TOF nitrate rules -- the twin
+    tie-break (`_nitrate_twin_first`) and the commit-time relabel
+    (`_nitrate_cluster_reading`). A carried-over [M+NO3]- (pass 0's only) or an
+    opted-in side channel on a bromide run is not one of them, so it never
+    takes a [M-H]- reading's label; empty (a caller that never stamped it)
+    turns both rules off."""
+    return tuple(getattr(cfg, "run_adducts", ()) or ())
+
+
+def _plausible_cluster_neutral(xf: str, profile) -> bool:
+    """The acid exception of the TOF nitrate rules, as one predicate: the
+    cluster reading's neutral X is reported only where the run's filter admits
+    it (contexts.filter_by_profile) AND it can hold an anion at all
+    (cleanup.anion_implausible is None). A hydrocarbon or an N-only X passes
+    the filter and the DBE / oxygen checks, yet cleanup.demote_implausible_
+    ionization rules its cluster impossible after the fact -- C14H15NO3 [M-H]-
+    re-read as C14H14 [M+NO3]- would turn an Assigned nitroaromatic acid into a
+    row below assignability. Where X fails either test the [M-H]- reading is the
+    only plausible decomposition of the ion, and it stays."""
+    from peaky.chem import contexts as X
+    from peaky.assignment import cleanup as CL   # lazy: cleanup reads this module
+    return bool(X.filter_by_profile(xf, profile)[0]) and CL.anion_implausible(xf) is None
+
+
+def _nitrate_twin_first(grp: pd.DataFrame, profile, cfg=None) -> tuple[pd.DataFrame, object]:
+    """The same-ion nitrate twin tie-break. X [M+NO3]- and (X + HNO3) [M-H]-
+    are the same ion, so no MS1 evidence separates them; the reagent-cluster
+    reading is the preferred decomposition (reflists, tiers._drop_decomposition_
+    aliases, the halide rule in `_prefer_adduct_reading`). Two switches:
+
+    - ``profile.nox_skeleton`` (an Orbitrap nitrate run): before the skeleton
+      reading the context filter kept the [M-H]- reading of an organonitrate-
+      shaped X + HNO3 out, so the cluster reading was the one reported; with it
+      both often pass, and the order would fall to the scores. So an [M-H]-
+      winner the run's filter admits ONLY through a NOx skeleton
+      (contexts.skeleton_only) yields to its scored [M+NO3]- (or [M+^NO3]-)
+      twin. The opposite case (a skeleton-only cluster reading beside a
+      raw-admissible [M-H]- twin) does not arise on the ambient C3-C8 CHNO grid:
+      X + HNO3 keeps X's DBE/C and raises O/C and N/C.
+    - a TOF-class run (`_tof_run`; no skeleton readings there): an [M-H]-
+      winner yields to its scored cluster twin whenever the twin sits on one of
+      the run's own channels (`_run_channels`) and its X is a plausible anion
+      neutral (`_plausible_cluster_neutral`: the run's filter admits it and it
+      is no hydrocarbon or N-only formula) -- the acid exception keeps the
+      [M-H]- reading where X fails it (a nitroaromatic acid whose X is no
+      plausible neutral). It applies wherever arbitrate() is handed the
+      profile: passes 1 / 2, the pass-3 contaminant arbitration and the
+      residual stage B alike, since the two readings are one ion everywhere. Without it the order between two equal scores fell
+      to the priors: a reference-list organonitrate's tie-break bonus beat the
+      cluster reading's lower nitrogen prior on a chamber nitrate TOF bench, so
+      the same ion was reported as the organonitrate. A labelling convention,
+      not an identification: the ion, its score and its ppm are unchanged.
 
     ``grp`` is one peak's rows sorted by eff_score; returns (rows with the
     cluster reading first, the demoted twin's index or None). A no-op unless
-    ``profile.nox_skeleton`` is set."""
-    if profile is None or not getattr(profile, "nox_skeleton", False) or len(grp) < 2:
+    one of the two switches is on."""
+    skeleton = profile is not None and getattr(profile, "nox_skeleton", False)
+    tof = not skeleton and profile is not None and _tof_run(cfg)
+    if not (skeleton or tof) or len(grp) < 2:
         return grp, None
     top = grp.iloc[0]
     if top["adduct_label"] != "[M-H]-":
@@ -333,24 +533,53 @@ def _nitrate_twin_first(grp: pd.DataFrame, profile) -> tuple[pd.DataFrame, objec
         if {k: v for k, v in x.items() if v} != want:
             continue
         from peaky.chem import contexts as X
-        if not X.skeleton_only(str(top["compound_formula"]), profile):
+        if skeleton:
+            if not X.skeleton_only(str(top["compound_formula"]), profile):
+                return grp, None
+        elif (r["adduct_label"] not in _run_channels(cfg)
+              or not _plausible_cluster_neutral(str(r["compound_formula"]), profile)):
             return grp, None
         order = [j] + [i for i in range(len(grp)) if i != j]
         return grp.iloc[order], grp.index[0]
     return grp, None
 
 
+def _ion_keyed_reflist(base: pd.DataFrame, listed: pd.Series) -> pd.Series:
+    """The reference-list prior keyed on the ION a reading names, not on its
+    neutral: every reading of one peak whose ion (tiers._ion_counts, labelled
+    reagent atoms kept apart) equals a listed reading's ion is credited too. A
+    list entry names a compound, but on the spectrum it is an ion, and the
+    same-ion decompositions of that ion (X [M+NO3]- and X + HNO3 [M-H]-) are
+    one measurement; a bonus that follows only the listed label decides a
+    same-ion tie by the label the list happened to print. TOF runs only
+    (`arbitrate`); a reading whose adduct does not parse is its own ion."""
+    from peaky.assignment import tiers as TI
+    keys = []
+    for pid, cf, ad in zip(base["sample_peak_id"], base["compound_formula"], base["adduct_label"]):
+        cnt = TI._ion_counts(cf, ad, labelled=True)
+        keys.append((pid, frozenset(cnt.items())) if cnt else (pid, f"{cf} {ad}"))
+    key = pd.Series(keys, index=base.index)
+    hit = set(key[listed.to_numpy(dtype=bool)])
+    return key.map(lambda k: k in hit).astype(bool)
+
+
 def arbitrate(scored: pd.DataFrame, cfg: PassConfig, profile=None, *,
-              c13_alias: dict | None = None) -> dict:
+              c13_alias: dict | None = None, ledger: pd.DataFrame | None = None) -> dict:
     """Decide a single best M0 owner per peak from the flat per-isotopologue
     scored table, with complexity-penalised effective scores. ``profile`` (the
-    run's ContextProfile) turns on the NOx-skeleton twin tie-break
-    (`_nitrate_twin_first`) when its ``nox_skeleton`` switch is set.
+    run's ContextProfile) turns on the same-ion nitrate twin tie-break
+    (`_nitrate_twin_first`): when its ``nox_skeleton`` switch is set, and on a
+    TOF-class run (``cfg.instrument_class``), where the reference-list prior is
+    also keyed on the ion (`_ion_keyed_reflist`).
     ``c13_alias`` ({peak_id: its 13C line}, fluorine.c13_lines; pass 3 hands it
     for the fluorinated family) adds the 13C carbon-count term between a peak's
     sub-mDa aliases (fluorine.c13_alias_penalties): where the line is testable,
     a reading whose carbon count it contradicts pays an effective-score charge
     -- the C8 vs H1F5 alias (0.16 mDa) is otherwise settled by the mass term.
+    ``ledger`` (the file's ledger; every pass hands it) gives the off-trend
+    penalty the sample peak's S/N as the commit gate reads it (peak_snr: the
+    ledger's column, None on a committed M0's own 13C line) on a TOF-class run
+    with the batch's error model; without it the scorer's `sample_peak_snr`.
 
     Returns:
       {
@@ -479,13 +708,35 @@ def arbitrate(scored: pd.DataFrame, cfg: PassConfig, profile=None, *,
     # at commit -- leaving the peak unexplained instead of taking the on-trend
     # formula (the mass-degenerate high-Si PDMS failure at the uronium -2.45 ppm
     # offset). Pre-calibration (pass 1) cal_mu is None -> no penalty.
-    def _cal_offtrend(ppm, mz=None):
-        z = z_of(ppm, cfg, mz)
+    #
+    # On a TOF-class run with the batch's error model the penalty is judged at the
+    # sample peak's own S/N, the sigma the commit gate below will use -- else the
+    # right formula is still penalised here, then accepted at commit, or a closer
+    # wrong one wins first. With the ledger that S/N is the gate's own (peak_snr:
+    # the 13C-line guard included, so a committed M0's 13C line read as an M0 is
+    # penalised at the calibrated sigma and a closer reading of it can still win);
+    # without it the scorer's `sample_peak_snr` (io.local_scoring emits it then).
+    def _cal_offtrend(ppm, mz=None, snr=None):
+        z = z_of(ppm, cfg, mz, snr)
         return 0.0 if z is None else max(0.0, z - cfg.cal_z_accept) * CAL_ARB_WEIGHT
 
     _mzcol = "sample_peak_mz" if "sample_peak_mz" in base.columns else None
+    _snr_of = None
+    if tof_error_model(cfg) is not None:
+        if ledger is not None:
+            _cache: dict = {}
+
+            def _snr_of(r):
+                pid = r["sample_peak_id"]
+                if pid not in _cache:
+                    _cache[pid] = peak_snr(ledger, pid, cfg)
+                return _cache[pid]
+        elif "sample_peak_snr" in base.columns:
+            def _snr_of(r):
+                return r["sample_peak_snr"]
     base["cal_penalty"] = (
-        base.apply(lambda r: _cal_offtrend(r["ppm_error"], r[_mzcol]), axis=1)
+        base.apply(lambda r: _cal_offtrend(r["ppm_error"], r[_mzcol],
+                                           _snr_of(r) if _snr_of else None), axis=1)
         if _mzcol and len(base) else base["ppm_error"].map(_cal_offtrend)
     )
     base["eff_score"] = (
@@ -497,24 +748,40 @@ def arbitrate(scored: pd.DataFrame, cfg: PassConfig, profile=None, *,
     # reference-list selection prior: a neutral on an active reference peaklist gets
     # a small tie-break bonus so a known literature/contaminant formula wins a
     # near-tie over a mass-coincidence monster (a soft prior, not an override).
-    if cfg.reflist_formulas and cfg.reflist_prior:
-        base["eff_score"] += (
-            base["compound_formula"].isin(cfg.reflist_formulas) * cfg.reflist_prior
-        )
+    # On a TOF the prior follows the ION (`_ion_keyed_reflist`), so it never
+    # separates two same-ion decompositions of one listed compound.
+    from peaky.assignment import reflists as _RL
+    if cfg.reflist_formulas and cfg.reflist_prior and _RL.list_roles_of(cfg).prior:
+        listed = base["compound_formula"].isin(cfg.reflist_formulas)
+        if _tof_run(cfg) and listed.any():
+            listed = _ion_keyed_reflist(base, listed)
+        base["eff_score"] += listed * cfg.reflist_prior
 
     winners = []
+    count_ties = bool(getattr(cfg, "stable_ties", False))     # the switch's record only (reads, never orders)
     for pid, grp in base.groupby("sample_peak_id"):
-        grp = grp.sort_values("eff_score", ascending=False)
+        grp = grp.sort_values("eff_score", ascending=False, kind=_tie_kind(cfg))
+        if count_ties:
+            _count_ties("arbitrate", grp["eff_score"])
         c13_note = None
         if c13_alias is not None:
             pen, c13_note = FL.c13_alias_penalties(grp, c13_alias.get(pid), cfg)
             if pen:
                 grp = grp.assign(eff_score=grp["eff_score"] - pd.Series(pen).reindex(grp.index).fillna(0.0))
-                grp = grp.sort_values("eff_score", ascending=False)
+                grp = grp.sort_values("eff_score", ascending=False, kind=_tie_kind(cfg))
+                if count_ties:
+                    _count_ties("arbitrate_c13_resort", grp["eff_score"])
                 if grp.index[0] in pen:
                     c13_note = None            # the term did not decide this peak
-        grp, demoted = _nitrate_twin_first(grp, profile)
+        grp, demoted = _nitrate_twin_first(grp, profile, cfg)
         top = grp.iloc[0]
+        twin_note = None
+        if demoted is not None and not getattr(profile, "nox_skeleton", False):
+            # the TOF flip says why, as the commit-time relabel does (the
+            # Orbitrap skeleton rule keeps its silent order)
+            twin_note = (f" Ion identical to {grp.loc[demoted, 'compound_formula']} [M-H]-; "
+                         f"nitrate-cluster reading preferred (same-ion decomposition, "
+                         f"the reagent assigned to the cluster).")
         n_iso = int(iso_count.get((top["compound_formula"], top["ion_formula"]), 0))
         # the margin is to the best OTHER reading: a demoted same-ion twin is
         # not a competitor (tiers drops it from the alternatives too)
@@ -557,6 +824,8 @@ def arbitrate(scored: pd.DataFrame, cfg: PassConfig, profile=None, *,
         )
         if c13_note:
             winners[-1]["_c13_note"] = c13_note
+        if twin_note:
+            winners[-1]["_twin_note"] = twin_note
     win_df = pd.DataFrame(winners)
 
     # iso children attributed to the winning (compound, ion) pairs only
@@ -573,9 +842,97 @@ def arbitrate(scored: pd.DataFrame, cfg: PassConfig, profile=None, *,
                         "parent_peak_id": parent,
                         "iso_label": r["iso_label"],
                         "iso_score": _f(r["iso_score"]),
+                        "parent_ion_formula": key[1],
                     }
                 )
     return {"winners": win_df, "iso_children": pd.DataFrame(children)}
+
+
+def _tie_kind(cfg) -> str:
+    """The eff_score sorts' algorithm: 'mergesort' (stable: exact ties keep their input order) with
+    PassConfig.stable_ties, else pandas' default 'quicksort'."""
+    return "mergesort" if getattr(cfg, "stable_ties", False) else "quicksort"
+
+
+# ---------------------------------------------------------------- the two switches' per-file counts
+#: the counts of the run on THIS thread (one run is one thread's work, as blocked.py's recorder)
+_SWITCH_STATE = threading.local()
+
+#: iso_child_owner's per-call and per-file counts: an isotope child of commit_winners' children table
+#: that the switch did not attach, under the FIRST reason that applies, checked in this order:
+#:   already_taken                the line was attached to a better parent earlier in the same call
+#:   parent_not_m0                the parent peak holds no monoisotopic (M0) row at that point
+#:   not_own_ion                  the parent peak holds an ion other than the one the line was predicted
+#:                                for (or no ion at all)
+#:   no_ion_parent_not_committed  no predicted-for ion is known (no parent_ion_formula, no winner ion) and
+#:                                the parent was not committed in this call
+ISO_CHILD_OWNER_KEYS = ("not_own_ion", "no_ion_parent_not_committed", "already_taken", "parent_not_m0")
+
+#: stable_ties' per-file counts: rows that take part in an exact eff_score tie (another row of the same
+#: sorted frame has exactly the same, non-NaN eff_score), per sort that uses `_tie_kind`:
+#:   arbitrate             arbitrate's first sort, ties counted WITHIN ONE PEAK (the sort decides per peak)
+#:   arbitrate_c13_resort  arbitrate's re-sort after the 13C alias term, within one peak, where it runs
+#:   commit_order          commit_winners' commit order, ties counted over the call's whole winners frame
+#:   tied_rows             the sum of the three
+STABLE_TIES_KEYS = ("tied_rows", "arbitrate", "arbitrate_c13_resort", "commit_order")
+
+
+def switch_counts_start(cfg) -> dict:
+    """A fresh record of the two switches' counts for this run on this thread (replacing any earlier
+    one): `iso_child_owner_counts` when PassConfig.iso_child_owner is on, `stable_ties_counts` when
+    PassConfig.stable_ties is on; {} (nothing is counted) with both off."""
+    rec = {}
+    if getattr(cfg, "iso_child_owner", False):
+        rec["iso_child_owner_counts"] = dict.fromkeys(ISO_CHILD_OWNER_KEYS, 0)
+    if getattr(cfg, "stable_ties", False):
+        rec["stable_ties_counts"] = dict.fromkeys(STABLE_TIES_KEYS, 0)
+    _SWITCH_STATE.rec = rec
+    return rec
+
+
+def switch_counts_stop() -> dict:
+    """The run's record (see switch_counts_start; {} when none was started), and the thread's record
+    cleared."""
+    rec = getattr(_SWITCH_STATE, "rec", None) or {}
+    _SWITCH_STATE.rec = None
+    return rec
+
+
+def _switch_add(key: str, counts: dict) -> None:
+    """Add `counts` to the run's record under `key` (a no-op outside a run or with that switch off)."""
+    rec = getattr(_SWITCH_STATE, "rec", None)
+    if rec and key in rec:
+        tot = rec[key]
+        for k, n in counts.items():
+            tot[k] = tot.get(k, 0) + int(n)
+
+
+def _n_tied(scores) -> int:
+    """Rows of `scores` whose value another row shares exactly (NaN never ties). Reads only."""
+    v = pd.to_numeric(pd.Series(scores), errors="coerce")
+    return int((v.notna() & v.duplicated(keep=False)).sum())
+
+
+def _count_ties(where: str, scores) -> None:
+    n = _n_tied(scores)
+    if n:
+        _switch_add("stable_ties_counts", {where: n, "tied_rows": n})
+
+
+def _same_ion(a, b) -> bool:
+    """Two ion strings name one ion: equal element counts (a caret isotope such as '^N' kept as its
+    own element, chemistry.parse_formula) and the same charge sign ('C5H8^NO6-' == 'C5H8O6^N-'). Both
+    are stripped of surrounding spaces; a string the parser reads no element from is compared as written.
+    Limits: the charge SIGN is compared, not its magnitude (the scorer writes one sign for any charge);
+    bracket, multiplier or negative-count notation is not read by the parser, and no route writes it today."""
+    a = a.strip() if isinstance(a, str) else a
+    b = b.strip() if isinstance(b, str) else b
+    ca = {el: n for el, n in C.parse_formula(a).items() if n}
+    cb = {el: n for el, n in C.parse_formula(b).items() if n}
+    if not ca or not cb:
+        return a == b
+    sa, sb = str(a).rstrip(".")[-1:], str(b).rstrip(".")[-1:]
+    return ca == cb and (sa if sa in ("+", "-") else "") == (sb if sb in ("+", "-") else "")
 
 
 def _f(v):
@@ -591,114 +948,143 @@ def _f(v):
 ABSTRACTION_ADDUCTS = ("[M-H]+", "[M-CH3]+")
 
 
-_DIFF_TO_ADDUCT = {
-    (("H", -1),): "[M-H]-",
-    (("Br", 1),): "[M+Br]-",
-    (("Cl", 1),): "[M+Cl]-",
-    (("I", 1),): "[M+I]-",
-    (("N", 1), ("O", 3)): "[M+NO3]-",
-    (("H", 1), ("O", 4), ("S", 1)): "[M+HSO4]-",
-    (("C", 1), ("H", 1), ("O", 2)): "[M+CHO2]-",
-    (("C", 2), ("H", 3), ("O", 2)): "[M+C2H3O2]-",
-    (("C", 1), ("O", 3)): "[M+CO3]-",
-    (("O", 2),): "[M+O2]-",
-    (): "[M]-.",
-    (("H", 1),): "[M+H]+",
-    (("Na", 1),): "[M+Na]+",
-    (("H", 4), ("N", 1)): "[M+NH4]+",
-    # ¹⁵N-ammonium in-source dehydration alias [M+^NH4-H2O]+ (ion = M + ^NH4 -
-    # H2O): folded diff (H+2, N+1, O-1). Only the labelled-ammonium profile
-    # writes it (cleanup.relabel_ammonium_dehydration).
-    # UNLIKE the [M+NO3]- / [M+NH4]+ entries, this one maps the ISOTOPE-FOLDED
-    # diff straight to the LABELLED adduct instead of keying the ¹⁴N form and
-    # upgrading on the '^N' in the ion string. That is safe only because there is
-    # no ¹⁴N counterpart to confuse it with: peaky has no [M+NH4-H2O]+ adduct (not
-    # in chemistry.ADDUCT_SHIFTS, no profile, no pass), so nothing can present
-    # this diff except the labelled alias, and there is no unlabelled label to
-    # fall back to. If a ¹⁴N ammonium dehydration alias is ever added, key IT here
-    # and move this one behind the '^N' upgrade below, like its neighbours --
-    # otherwise a ¹⁴N ion would be labelled ¹⁵N and read 1 Da off.
-    (("H", 2), ("N", 1), ("O", -1)): "[M+^NH4-H2O]+",
-    # protonated-then-dehydrated alias [M+H-H2O]+ (EasyIC and labelled-ammonium
-    # in-source dehydration): diff (H-1, O-1). Without it a relabelled row whose
-    # label is re-derived from (ion, compound) falls through to "[M-H]-".
-    (("H", -1), ("O", -1)): "[M+H-H2O]+",
-    (("K", 1),): "[M+K]+",
-    # protonated-urea (uronium) adduct: ion = neutral + CH4N2O + H. Without this
-    # entry the urea-channel assignments fall through to the "[M-H]-" default and
-    # are mislabeled (positive-mode urea-CIMS: ~1/3 of the backbone is this
-    # channel). diff sorts alphabetically C,H,N,O.
-    (("C", 1), ("H", 5), ("N", 2), ("O", 1)): "[M+(CH4N2O)H]+",
-    # MULTI-ATOM HALIDE CLUSTER CHANNELS. Same trap as the urea entry above: a
-    # channel registered in a profile but missing HERE does not error -- it falls
-    # through the `.get(diff, "[M-H]-")` default below and is silently written to
-    # the ledger as a DEPROTONATION, which also inflates the [M-H]- census. Found
-    # on the first iodide batch: 2 ions (CN2, C2H2O5) committed on [M+I2]- were
-    # reported as [M-H]-. The Br cluster channels had the same latent gap.
-    # Diff tuples sort alphabetically by element: Br < C < H < I < N < O.
-    (("I", 2),): "[M+I2]-",
-    (("I", 3),): "[M+I3]-",
-    # deprotonated-acid + I2 cluster (A⁻·I₂). MIXED-sign diff: the ion is one H
-    # SHORT of the neutral plus two iodines. Without this entry a committed
-    # [M-H+I2]- row whose label is re-derived from (ion, compound) falls through
-    # to "[M-H]-" -- the same silent-mislabel trap as the [M+I2]- gap above.
-    (("H", -1), ("I", 2)): "[M-H+I2]-",
-    (("Br", 2),): "[M+Br2]-",
-    (("Br", 3),): "[M+Br3]-",
-    (("Br", 2), ("H", 1)): "[M+HBr+Br]-",
-    (("Br", 3), ("H", 1)): "[M+HBr+Br2]-",
-    (("Br", 1), ("C", 1), ("H", 1), ("O", 3)): "[M+HBr+CO3]-",
-}
+class UnknownAdductError(ValueError):
+    """An (ion, compound) pair whose element difference is no registered adduct."""
+
+
+#: ``_mech_to_adduct``'s lookup tables as (labels they were built from, folded,
+#: labelled), built from ``chemistry.ADDUCT_SHIFTS`` (see ``_adduct_diff_tables``)
+#: and rebuilt whenever a label is registered. One tuple, swapped whole, so a
+#: thread never reads one table of a build with the labels of another.
+_DIFF_TABLES: tuple = (None, {}, {})
+
+
+def _diff_key(delta: dict) -> tuple:
+    """A composition delta as a hashable key: (element, count) pairs, sorted by
+    element, zero counts dropped."""
+    return tuple(sorted((el, n) for el, n in delta.items() if n))
+
+
+def _label_polarity(label: str) -> str:
+    return "+" if label.rstrip(".").endswith("+") else "-"
+
+
+def _adduct_diff_tables() -> tuple[dict, dict]:
+    """``(folded, labelled)``: ion-minus-neutral element diff -> {polarity:
+    label}, over EVERY adduct registered in ``chemistry.ADDUCT_SHIFTS`` (read
+    with the label grammar of ``chemistry.adduct_delta``, the one
+    ``tiers._ion_counts`` uses).
+
+    This used to be a hand-written dict with a ``.get(diff, "[M-H]-")`` default,
+    so a channel registered in a profile but missing from the dict did not
+    error: it was written to the ledger as a DEPROTONATION. The urea cluster,
+    [M+I2]-, the Br cluster channels and [M-CH3]+ each hit that trap in turn,
+    and [M+C3H7NH3]+ committed 209 of 291 pass-1 rows of its first file as
+    [M-H]- with the right ion formula. Building the table from the registry
+    keys every channel the moment it is registered -- the run-time solvent
+    clusters (``chemistry.register_adduct``) included.
+
+    The keys are what the element diff can and cannot see:
+
+    * POLARITY is not in the diff. [M-H]- and [M-H]+ (hydride abstraction)
+      share (H-1), [M]-. and [M]+. share (), so each diff maps per charge sign
+      and ``_mech_to_adduct`` picks by the row's sign.
+    * ISOTOPIC LABELLING is folded away. A labelled channel is keyed in
+      ``labelled`` on its unfolded diff ([M+^NO3]- = (^N+1, O+3)) for a row whose
+      ion string carries the '^' marker. In ``folded`` it is keyed only where no
+      unlabelled channel claims the same diff and sign: [M+^NO3]- and
+      [M+^NH4]+ defer to [M+NO3]- / [M+NH4]+ (a ¹⁴N ion must never read ¹⁵N, 1 Da
+      off), while [M+^NH4-H2O]+, which has no ¹⁴N counterpart, is reached either
+      way.
+    * Two channels with one composition and sign cannot be told apart by the
+      diff at all; the FIRST registered keeps the key (the built-ins are
+      registered before any run-time label, and test_adduct_label pins that no
+      two built-ins collide)."""
+    global _DIFF_TABLES
+    labels = tuple(C.ADDUCT_SHIFTS)
+    built, folded, labelled = _DIFF_TABLES
+    if built == labels:
+        return folded, labelled
+    folded: dict = {}
+    labelled: dict = {}
+    heavy = []
+    for lab in labels:
+        group = C.ADDUCT_GROUPS.get(lab)
+        if group is not None:
+            # a built-in form's group formula is authoritative: the label grammar
+            # cannot read a labelled atom inside a token ('[M+H^NO3+^NO3]-')
+            unfolded = dict(group)
+            delta = C.fold_isotopes(unfolded)
+        else:
+            delta = C.adduct_delta(lab)
+            if delta is None:
+                continue
+            unfolded = C.adduct_delta(lab, labelled=True) if "^" in lab else delta
+        pol = _label_polarity(lab)
+        if "^" in lab:
+            heavy.append((lab, pol, _diff_key(delta)))
+            labelled.setdefault(_diff_key(unfolded), {}).setdefault(pol, lab)
+            continue
+        folded.setdefault(_diff_key(delta), {}).setdefault(pol, lab)
+    for lab, pol, key in heavy:
+        folded.setdefault(key, {}).setdefault(pol, lab)
+    _DIFF_TABLES = (labels, folded, labelled)
+    return folded, labelled
+
+
+def _pick_polarity(by_pol: dict, pol: str | None) -> str | None:
+    """The label of ``by_pol`` for a row of charge sign ``pol``. A row that
+    carries no sign takes the negative reading where both exist (the
+    pipeline's historical default) and the only reading where one does."""
+    if pol is not None:
+        return by_pol.get(pol)
+    if "-" in by_pol:
+        return by_pol["-"]
+    return next(iter(by_pol.values())) if len(by_pol) == 1 else None
+
+
+def _element_diff(ion: dict, comp: dict) -> tuple:
+    return _diff_key({el: ion.get(el, 0) - comp.get(el, 0) for el in set(ion) | set(comp)})
 
 
 def _mech_to_adduct(row) -> str:
-    """Adduct label from the exact ion-vs-compound element difference."""
+    """Adduct label from the exact ion-vs-compound element difference.
+
+    Raises ``UnknownAdductError`` when the difference is no registered adduct of
+    the row's polarity: a guessed label puts ion_mz, the channel census and
+    every per-adduct gate on the wrong channel (see ``_adduct_diff_tables``)."""
     ion = str(row.get("ion_formula") or "")
-    # fold heavy isotopes ('^N' -> 'N') before the element diff so a 15N reagent
-    # cluster reads the same (N+1, O+3) diff as 14N; the '^N' marker in the raw
-    # ion string then upgrades the label to the heavy adduct just below.
-    ci = C.fold_isotopes(C.parse_formula(ion))
-    cc = C.fold_isotopes(C.parse_formula(str(row.get("compound_formula") or "")))
-    diff = tuple(
-        sorted(
-            (el, ci.get(el, 0) - cc.get(el, 0))
-            for el in set(ci) | set(cc)
-            if ci.get(el, 0) != cc.get(el, 0)
-        )
-    )
-    add = _DIFF_TO_ADDUCT.get(diff, "[M-H]-")
-    # The element diff cannot see isotopic labelling: a ¹⁵N-nitrate reagent cluster
-    # has the SAME (N+1, O+3) diff as a ¹⁴N one, but the server writes the heavy N
-    # as '^N' in the ion formula. Without this, the ¹⁵N adduct is labelled [M+NO3]-
-    # and the +61.99 (¹⁴N) shift puts ion_mz / jitter ~1 Da off.
-    if add == "[M+NO3]-" and "^N" in ion:
-        return "[M+^NO3]-"
-    # same blindness for the ¹⁵N-ammonium cluster: (H+4, N+1) is the ¹⁴N diff,
-    # the '^N' in the ion string is what makes it the +19.0309 labelled adduct.
-    if add == "[M+NH4]+" and "^N" in ion:
-        return "[M+^NH4]+"
-    # Nor can it see polarity: the pipeline's Br-CIMS roots read every diff
-    # negative by default, but a CATION row must flip the EasyIC channels -- an
-    # EMPTY diff is charge transfer [M]+. (not electron attachment [M]-., a
-    # -0.0011 two-electron mass error on every anchor) and an H-1 diff is
-    # HYDRIDE abstraction [M-H]+ (not deprotonation). The charge sign comes off
-    # the ion formula itself ('C16H10+'), falling back to the server's bare '+'
-    # mechanism stamp.
-    positive = ion.rstrip(".").endswith("+") or (
-        str(row.get("ionization_mechanism") or "") == "+")
-    if positive:
-        if add == "[M]-.":
-            return "[M]+."
-        if diff == (("H", -1),):
-            return "[M-H]+"
-        # METHYL loss (the methylsiloxanes' channel): (C-1, H-3). Nothing else
-        # presents that diff, so unlike the H-1 case there is no negative-mode
-        # reading to flip away from -- but it still has to be keyed somewhere or
-        # the row falls through `.get(diff, "[M-H]-")` and a committed D4
-        # [M-CH3]+ is written to the ledger as a DEPROTONATION (the urea /
-        # [M+I2]- silent-mislabel trap).
-        if diff == (("C", -1), ("H", -3)):
-            return "[M-CH3]+"
+    comp = str(row.get("compound_formula") or "")
+    # The diff cannot see polarity: the charge sign comes off the ion formula
+    # itself ('C16H10+', 'C5H7O2-', the radical '.' stripped), falling back to
+    # the server's bare '+' mechanism stamp for an unsigned ion. An EMPTY diff
+    # on a cation is charge transfer [M]+. (not electron attachment [M]-., a
+    # -0.0011 two-electron mass error on every anchor), an H-1 diff is HYDRIDE
+    # abstraction [M-H]+ (not deprotonation).
+    sign = ion.rstrip(".")[-1:]
+    pol = sign if sign in ("+", "-") else (
+        "+" if str(row.get("ionization_mechanism") or "") == "+" else None)
+    folded, labelled = _adduct_diff_tables()
+    # The folded diff cannot see isotopic labelling either: a ¹⁵N-nitrate cluster
+    # has the SAME (N+1, O+3) diff as a ¹⁴N one, and labelling it [M+NO3]- puts
+    # ion_mz / jitter ~1 Da off. The server writes the heavy N as '^N' in the ion
+    # formula, so a marked ion is read on its unfolded diff first.
+    if "^" in ion:
+        add = _pick_polarity(labelled.get(_element_diff(
+            C.parse_formula(ion), C.parse_formula(comp)), {}), pol)
+        if add is not None:
+            return add
+    diff = _element_diff(C.fold_isotopes(C.parse_formula(ion)),
+                         C.fold_isotopes(C.parse_formula(comp)))
+    add = _pick_polarity(folded.get(diff, {}), pol)
+    if add is None:
+        kind = {"+": "cation ", "-": "anion "}.get(pol, "")
+        shown = " ".join(f"{el}{n:+d}" for el, n in diff) or "(no change)"
+        raise UnknownAdductError(
+            f"ion {ion!r} minus compound {comp!r} = {shown} is no registered "
+            f"{kind}adduct (chemistry.ADDUCT_SHIFTS): register the channel "
+            "(chemistry.register_adduct / a built-in profile) rather than let the "
+            "row be labelled by guess")
     return add
 
 
@@ -716,6 +1102,7 @@ def commit_winners(
     claim_unexplained_only: bool = False,
     only_peaks: set | None = None,
     line_gate: str | None = "refuse",
+    profile=None,
 ) -> dict:
     """Commit arbitration winners + their isotope children into the ledger.
     Skips peaks that are locked or already own a better assignment. Returns a
@@ -730,13 +1117,19 @@ def commit_winners(
     (satellites.record_refusal) and into rejected['own_line'] -- and keeps
     today's outcome where the line is untestable; 'strict' also commits an
     untestable one at Low confidence at most (Candidate); None skips the
-    contract. Inert off an Orbitrap-class run (satellites.LineGate)."""
+    contract. Inert off an Orbitrap-class run (satellites.LineGate).
+
+    `profile` (the run's ContextProfile) lets a TOF nitrate run read a winner's
+    same-ion cluster decomposition (`_prefer_adduct_reading`); None keeps every
+    winner's label as arbitrated."""
     win = arb.get("winners", pd.DataFrame())
     kids = arb.get("iso_children", pd.DataFrame())
     if len(win):
         # stronger claims commit first, so within-pass conflicts (two winners
         # wanting the same isotope child) resolve toward the better evidence
-        win = win.sort_values("eff_score", ascending=False, na_position="last")
+        win = win.sort_values("eff_score", ascending=False, kind=_tie_kind(cfg), na_position="last")
+        if getattr(cfg, "stable_ties", False):
+            _count_ties("commit_order", win["eff_score"])
     committed, locked_ids = [], []
     rejected = {"nan_ppm": 0, "mass_gate": 0, "minor_channel": 0}
     gate = None            # the file's commit contract, built on the first heteroatom winner
@@ -758,6 +1151,11 @@ def commit_winners(
     # series/GKA proposals and known-neutral completions carry structural
     # evidence by construction (chain membership / an already-assigned neutral)
     series_like = ("series" in method) or ("gka" in method) or ("completion" in method)
+    # ... which buys the 2..4-sigma band here, except on a TOF-class run judged by the batch's
+    # error model: there the end audit (postprocess.audit_mass_gate) clears a weak (not High /
+    # Good) series commit beyond 2 sigma, and an in-pass commit it will clear must not anchor
+    # a cascade first -- so only a High / Good reading or an observed isotope line buys the band
+    # there (chain_buys_band)
     for _, w in win.iterrows():
         pid = w["peak_id"]
         if only_peaks is not None and pid not in only_peaks:
@@ -776,9 +1174,11 @@ def commit_winners(
         # real accuracy, not a fixed window. Pattern evidence (a Mascope-
         # confirmed isotopologue or a series-derived proposal) buys the
         # 2..4 sigma band; nothing buys more.
-        z = z_of(w["ppm_error"], cfg, w.get("sample_peak_mz"))
+        z = z_of(w["ppm_error"], cfg, w.get("sample_peak_mz"), peak_snr(ledger, pid, cfg))
         if z is not None:
-            pattern = (w["n_iso"] or 0) >= 1 or series_like
+            pattern = (w["n_iso"] or 0) >= 1 or (
+                series_like and chain_buys_band(cfg, w["raw_score"], w["ppm_error"], w["n_iso"], w["tied"],
+                                                w.get("sample_peak_mz")))
             if z > cfg.cal_z_pattern or (z > cfg.cal_z_accept and not pattern):
                 rejected["mass_gate"] += 1
                 BL.note_winner(w, f"mass-gate z={z:.1f}>{cfg.cal_z_pattern if pattern else cfg.cal_z_accept:.1f}"
@@ -816,8 +1216,9 @@ def commit_winners(
         # Y.Br- / Y.HBr.Br- produce the IDENTICAL ion, so no spectral evidence
         # can distinguish them. The reagent halogen is read as part of the
         # adduct/cluster whenever the decomposition Y = X - HX is structurally
-        # valid (user policy, 2026-06-11).
-        w = _prefer_adduct_reading(w, cfg)
+        # valid (by policy). On a TOF nitrate run the same policy
+        # reads an organonitrate [M-H]- as its nitrate cluster.
+        w = _prefer_adduct_reading(w, cfg, profile)
         try:
             if L.is_locked(ledger, pid):
                 continue
@@ -891,10 +1292,41 @@ def commit_winners(
     # attach isotope children (parents must now own M0)
     n_iso_attached = 0
     n_displaced = 0
+    own = bool(getattr(cfg, "iso_child_owner", False))
+    # children attached in THIS call (iso_child_owner); a later call (the next pass-3 family or halogen set,
+    # a later pass) starts empty, and the ledger lets it move an attached line to a new parent
+    taken = set()
+    # the children the switch did not attach, by reason (ISO_CHILD_OWNER_KEYS; recorded only when on)
+    own_skip = dict.fromkeys(ISO_CHILD_OWNER_KEYS, 0)
+    if len(kids) and own:
+        par_eff = dict(zip(win["peak_id"], pd.to_numeric(win["eff_score"]))) if len(win) else {}
+        kids = kids.assign(_par_eff=kids["parent_peak_id"].map(par_eff)).sort_values(
+            ["_par_eff", "parent_peak_id", "peak_id"], ascending=[False, True, True],
+            kind="mergesort", na_position="last")
+        # the ion a child was predicted for: its own column, else its parent peak's winner (one per call)
+        win_ion = dict(zip(win["peak_id"], win["ion_formula"])) if "ion_formula" in win.columns else {}
     if len(kids):
         for _, k in kids.iterrows():
             try:
-                if not (
+                if own:
+                    if k["peak_id"] in taken:
+                        own_skip["already_taken"] += 1
+                        continue
+                    if L.role_of(ledger, k["parent_peak_id"]) != L.ROLE_M0:
+                        own_skip["parent_not_m0"] += 1
+                        continue
+                    want = k.get("parent_ion_formula")
+                    if want is None or pd.isna(want):
+                        want = win_ion.get(k["parent_peak_id"])
+                    held = ledger.loc[ledger.peak_id == k["parent_peak_id"], "ion_formula"].iloc[0]
+                    if want is None or pd.isna(want):
+                        if k["parent_peak_id"] not in set(committed):    # no predicted-for ion known
+                            own_skip["no_ion_parent_not_committed"] += 1
+                            continue
+                    elif pd.isna(held) or not _same_ion(held, want):
+                        own_skip["not_own_ion"] += 1
+                        continue
+                elif not (
                     k["parent_peak_id"] in set(committed)
                     or L.role_of(ledger, k["parent_peak_id"]) == L.ROLE_M0
                 ):
@@ -920,6 +1352,9 @@ def commit_winners(
                         pd.notna(prow["ion_score"])
                         and prow["ion_score"] >= crow["ion_score"]
                     )
+                    # A child that keeps its own M0 here (High, or a parent with the lower ion_score) is NOT
+                    # added to `taken`: a later row's parent with a lower eff_score but a higher ion_score can
+                    # still displace it in the same call. The code before iso_child_owner did the same.
                     if not child_immune and parent_stronger:
                         L.displace_to_isotopologue(
                             ledger,
@@ -930,6 +1365,7 @@ def commit_winners(
                         )
                         n_displaced += 1
                         n_iso_attached += 1
+                        taken.add(k["peak_id"])
                     continue
                 L.attach_isotopologue(
                     ledger,
@@ -939,6 +1375,7 @@ def commit_winners(
                     iso_match_score=k["iso_score"],
                 )
                 n_iso_attached += 1
+                taken.add(k["peak_id"])
             except L.LedgerError:
                 continue
     if locked_ids:
@@ -957,6 +1394,10 @@ def commit_winners(
     }
     if n_not_own:
         out["iso_not_own"] = n_not_own
+    if own:
+        # this call's counts (ISO_CHILD_OWNER_KEYS), and the same added to the file's record
+        out["iso_child_owner_counts"] = dict(own_skip)
+        _switch_add("iso_child_owner_counts", own_skip)
     return out
 
 
@@ -977,7 +1418,53 @@ def _reactive_iodine_formulas() -> set:
     return _RI_CACHE
 
 
-def _prefer_adduct_reading(w, cfg: PassConfig):
+def _nitrate_cluster_reading(w, cfg: PassConfig, profile):
+    """The nitrate-cluster decomposition of a TOF [M-H]- winner, or None.
+    (X + HNO3) [M-H]- and X [M+NO3]- are the same ion (X + H^NO3 and
+    [M+^NO3]- on a labelled-nitrate run); the reagent-cluster reading is the
+    preferred decomposition, as for the halide reagent below and in arbitration
+    (`_nitrate_twin_first`), which settles it only where the twin was scored on
+    the same peak -- a series / completion / residual pass proposes the [M-H]-
+    reading alone. Fires when: the run is TOF-class (`_tof_run`; an Orbitrap
+    nitrate run keeps its NOx-skeleton rule, an unknown class today's labels);
+    the cluster channel is one of the run's own analyte channels
+    (`cfg.run_adducts`; a carried-over channel is pass 0's only) and registered;
+    X is a structurally valid neutral (C >= 1, DBE, oxygen) that is a plausible
+    anion neutral (`_plausible_cluster_neutral`: the run's filter admits it, and
+    it is no hydrocarbon or N-only formula) -- the acid exception: where X fails
+    it, the [M-H]- reading stays (a nitroaromatic acid; C14H15NO3, not C14H14). The ion, score
+    and ppm are unchanged; only the decomposition is."""
+    if profile is None or not _tof_run(cfg) or w.get("adduct") != "[M-H]-":
+        return None
+    run = _run_channels(cfg)
+    y = str(w["neutral"])
+    cy = C.parse_formula(y)
+    for adduct, atom in _NITRATE_CLUSTER.items():
+        if adduct not in run or adduct not in C.ADDUCT_SHIFTS:
+            continue
+        x = dict(cy)
+        for el, n in (("H", 1), (atom, 1), ("O", 3)):
+            x[el] = x.get(el, 0) - n
+        if any(v < 0 for v in x.values()):
+            continue
+        x = {k: v for k, v in x.items() if v}
+        if x.get("C", 0) < 1 or not C.dbe_ok(x)[0] or not C.oxygen_ok(x)[0]:
+            continue
+        xf = C.format_formula(x)
+        if not _plausible_cluster_neutral(xf, profile):
+            continue
+        w = w.copy()
+        w["adduct"] = adduct
+        w["neutral"] = xf
+        w["_relabel_note"] = (
+            f" Ion identical to {y} [M-H]-; nitrate-cluster reading preferred "
+            f"(same-ion decomposition, the reagent assigned to the cluster)."
+        )
+        return w
+    return None
+
+
+def _prefer_adduct_reading(w, cfg: PassConfig, profile=None):
     """Relabel a winner whose NEUTRAL carries the reagent halogen so the Br
     sits in the adduct/cluster, not the neutral (user reagent rule). With
     Y = X - HBr (structurally valid):
@@ -989,9 +1476,14 @@ def _prefer_adduct_reading(w, cfg: PassConfig):
     Iodide-specific (acids only; see the inline guard):
       X(I)  [M+I]-       -> M [M-H+I2]-         (M = X with I->H; covalent ==
                                                  conjugate-base . I2 cluster)
+    Nitrate, TOF-class runs only (`_nitrate_cluster_reading`, needs `profile`):
+      (X+HNO3) [M-H]-    -> X [M+NO3]-          (deprotonation == NO3 cluster)
     The ion formula, score and ppm are unchanged -- only the decomposition is.
     A relabel onto a cluster adduct only fires when that adduct's exact mass is
     registered, so we never invent an unmodelled channel."""
+    nit = _nitrate_cluster_reading(w, cfg, profile)
+    if nit is not None:
+        return nit
     el = cfg.reagent_element
     if not el:
         return w
@@ -1100,7 +1592,8 @@ def _commentary(w, pass_no, method) -> str:
     note = w.get("_relabel_note") if hasattr(w, "get") else None
     if note:
         base += note
-    note = w.get("_c13_note") if hasattr(w, "get") else None
-    if isinstance(note, str) and note:
-        base += note
+    for key in ("_twin_note", "_c13_note"):
+        note = w.get(key) if hasattr(w, "get") else None
+        if isinstance(note, str) and note:
+            base += note
     return base

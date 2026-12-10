@@ -12,11 +12,12 @@ from peaky.chem import chemistry as C
 from peaky.chem import isotopes as ISO
 from peaky.assignment import ledger as L
 from peaky.assignment import iso_response as IR
+from peaky.assignment import tof_m1 as TM
 from peaky.assignment import satellites as SAT
 
 
 from .config import PassConfig
-from .core import cal_sigma_at, z_of
+from .core import cal_sigma_at, peak_snr, z_of
 
 __all__ = [
     "_D13C",
@@ -35,6 +36,8 @@ __all__ = [
     "demote_carbon_inconsistent",
     "demote_massgate_monsters",
     "audit_isotopes",
+    "C13_CLAMP_NOT_TESTABLE",
+    "WHY_LINE_BELOW_NOISE",
     "audit_mass_gate",
     "REARB_WINNER_DBE_PER_C",
     "REARB_ALT_MIN_SCORE",
@@ -50,6 +53,25 @@ _DBR = 1.9979535  # 81Br - 79Br
 
 
 _R13C = 0.0107  # 13C natural abundance per carbon
+#: the 13C completeness check on a TOF-class run (`audit_isotopes`, step 4): the satellite is looked for within
+#: TOF_SAT_FWHM x the FWHM at its m/z (a ~4-9k TOF blends 13C with the neighbouring +H isobar, and a weak line's
+#: centroid moves 5-15 ppm from file to file), and its absence counts only when the predicted line would be picked:
+#: above TOF_SAT_FLOOR_X x the file's local floor (the TOF_SAT_FLOOR_QUANTILE height within +-TOF_SAT_FLOOR_SPAN_DA,
+#: as batch.reagent_water's rung test) and above TOF_SAT_RESIDUAL x the tallest peak within +-0.5 Da (the TOF
+#: picker fits a nominal mass greedily and stops at a 10 % residual). On four field nitrate / bromide TOF batches
+#: 96-98 % of the old clears failed one of the three: 70-90 % had a line within half a FWHM.
+TOF_SAT_FWHM = 0.5
+TOF_SAT_FLOOR_X = 1.5
+TOF_SAT_FLOOR_QUANTILE = 0.05
+TOF_SAT_FLOOR_SPAN_DA = 25.0
+TOF_SAT_RESIDUAL = 0.10
+#: the record the 13C carbon clamp (`audit_isotopes`, step 3) leaves on a reading it cannot test: on an Orbitrap-class
+#: spectrum (not a trace sample) its 13C line's predicted S/N (the M0's server S/N x the expected line / M0 height) is
+#: under PassConfig.audit_min_snr13, the completeness check's gate. The reading stays and the row's commentary says
+#: "13C clamp not testable (line_below_noise): predicted 13C S/N <s> < <gate>; the line reads ~C<c>, formula C<n>"
+#: (the why token of the evidence-record vocabulary). A TOF-class run keeps its one-sided clamp ungated.
+C13_CLAMP_NOT_TESTABLE = "13C clamp not testable"
+WHY_LINE_BELOW_NOISE = "line_below_noise"
 
 
 _R81BR = 0.9728  # 81Br/79Br abundance ratio
@@ -80,6 +102,34 @@ def _peak_near(mzs: "pd.Series", target: float, ppm: float = 5.0):
     d = (mzs - target).abs()
     i = d.idxmin()
     return i if d.loc[i] <= tol else None
+
+
+def _tof_satellite(ledger: pd.DataFrame, cfg: PassConfig):
+    """On a TOF-class run (cfg.width_model), the test the 13C completeness check adds: f(m_sat, expected) is True
+    when an absent satellite at m_sat is evidence -- no peak within TOF_SAT_FWHM x FWHM(m_sat), and the expected
+    height clears the file's local floor and the picker's residual (see TOF_SAT_*). None on any other run."""
+    from peaky.batch import reagent_water as RW
+    fwhm = RW.tof_fwhm(getattr(cfg, "width_model", None))
+    if fwhm is None:
+        return None
+    pk = ledger[["mz", "height"]].apply(pd.to_numeric, errors="coerce").dropna().sort_values("mz")
+    mz, h = pk["mz"].to_numpy(), pk["height"].to_numpy()
+
+    def absent_counts(m: float, expected: float) -> bool:
+        if not len(mz):
+            return False
+        w = TOF_SAT_FWHM * float(fwhm(m))
+        a, b = np.searchsorted(mz, [m - w, m + w])
+        if b > a:
+            return False                       # a line is there: blended or displaced, not absent
+        a, b = np.searchsorted(mz, [m - TOF_SAT_FLOOR_SPAN_DA, m + TOF_SAT_FLOOR_SPAN_DA])
+        if b > a and expected < TOF_SAT_FLOOR_X * float(np.quantile(h[a:b], TOF_SAT_FLOOR_QUANTILE)):
+            return False                       # under the picker's local floor
+        a, b = np.searchsorted(mz, [m - 0.5, m + 0.5])
+        if b > a and expected < TOF_SAT_RESIDUAL * float(h[a:b].max()):
+            return False                       # under the picker's residual at this nominal mass
+        return True
+    return absent_counts
 
 
 def _si_m1_consistent(
@@ -590,9 +640,14 @@ def demote_carbon_inconsistent(
     with a low-carbon CHON mass-fit (e.g. C11H10N2O15 on the 4.7k-cps 409.0015,
     whose 13C satellite measures ~C16), pass 4 skips it because it is no longer
     unexplained, and the audit only clears it after every pass has run -- too
-    late to re-assign as the di-bromide SOA cluster (C15H22O3 [M+HBr+Br]-)."""
+    late to re-assign as the di-bromide SOA cluster (C15H22O3 [M+HBr+Br]-).
+
+    On a TOF-class run the line is read against the formula's whole nominal +1 share and the run's M+1
+    model (tof_m1.contradicts, the model fitted here on first use, before anything is cleared): a deficit
+    refutes as before, an excess only above the model's ceiling at the line's height."""
     mzs = ledger["mz"]
     n = 0
+    m1 = TM.model_for(ledger, cfg, log=log)
     for _, r in ledger[
         (ledger["role"] == L.ROLE_M0) & ~ledger["locked"].astype(bool)
     ].iterrows():
@@ -632,17 +687,21 @@ def demote_carbon_inconsistent(
         if h_sat < cfg.height_cutoff:
             continue
         # raw and, where the run reads its lines by area (iso_response.py), by area against the file's
-        # response too: both must contradict, in the same direction
-        bad, c_est = IR.contradicts(getattr(cfg, "iso_response_fit", None), n_c, h0=h0, h_sat=h_sat,
-                                    a0=_num(r.get("area")), a_sat=a_sat, snr0=_num(r.get("signal_to_noise")),
-                                    area_mode=bool(getattr(cfg, "iso_area", False)))
+        # response too: both must contradict, in the same direction. A TOF: one-sided against its M+1 model
+        note = ""
+        if m1 is not None:
+            bad, c_est, note = TM.contradicts(m1, r["ion_formula"], n_c, h0=h0, h_sat=h_sat, edge=m1.get("edge"))
+        else:
+            bad, c_est = IR.contradicts(getattr(cfg, "iso_response_fit", None), n_c, h0=h0, h_sat=h_sat,
+                                        a0=_num(r.get("area")), a_sat=a_sat, snr0=_num(r.get("signal_to_noise")),
+                                        area_mode=bool(getattr(cfg, "iso_area", False)))
         if bad:
             try:
                 L.clear_assignment(
                     ledger,
                     r["peak_id"],
                     reason=f"carbon-clamp (pre-pass-4): 13C ratio measures ~C"
-                    f"{c_est:.0f}, formula claims C{n_c}",
+                    f"{c_est:.0f}, formula claims C{n_c}" + (f" ({note})" if note else ""),
                 )
                 n += 1
             except L.LedgerError:
@@ -671,7 +730,7 @@ def demote_massgate_monsters(
     for _, r in ledger[
         (ledger["role"] == L.ROLE_M0) & ~ledger["locked"].astype(bool)
     ].iterrows():
-        z = z_of(r["ppm_error"], cfg, r.get("mz"))
+        z = z_of(r["ppm_error"], cfg, r.get("mz"), peak_snr(ledger, r["peak_id"], cfg))
         if z is not None and z > cfg.cal_z_pattern:
             try:
                 L.clear_assignment(
@@ -704,15 +763,30 @@ def audit_isotopes(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict:
        a formula whose C is far outside it is wrong (C19 claimed, ~C11 seen).
     4. 13C completeness: a formula predicting a comfortably-visible 13C
        satellite that has NO peak at +1.0034 is wrong.
+
+    On an Orbitrap-class spectrum (not a trace sample) steps 3 and 4 judge a
+    13C line only where its predicted S/N reaches PassConfig.audit_min_snr13:
+    below it the line is not testable. Step 4 then does not clear; step 3
+    keeps the reading and notes on its row that the clamp could not test it
+    (C13_CLAMP_NOT_TESTABLE, why WHY_LINE_BELOW_NOISE, the predicted S/N).
+
+    On a TOF-class run steps 2-4 read the line against the formula's whole
+    nominal +1 share (13C + 15N + 17O + 2H + 33S, tof_m1.m1_ratio), the
+    sweeper attaches up to the run's M+1 ceiling at the line's height where
+    that exceeds 2.5x, and the clamp is one-sided against the run's M+1
+    model (tof_m1.contradicts) -- the model fitted before this audit changes
+    anything, if the pre-pass-4 clamp did not already fit it.
     """
     out = {
         "doublet_child": 0,
         "doublet_cleared": 0,
         "c13_attached": 0,
         "c13_clamp": 0,
+        "c13_clamp_untestable": 0,
         "c13_missing": 0,
     }
     mzs = ledger["mz"]
+    m1 = TM.model_for(ledger, cfg, log=log)
 
     # --- 1. Br-doublet repair over committed M0s ---
     m0 = ledger[
@@ -780,26 +854,35 @@ def audit_isotopes(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict:
     # the satellite detection floor: the height gate for a spectrum, or the
     # caller's per-spectrum floor for a derived table (see PassConfig.audit_floor_cps)
     floor = cfg.audit_floor_cps if cfg.audit_floor_cps is not None else cfg.height_cutoff
-    # ... and, on one Orbitrap-class spectrum, the line's own predicted S/N (PassConfig.audit_min_snr13)
+    # ... and, on one Orbitrap-class spectrum, the line's own predicted S/N (PassConfig.audit_min_snr13):
+    # the completeness check (step 4) and the carbon clamp (step 3) judge a 13C line only at or above it
     min_snr13 = (cfg.audit_min_snr13 if getattr(cfg, "instrument_class", None) == "orbitrap"
                  and not getattr(cfg, "trace_sample", False) else None)
     kids = ledger[ledger["role"] == L.ROLE_ISO]
     resp = getattr(cfg, "iso_response_fit", None)
-    for _, r in ledger[ledger["role"] == L.ROLE_M0].iterrows():
+    tof = _tof_satellite(ledger, cfg)
+    for ri, r in ledger[ledger["role"] == L.ROLE_M0].iterrows():
         if bool(r["locked"]):
             continue
-        n_c = C.parse_formula(str(r["ion_formula"])).get("C", 0)
+        ion_cnt = C.parse_formula(str(r["ion_formula"]))
+        n_c = ion_cnt.get("C", 0)
         if n_c < 1:
             continue
         # the 13C height the summed list is expected to keep: the natural share x the file's median response
         # at the line's expected S/N (a line near the scans' floor is lost in the scans it does not clear).
-        # The response is an AREA ratio and heights read lower still: the expectation is an upper bound
-        natural = float(r["height"]) * _R13C * n_c
+        # The response is an AREA ratio and heights read lower still: the expectation is an upper bound.
+        # A TOF blends the whole nominal +1 share into the line
+        m1_share = TM.m1_ratio(ion_cnt) if m1 is not None else _R13C * n_c
+        natural = float(r["height"]) * m1_share
+        # the sweeper's attach cap: 2.5x the natural share, or the TOF run's M+1 ceiling at this height if higher
+        attach_x = (max(2.5, TM.ceiling(m1, TM.x_of(m1_share, float(r["height"]), m1.get("edge"))))
+                    if m1 is not None else 2.5)
         snr0 = _num(r.get("signal_to_noise"))
-        x13 = math.log10(snr0 * _R13C * n_c) if snr0 and snr0 > 0 else None
+        # the line's expected S/N on the same share (R13C x n_c off a TOF, so unchanged there)
+        x13 = math.log10(snr0 * m1_share) if snr0 and snr0 > 0 else None
         expected = natural * (IR.scale(resp, x13) if resp else 1.0)
         # the 13C line's predicted S/N: its absence is evidence only above min_snr13 (Orbitrap)
-        snr13 = snr0 * _R13C * n_c * (expected / natural) if snr0 and snr0 > 0 and natural > 0 else None
+        snr13 = snr0 * m1_share * (expected / natural) if snr0 and snr0 > 0 and natural > 0 else None
         k = kids[
             (kids["parent_peak_id"] == r["peak_id"])
             & (kids["iso_label"].astype(str) == "13C")
@@ -811,7 +894,7 @@ def audit_isotopes(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict:
                 and ledger.at[j, "role"] == L.ROLE_UNEXPLAINED
                 and expected > 0
                 and ledger.at[j, "height"] >= 0.3 * expected
-                and ledger.at[j, "height"] <= 2.5 * natural
+                and ledger.at[j, "height"] <= attach_x * natural
             ):
                 try:
                     L.attach_isotopologue(
@@ -823,9 +906,14 @@ def audit_isotopes(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict:
                     pass
         if len(k):
             h_sat = float(k.iloc[0]["height"])
-            bad, c_est = IR.contradicts(resp, n_c, h0=float(r["height"]),
-                                        h_sat=h_sat, a0=_num(r.get("area")), a_sat=_num(k.iloc[0].get("area")),
-                                        snr0=snr0, area_mode=bool(getattr(cfg, "iso_area", False)))
+            note = ""
+            if m1 is not None:
+                bad, c_est, note = TM.contradicts(m1, r["ion_formula"], n_c, h0=float(r["height"]), h_sat=h_sat,
+                                                  edge=m1.get("edge"))
+            else:
+                bad, c_est = IR.contradicts(resp, n_c, h0=float(r["height"]),
+                                            h_sat=h_sat, a0=_num(r.get("area")), a_sat=_num(k.iloc[0].get("area")),
+                                            snr0=snr0, area_mode=bool(getattr(cfg, "iso_area", False)))
             # clamp ONLY on a reliably-measured 13C satellite (>= the detection
             # floor). A sub-floor 13C ratio is noise and under-reads carbon,
             # which would falsely clear genuine low-intensity M0s (the ~2k cps
@@ -836,12 +924,27 @@ def audit_isotopes(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict:
                 and h_sat >= floor
                 and bad
             ):
+                if min_snr13 is not None and snr13 is not None and snr13 < min_snr13:
+                    # Orbitrap-class: a line predicted under min_snr13 gives no carbon count, read low or
+                    # high. The summed list keeps it only in the scans where it clears the floor, so it
+                    # reads low (on a 2026 urea field batch 1 in 5 committed 13C lines at S/N 5-10 reads
+                    # under 0.65x its share); and noise or a weak unresolved neighbour is a large share of
+                    # so small a line, so it can read high as well. The gate reads the line's S/N, not the
+                    # direction of the reading. The clamp cannot test it: the reading stays (its 13C line
+                    # stays attached, as under the height floor above), its row says so.
+                    note = (f"{C13_CLAMP_NOT_TESTABLE} ({WHY_LINE_BELOW_NOISE}): predicted 13C S/N "
+                            f"{snr13:.1f} < {min_snr13:g}; the line reads ~C{c_est:.0f}, formula C{n_c}")
+                    prev = ledger.at[ri, "commentary"]
+                    prev = "" if prev is None or pd.isna(prev) else str(prev)
+                    ledger.at[ri, "commentary"] = f"{prev}; {note}" if prev else note
+                    out["c13_clamp_untestable"] += 1
+                    continue
                 try:
                     L.clear_assignment(
                         ledger,
                         r["peak_id"],
                         reason=f"isotope audit: 13C ratio measures ~C"
-                        f"{c_est:.0f}, formula claims C{n_c}",
+                        f"{c_est:.0f}, formula claims C{n_c}" + (f" ({note})" if note else ""),
                     )
                     out["c13_clamp"] += 1
                 except L.LedgerError:
@@ -850,6 +953,7 @@ def audit_isotopes(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict:
             expected >= 1.5 * floor
             and (min_snr13 is None or snr13 is None or snr13 >= min_snr13)
             and _peak_near(mzs, r["mz"] + _D13C, ppm=cfg.audit_sat_ppm) is None
+            and (tof is None or tof(float(r["mz"]) + _D13C, expected))
         ):
             # twin-satellite fallback: when the peak has a halogen isotope
             # twin, the twin's OWN 13C satellite (13C+81Br / 13C+37Cl) is
@@ -898,6 +1002,8 @@ def audit_isotopes(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict:
             f"cleared, {out['c13_attached']} 13C satellites attached, "
             f"{out['c13_clamp']} carbon-clamp clears, "
             f"{out['c13_missing']} missing-13C clears"
+            + (f", {out['c13_clamp_untestable']} carbon clamps not testable (13C line predicted "
+               f"under S/N {min_snr13:g})" if out["c13_clamp_untestable"] else "")
         )
     return out
 
@@ -907,7 +1013,20 @@ def audit_mass_gate(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict
     calibration (pass 1 runs before the backbone exists). Clears, never
     rewrites: a >4-sigma mass error means the formula is wrong no matter what
     the isotope pattern says; a 2..4-sigma Low/Suspect with no pattern
-    evidence is just the closest of many candidates."""
+    evidence is just the closest of many candidates.
+
+    On a TOF-class run with the batch's error model each row is judged at its
+    own peak's S/N (passes.core.cal_sigma_at). A weak series / GKA / completion /
+    deep-series commit is judged like any other weak row: its chain membership was
+    the PROPOSER's evidence -- a formula reached by a mass difference from an
+    anchor -- not an observed isotope line, so it does not buy the 2..4-sigma band
+    here (on a chamber nitrate TOF bench 60 of 105 clears were such commits; at the
+    S/N-aware sigma every one of them sat inside 2 sigma). On such a run
+    commit_winners and pass 4's deep series agree with it (passes.core.
+    chain_buys_band: a chain proposal buys the band only where it grades High /
+    Good, which this sweep keeps), so a commit the audit would clear does not
+    anchor a cascade first. relabel_confidence can still regrade a row between
+    its commit and this sweep; that is the one gap left."""
     out = {"cleared_z": 0, "cleared_z_noiso": 0, "cleared_nan": 0}
     if cfg.cal_mu is None:
         return out
@@ -918,7 +1037,7 @@ def audit_mass_gate(ledger: pd.DataFrame, cfg: PassConfig, *, log=print) -> dict
     for _, r in m0.iterrows():
         weak = not str(r["confidence"]).startswith(("High", "Good"))
         has_kids = r["peak_id"] in parents_with_kids
-        z = z_of(r["ppm_error"], cfg, r.get("mz"))
+        z = z_of(r["ppm_error"], cfg, r.get("mz"), peak_snr(ledger, r["peak_id"], cfg))
         try:
             if z is None:
                 if pd.isna(r["ppm_error"]) and weak and not has_kids:
@@ -1026,7 +1145,8 @@ def rearbitrate_offcal_degenerate(
         log("[rearbitrate] uncalibrated; off-cal winner re-arbitration skipped")
         return out
     chan_count = m0.groupby("neutral_formula")["adduct"].nunique()
-    reflist = cfg.reflist_formulas or frozenset()
+    from peaky.assignment import reflists as _RL
+    reflist = (cfg.reflist_formulas or frozenset()) if _RL.list_roles_of(cfg).rearbitrate else frozenset()
     gate = SAT.LineGate(ledger, cfg)     # the commit contract (Orbitrap-class; inert elsewhere)
 
     for pid in m0["peak_id"].tolist():

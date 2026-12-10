@@ -1,30 +1,30 @@
-"""Isotope-pattern prescan -> grid constraints.
+"""Isotope-pattern prescan -> the grid's carbon cap.
 
 This is deliberately NOT a scorer. Mascope (match_compounds) is the authoritative
 judge of whether an isotopologue pattern fits a formula. The prescan only looks
-at the raw peak list to answer two cheap questions that shrink the candidate
-search before we ever call the server:
+at the raw peak list to answer one cheap question that shrinks the candidate
+search before we ever call the server: what is the largest carbon number implied
+by the brightest 13C satellites? -> cap C in the grid (passes.build_ranges,
+residual stage A). It walks the intensity-sorted peak list for the 13C satellite
+at +1.00336 with a plausible intensity ratio.
 
-  1. Which heteroatoms show isotope-pair evidence (Br, Cl, S, Si)? -> only put
-     those elements in the grid ranges (huge combinatorial saving).
-  2. What is the largest carbon number implied by the brightest 13C satellites?
-     -> cap C in the grid.
-
-It walks the deduplicated, intensity-sorted peak list looking for satellite
-pairs at characteristic delta-m with plausible intensity ratios.
+(The prescan's Br / Cl / S / Si flags and `constrain_ranges`, which would have put
+only the flagged heteroatoms in the grid, were removed in 0.5.3: no code read
+them -- heteroatoms enter a neutral only through the pass-3 families'
+`extra_elements`, and the element-evidence gate judges them per row.)
 """
 from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
 
-__version__ = "0.5.2"  # + D_13C_EXACT: the one exact 13C spacing the batch checks, the element evidence and the side-lobe rule share
+__version__ = "0.5.3"  # 0.5.3: the prescan keeps only its 13C carbon estimate (the Br / Cl / S / Si flags, their evidence list, reagent_mzs and constrain_ranges were read by nothing); 0.5.2: + D_13C_EXACT: the one exact 13C spacing the batch checks, the element evidence and the side-lobe rule share
 # delta-m (Da) between an isotopologue satellite and its monoisotopic parent
 # (AME2020 exact masses; 81Br-79Br = 80.9162897 - 78.9183376 = 1.9979521 --
 # was 1.997795, 0.16 mDa low and inconsistent with passes._DBR; fixed 2026-06-13)
@@ -296,20 +296,10 @@ def isotope_pattern(ion_formula: str, *, min_rel: float = 0.03,
 
 @dataclass
 class PrescanResult:
-    has_Br: bool = False
-    has_Cl: bool = False
-    has_S: bool = False
-    has_Si: bool = False
-    has_multi_Br: bool = False          # Br2 triplet seen
-    estimated_max_C: int = 0
-    evidence: list = field(default_factory=list)   # human-readable hits
+    estimated_max_C: int = 0            # the largest C a bright line's 13C satellite implies (0: none read)
 
     def as_dict(self) -> dict:
-        return {
-            "has_Br": self.has_Br, "has_Cl": self.has_Cl, "has_S": self.has_S,
-            "has_Si": self.has_Si, "has_multi_Br": self.has_multi_Br,
-            "estimated_max_C": self.estimated_max_C, "n_evidence": len(self.evidence),
-        }
+        return {"estimated_max_C": self.estimated_max_C}
 
 
 def _find_partner(mz_sorted, height_by_mz, target_mz, ppm_tol):
@@ -329,23 +319,11 @@ def _find_partner(mz_sorted, height_by_mz, target_mz, ppm_tol):
 
 
 def prescan(peaks: pd.DataFrame, *, mz_col="mz", height_col="height",
-            ppm_tol=8.0, min_height=0.0,
-            reagent_mzs: list[float] | None = None,
-            reagent_ppm=15.0) -> PrescanResult:
-    """Scan a peak table for isotope-pair signatures.
-
-    `reagent_mzs` lets the caller strip known reagent-cluster peaks (e.g. bare
-    Br_n clusters) before the Br scan, so they don't masquerade as analyte Br.
-    """
+            ppm_tol=8.0, min_height=0.0) -> PrescanResult:
+    """The largest carbon number the brightest lines' 13C satellites imply."""
     res = PrescanResult()
     df = peaks[[mz_col, height_col]].dropna().copy()
     df = df[df[height_col] >= min_height]
-    if reagent_mzs:
-        keep = []
-        for mz in df[mz_col]:
-            is_reagent = any(abs(mz - r) / r * 1e6 <= reagent_ppm for r in reagent_mzs)
-            keep.append(not is_reagent)
-        df = df[keep]
     df = df.sort_values(height_col, ascending=False)
     mz_sorted = sorted(df[mz_col].tolist())
     height_by_mz = dict(zip(df[mz_col], df[height_col]))
@@ -362,65 +340,7 @@ def prescan(peaks: pd.DataFrame, *, mz_col="mz", height_col="height",
                 n_c = round(ratio / R_13C_PER_C)
                 if n_c > res.estimated_max_C:
                     res.estimated_max_C = int(n_c)
-        # --- 81Br: +1.99795. One Br -> M+2/M ~ 1.0; Br2 (1:2:1) -> M+2/M ~ 2.0
-        #     with an M+4 at ~1.0*M. Either pattern confirms Br. ---
-        p = _find_partner(mz_sorted, height_by_mz, parent_mz + D_81BR, ppm_tol)
-        if p:
-            ratio = p[1] / parent_h
-            if 0.6 <= ratio <= 1.4:        # single Br
-                res.has_Br = True
-                res.evidence.append(("Br", round(parent_mz, 4), round(ratio, 2)))
-                continue
-            if 1.5 <= ratio <= 2.6:        # Br2: check M+4 ~ 1.0*M
-                p2 = _find_partner(mz_sorted, height_by_mz, parent_mz + 2 * D_81BR, ppm_tol)
-                if p2 and 0.6 <= p2[1] / parent_h <= 1.4:
-                    res.has_Br = True
-                    res.has_multi_Br = True
-                    res.evidence.append(("Br2", round(parent_mz, 4), round(ratio, 2)))
-                    continue
-        # --- 37Cl: +1.99705, ratio ~0.32 (one Cl) ---
-        p = _find_partner(mz_sorted, height_by_mz, parent_mz + D_37CL, ppm_tol)
-        if p:
-            ratio = p[1] / parent_h
-            if 0.22 <= ratio <= 0.45:
-                res.has_Cl = True
-                res.evidence.append(("Cl", round(parent_mz, 4), round(ratio, 2)))
-        # --- 34S: +1.9958, ratio ~0.045 per S ---
-        p = _find_partner(mz_sorted, height_by_mz, parent_mz + D_34S, ppm_tol)
-        if p:
-            ratio = p[1] / parent_h
-            if 0.025 <= ratio <= 0.09:
-                res.has_S = True
-                res.evidence.append(("S", round(parent_mz, 4), round(ratio, 2)))
-        # --- 29Si: +0.99957, ratio ~0.05 per Si ---
-        p = _find_partner(mz_sorted, height_by_mz, parent_mz + D_29SI, ppm_tol)
-        if p:
-            ratio = p[1] / parent_h
-            if 0.035 <= ratio <= 0.08:
-                res.has_Si = True
-                res.evidence.append(("Si", round(parent_mz, 4), round(ratio, 2)))
     return res
-
-
-def constrain_ranges(base_ranges: dict[str, tuple[int, int]],
-                     pre: PrescanResult,
-                     context_caps: dict[str, int]) -> dict[str, tuple[int, int]]:
-    """Apply prescan evidence to grid ranges:
-      * cap C at estimated_max_C (+ small headroom) when we have an estimate
-      * zero out Br/Cl/S/Si that show NO spectral evidence (subject to context)
-    `context_caps` gives the per-element max the context allows."""
-    r = dict(base_ranges)
-    if pre.estimated_max_C and "C" in r:
-        cmax = min(r["C"][1], pre.estimated_max_C + 4)
-        r["C"] = (r["C"][0], max(cmax, r["C"][0]))
-    for el, flag in (("Br", pre.has_Br), ("Cl", pre.has_Cl),
-                     ("S", pre.has_S), ("Si", pre.has_Si)):
-        cap = context_caps.get(el, 0)
-        if not flag or cap <= 0:
-            r[el] = (0, 0)
-        else:
-            r[el] = (0, min(r.get(el, (0, cap))[1] or cap, cap))
-    return r
 
 
 # ===========================================================================

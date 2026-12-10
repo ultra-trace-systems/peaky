@@ -38,9 +38,12 @@ def test_switch_is_off_on_every_builtin_context():
 def test_run_profile_gating():
     assert RUN.nox_skeleton and RUN.small_acid_band and RUN.label == "ambient-air"
     assert X.run_profile(AMB, reagent="NO3_15N", instrument_class="orbitrap").nox_skeleton
-    for kw in (dict(reagent="NO3", instrument_class="tof"),
-               dict(reagent="NO3", instrument_class=None),
-               dict(reagent="NO3", instrument_class="orbitrap", trace_sample=True),
+    # a TOF / unknown-class run reads no skeleton (it takes the strict small-acid band alone:
+    # tests/test_small_acid_band_tof.py)
+    for kw in (dict(reagent="NO3", instrument_class="tof"), dict(reagent="NO3", instrument_class=None)):
+        p = X.run_profile(AMB, **kw)
+        assert not p.nox_skeleton and p.small_acid_band_strict, kw
+    for kw in (dict(reagent="NO3", instrument_class="orbitrap", trace_sample=True),
                dict(reagent="Br", instrument_class="orbitrap"),
                dict(reagent="I", instrument_class="orbitrap"),
                dict(reagent=None, instrument_class="orbitrap")):

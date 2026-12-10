@@ -1,0 +1,577 @@
+# Universe source roles and licences (design v4 of 2026-11-22).
+#
+# DATA, not code: every source's role can be reclassified with a `--universe-roles FILE` override (same keys), no
+# rebuild and no code change. This file holds roles, public identifiers and licence fields only -- no list content,
+# no local path and no input digest. Paths and digests live in the local overlay (data/universe/README.md); the built
+# universe lives only in the user data dir and is never committed.
+#
+# status       active | reserved   (reserved: built when its input is given, never counted, never required)
+# role         lift | count | record | none | names
+#              lift   may supply the single name, and counts
+#              count  counts against a single name, never lifts
+#              record membership only (decision 5); counts only through r2_extra
+#              none   assign-only declaration of an imported list (never counted, never required for completeness)
+#              names  names and structure keys only, no members (DSSTox): never counted, never required
+# r2_extra     a formula present here counts ONE further, unnamed compound (rule R2)
+# assign       may | never   (may act at assignment time under the --list-roles switch; never: does not act,
+#              except under --list-roles legacy, which reproduces a run made before the switch)
+# scope        entry scope override for the whole source: formula_level (names count, never lift) or formula_only
+#              (no names: membership and R2 only; such entries are exempt from the no-name-no-key drop)
+# licence / licence_evidence / redistribute: the terms check. redistribute stays "omit" until both licence fields
+#              are filled and signed off (test_universe_build T-U6); it governs only a future public artefact.
+
+[rule]
+counted_scopes = ["compound", "generic", "expert", "formula_level"]
+lift_scopes    = ["compound"]
+expert_lifts   = false
+r2_one_extra   = true              # read by no code: R2 counts at most one further compound
+gap_policy     = "not_evaluated"   # not_evaluated | tag
+show_source_names = false          # local ledgers may show a lifting source's own text as the name (see README)
+
+[source.dsstox]
+label            = "US EPA DSSTox (names and structure keys; contributes no members)"
+status           = "active"
+role             = "names"
+r2_extra         = false
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA DSSTox database, DOI 10.23645/epacomptox.5588566"
+importer         = "dsstox_map"
+inputs           = [{ file = "dsstox" }]
+
+[source.keller2008]
+label            = "Keller 2008 contaminant list (peaky snapshot)"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "Anal. Chim. Acta 2008, DOI 10.1016/j.aca.2008.04.043 (peaky snapshot)"
+importer         = "peaky_snapshot"
+inputs           = [{ snapshot = "contaminants_keller2008" }]
+
+[source.s28_eubiocides]
+label            = "NORMAN-SLE S28 EU biocides"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "NORMAN Suspect List Exchange S28 EUBIOCIDES (Zenodo)"
+importer         = "peaky_snapshot"
+inputs           = [{ snapshot = "norman_sle_s28_eubiocides" }, { comptox_list = "S28_EUBIOCIDES" }]
+
+[source.registry]
+label            = "peaky pass-0 registry (compound scope)"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "peaky pass-0 registry; per-entry citations in data/registry_citations.csv"
+importer         = "registry"
+inputs           = [{ registry = "pass0" }]
+
+[source.mascope_atmos_organics]
+label            = "Mascope port: atmospheric organics"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "Mascope shipped list (port)"
+importer         = "mascope_export"
+inputs           = [{ mascope_list = "atmospheric-organics" }]
+
+[source.mascope_pfca]
+label            = "Mascope port: perfluorocarboxylic acids"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "Mascope shipped list (port)"
+importer         = "mascope_export"
+inputs           = [{ mascope_list = "perfluorocarboxylic-acids" }]
+
+[source.mascope_d8]
+label            = "Mascope port: D8 (the D8 entry of the cyclic-siloxanes export)"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "Mascope shipped list (port)"
+importer         = "mascope_export"
+inputs           = [{ mascope_list = "cyclic-siloxanes", entry_filter = "d8" }]
+
+[source.pestactives]
+label            = "CompTox PESTACTIVES"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list PESTACTIVES"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "PESTACTIVES" }]
+
+[source.orgaphospest]
+label            = "CompTox ORGAPHOSPEST"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list ORGAPHOSPEST"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "ORGAPHOSPEST" }]
+
+[source.wikiinsecticides]
+label            = "CompTox WIKIINSECTICIDES"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list WIKIINSECTICIDES"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "WIKIINSECTICIDES" }]
+
+[source.pyrethroids]
+label            = "CompTox PYRETHROIDS"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list PYRETHROIDS"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "PYRETHROIDS" }]
+
+[source.epahaps]
+label            = "CompTox EPAHAPS"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list EPAHAPS"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "EPAHAPS" }]
+
+[source.natadb]
+label            = "CompTox NATADB"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list NATADB"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "NATADB" }]
+
+[source.mmdbambair]
+label            = "CompTox MMDBAMBAIR"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list MMDBAMBAIR"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "MMDBAMBAIR" }]
+
+[source.trirelease]
+label            = "CompTox TRIRELEASE"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list TRIRELEASE"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "TRIRELEASE" }]
+
+[source.s98_tirechem]
+label            = "NORMAN-SLE S98 TIRECHEM"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "NORMAN Suspect List Exchange S98 TIRECHEM (Zenodo)"
+importer         = "norman_csv"
+inputs           = [{ norman_csv = "S98_TIRECHEM" }]
+
+[source.tirecrumb]
+label            = "CompTox TIRECRUMB"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list TIRECRUMB"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "TIRECRUMB" }]
+
+[source.article95]
+label            = "CompTox ARTICLE95"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list ARTICLE95"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "ARTICLE95" }]
+
+[source.anitmicrob2]
+label            = "CompTox ANITMICROB2"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list ANITMICROB2"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "ANITMICROB2" }]
+
+[source.ubabiocides]
+label            = "CompTox UBABIOCIDES"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list UBABIOCIDES"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "UBABIOCIDES" }]
+
+[source.frfulllist]
+label            = "CompTox FRFULLLIST"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list FRFULLLIST"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "FRFULLLIST" }]
+
+[source.flameretard]
+label            = "CompTox FLAMERETARD"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list FLAMERETARD"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "FLAMERETARD" }]
+
+[source.pahlist]
+label            = "CompTox PAHLIST"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list PAHLIST"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "PAHLIST" }]
+
+[source.motorfuels]
+label            = "CompTox MOTORFUELS"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list MOTORFUELS"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "MOTORFUELS" }]
+
+[source.thsmoke]
+label            = "CompTox THSMOKE"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list THSMOKE"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "THSMOKE" }]
+
+[source.mmdbindoorair]
+label            = "CompTox MMDBINDOORAIR"
+status           = "active"
+role             = "lift"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = "US EPA CompTox Chemicals Dashboard list MMDBINDOORAIR"
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "MMDBINDOORAIR" }]
+
+[source.s22_epacons]
+label            = "NORMAN-SLE S22 EPA consumer products"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "peaky_snapshot"
+inputs           = [{ snapshot = "norman_sle_s22_epacons" }, { comptox_list = "S22_EPACONS" }]
+
+[source.s13_eucosmetics]
+label            = "CompTox S13_EUCOSMETICS"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "S13_EUCOSMETICS" }]
+
+[source.epapestinertfrag]
+label            = "CompTox EPAPESTINERTFRAG"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "EPAPESTINERTFRAG" }]
+
+[source.fragrancebb]
+label            = "CompTox FRAGRANCEBB"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "FRAGRANCEBB" }]
+
+[source.wikisolvents]
+label            = "CompTox WIKISOLVENTS"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "WIKISOLVENTS" }]
+
+[source.c10chloroparaff]
+label            = "CompTox C10CHLOROPARAFF (single representative isomers)"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "may"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "C10CHLOROPARAFF" }]
+
+[source.parisiii]
+label            = "CompTox PARISIII"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "PARISIII" }]
+
+[source.pfasstructv6]
+label            = "CompTox PFASSTRUCTV6"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "PFASSTRUCTV6" }]
+
+[source.epahfr]
+label            = "CompTox EPAHFR"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "EPAHFR" }]
+
+[source.prodwater]
+label            = "CompTox PRODWATER"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "PRODWATER" }]
+
+[source.naphtha]
+label            = "CompTox NAPHTHA"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "comptox_list"
+inputs           = [{ comptox_list = "NAPHTHA" }]
+
+[source.cpdat]
+label            = "US EPA CPDat v4.0"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "cpdat"
+inputs           = [{ file = "cpdat" }]
+
+[source.mcm331]
+label            = "MCM v3.3.1 species (closed shell)"
+status           = "active"
+role             = "count"
+r2_extra         = true
+assign           = "never"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "mcm_tsv"
+inputs           = [{ file = "mcm_species" }]
+
+[source.wennberg2018]
+label            = "Wennberg 2018 isoprene oxidation (peaky snapshot)"
+status           = "active"
+role             = "count"
+r2_extra         = false
+assign           = "may"
+scope            = "formula_level"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "peaky_snapshot"
+inputs           = [{ snapshot = "isoprene_ox_wennberg2018" }]
+
+[source.susdat]
+label            = "NORMAN SusDat"
+status           = "active"            # since 2026-12-01: counts against a single name, never lifts
+role             = "count"
+r2_extra         = false
+assign           = "never"
+licence          = "CC-BY-4.0"
+licence_evidence = "Zenodo record 10.5281/zenodo.15741861 (version NORMAN-SLE-S0.0.6.1, published 2025-06-25): licence cc-by-4.0 in the record's metadata; the input is that record's file SusDat_DTXSIDs_20250603.txt"
+redistribute     = "omit"
+citation         = "NORMAN Network, S0 | SUSDAT | Merged NORMAN Suspect List: SusDat, NORMAN-SLE-S0.0.6.1 (Zenodo), DOI 10.5281/zenodo.15741861 (concept DOI 10.5281/zenodo.2664077)"
+importer         = "dtxsid_list"
+inputs           = [{ file = "susdat_dtxsid" }]
+
+[source.kang2024]
+label            = "Kang 2024 monoterpene HOM (peaky snapshot)"
+status           = "active"
+role             = "record"
+r2_extra         = true
+assign           = "never"
+scope            = "formula_only"
+licence          = ""
+licence_evidence = ""
+redistribute     = "omit"
+citation         = ""
+importer         = "peaky_snapshot"
+inputs           = [{ snapshot = "monoterpene_hom_kang2024" }]

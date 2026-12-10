@@ -36,8 +36,8 @@ Prefer to do it by hand? Follow **[QUICKSTART.md](QUICKSTART.md)**, or the
 ## What it does
 
 - **Chemical-formula assignment** — multi-pass, isotope-pattern-aware peak → formula
-  annotation, with an **evidence level** (3c–5b on the evidence scale, a
-  CIMS-adapted Schymanski scale for Orbitrap-class data; `NA` on a TOF) on every
+  annotation, with an **evidence level** (2c–5b on the evidence scale, a
+  CIMS-adapted Schymanski scale for Orbitrap-class data; `NA` on a TOF without a fitted axis) on every
   committed formula and the **claim** it supports beside the tier — identified (the
   compound named), neutral (the neutral established among the run's declared
   reagent channels), ion (the ion composition
@@ -54,9 +54,14 @@ Prefer to do it by hand? Follow **[QUICKSTART.md](QUICKSTART.md)**, or the
 - **Reagent-aware** — bromide (Br⁻), urea/uronium (Ur⁺), and nitrate (¹⁴N / ¹⁵N)
   CIMS reagents are built in; add your own with a small JSON/TOML file, no code changes.
 - **Literature-aware** — curated, provenance-tagged reference peaklists (α-pinene
-  OH-oxidation HOM, common MS contaminants) corroborate near-ties and rescue
-  mass-matched unexplained peaks, always re-scored by Mascope before commit — they
-  never override the isotope evidence.
+  OH-oxidation HOM, common MS contaminants, NORMAN suspect lists) name what a run
+  finds. By default a new run uses them for names only: they never steer
+  assignment. `--list-roles on` lets the acting lists corroborate near-ties and
+  rescue mass-matched unexplained peaks, always re-scored by Mascope before commit
+  and never over the isotope evidence ([docs/LISTS.md](docs/LISTS.md)). The 3c
+  level names a compound when a local name universe, built on your machine from
+  the integrated chemical lists (`peaky universe build` / `install`), holds
+  exactly one compound for the formula ([docs/EVIDENCE_LEVELS.md](docs/EVIDENCE_LEVELS.md) §7).
 - **Data curation** — the write side of the Mascope API (create / rename / copy / move
   workspaces, datasets, batches, samples), so you can _organise_ a campaign, not just
   analyse it: split a run by time window, pull background/zero samples into their own
@@ -201,12 +206,12 @@ peaky list batches  --dataset "<your workspace>"
 peaky list samples  --batch "<your batch>" --dataset "<your workspace>"
 
 # one sample
-peaky assign --sample-id <ID> --reagent <Br|Ur|NO3|NO3_15N|I|EasyIC|NH4_15N|NH4_14N|auto> \
+peaky assign --sample-id <ID> --reagent <Br|Ur|NO3|NO3_15N|I|EasyIC|NH4_15N|NH4_14N|PAm|auto> \
     --output-dir ~/peaky-output/<name>
 
 # a whole batch (presence-cover subset -> merge -> clusters -> Van Krevelen -> PDF)
 peaky batch  --batch "<your batch>" --dataset "<your workspace>" \
-    --reagent <Br|Ur|NO3|NO3_15N|I|EasyIC|NH4_15N|NH4_14N|auto> --out-dir ~/peaky-output --jobs 6 --progress
+    --reagent <Br|Ur|NO3|NO3_15N|I|EasyIC|NH4_15N|NH4_14N|PAm|auto> --out-dir ~/peaky-output --jobs 6 --progress
 
 # measure a batch's mass axis against formula-certain reference ions BEFORE assigning
 # (offset / trend / drift / blending, with the remedy each implies; --ts = offline)
@@ -289,7 +294,8 @@ It is **EXPERIMENTAL**: on its one A/B it recovered about half the ions a file
 cover found in two or more files and Assigned fewer of them, because the isotope
 evidence that earns Assigned lives inside a spectrum and a trace sample averages it
 away — use it for batch-level centred masses, not as a replacement for the cover path. `--no-residual` skips the second, targeted selection
-(`--residual-min-x-edge` / `--residual-min-cps` / `--residual-k-max` tune it). `--jobs/-j N` (or `PEAKY_JOBS`) assigns the selected
+(`--bright-sn` / `--residual-min-cps` / `--residual-k-max` tune it; the coverage rule: every unit at S/N ≥ 5
+in any spectrum is held or named, `docs/SAMPLING.md` §3g). `--jobs/-j N` (or `PEAKY_JOBS`) assigns the selected
 samples across `N` worker processes — ~3.5× faster on multicore, output identical
 to a serial run; default is your physical-core count, `--jobs 1` is the serial
 path. A live progress window — sample/stage bars, elapsed + ETA, and the run's stats +

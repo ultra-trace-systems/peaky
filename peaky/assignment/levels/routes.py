@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 import numpy as np
 import pandas as pd
 
+from peaky.assignment.levels import scale as SC
 from peaky.assignment.levels import space as SP
 from peaky.chem import chemistry as C
 
@@ -93,6 +94,7 @@ ROUTE_CLASS = {
     "[M+CO3]-": "carbonate",
     "[M+H]+": "protonation",
     "[M+(CH4N2O)H]+": "urea cluster",
+    "[M+C3H7NH3]+": "propylaminium cluster",          # the PAm profile's cluster channel
     "[M+NH4]+": "ammonium", "[M+^NH4]+": "ammonium",
     "[M+Na]+": "sodium",
     "[M]+.": "NO+-type (charge transfer)", "[M-H]+": "NO+-type (hydride abstraction)",
@@ -119,6 +121,8 @@ def route_label(A, B, tag=""):
         return "acidic H" + tag
     if s == {"protonation", "urea cluster"}:
         return "protonated + urea cluster" + tag
+    if s == {"protonation", "propylaminium cluster"}:
+        return "protonated + propylaminium cluster" + tag
     return f"two routes ({' + '.join(sorted(s))})" + tag
 
 
@@ -172,6 +176,20 @@ BR_ALIAS = {"negative": {"formate Y = X - CH2O2": {"C": -1, "H": -2, "O": -2},
                          "acetate Y = X - C2H4O2": {"C": -2, "H": -4, "O": -2}},
             "positive": {"NH4+ Y = X - NH3": {"N": -1, "H": -3}}}
 BR_ROUTE = {"negative": ("deprotonation", "nitrate cluster"), "positive": ("protonation", "urea cluster")}
+# the base route pair of a positive run whose cluster is the propylaminium one (the PAm profile)
+BR_ROUTE_ALT = {"positive": ("protonation", "propylaminium cluster")}
+
+
+def br_route(pol: str, run_classes: set):
+    """The own base rate's route pair: BR_ROUTE, or BR_ROUTE_ALT where the run holds that cluster class and not
+    BR_ROUTE's; None for a polarity without one."""
+    if pol not in BR_ROUTE:
+        return None
+    A, B = BR_ROUTE[pol]
+    alt = BR_ROUTE_ALT.get(pol)
+    if alt and B not in run_classes and alt[1] in run_classes:
+        return alt
+    return A, B
 
 
 def _cho(c):
@@ -202,9 +220,10 @@ def base_rate_own(pol: str, run_classes: set, byfile, keys, heights, cof: int):
     """Own two-route base rate: CHO neutrals X seen on the base route
     (deprotonation / protonation) in some file; hit = X + delta seen on the
     cluster route in the SAME file in >= ``cof`` files."""
-    if pol not in BR_ROUTE:
+    ab = br_route(pol, run_classes)
+    if ab is None:
         return None
-    A, B = BR_ROUTE[pol]
+    A, B = ab
     if A not in run_classes or B not in run_classes:
         return None
     hx = {}
@@ -295,6 +314,120 @@ def covary(groups, k1, k2):
 
 
 # ---------------------------------------------------------------------------
+# the TOF test set's route fact: two routes that co-vary beyond the run's common trend, at a bar the run calibrates
+# ---------------------------------------------------------------------------
+# In ambient air nearly every trace follows the same diel and dilution trend, so raw co-variation says little about
+# the formula: on a dev TOF batch, at raw r >= 0.6 a neutral's two routes co-varied only ~1.5x as often as its
+# [M-H]- and a formula NEIGHBOUR's cluster did. With the spectrum's common mode removed (each spectrum's median log
+# height over every committed M0 subtracted) the own share pulls away from the neighbours' at high r. The run
+# measures that itself (`route_calibration`) and a pair's two routes are a positive fact only at r >= the lowest
+# bar where its own share is >= ROUTE_FACT_LR x the median neighbour share (BR_DELTAS, the base rate's null).
+ROUTE_FACT_GRID = tuple(round(x, 2) for x in np.arange(0.5, 0.96, 0.05))
+ROUTE_FACT_LR = 10.0          # own share / median neighbour share at the bar
+ROUTE_FACT_MIN_OWN = 5        # ... carried by >= 5 neutrals' own routes
+ROUTE_FACT_NMIN = 20          # spectra both readings share
+
+
+def cm_groups(groups):
+    """{(neutral, adduct): Series(log height minus its spectrum's median log height over every group, index =
+    sample_item_id)} of `ts_groups`' groups; None without them."""
+    if not groups:
+        return None
+    parts = []
+    for k, g in groups.items():
+        h = g["height"].to_numpy(float)
+        ok = h > 0
+        if ok.any():
+            parts.append(pd.DataFrame({"k": [k] * int(ok.sum()), "sid": g.index.to_numpy()[ok], "lh": np.log(h[ok])}))
+    if not parts:
+        return None
+    D = pd.concat(parts, ignore_index=True)
+    D["res"] = D["lh"] - D.groupby("sid")["lh"].transform("median")
+    return {k: x.set_index("sid")["res"] for k, x in D.groupby("k", sort=False)}
+
+
+class LazyCM:
+    """`cm_groups` of a source's groups, built once on first call (the negative and the positive route facts read
+    the same series; None without groups)."""
+
+    def __init__(self, groups):
+        self.groups, self._cm, self._done = groups, None, False
+
+    def __call__(self):
+        if not self._done:
+            self._cm, self._done = cm_groups(self.groups), True
+        return self._cm
+
+
+def covary_cm(cm, k1, k2, nmin: int = ROUTE_FACT_NMIN):
+    """(r of two `cm_groups` series over the spectra they share, n shared); (NaN, n) below ``nmin`` or flat."""
+    if cm is None:
+        return np.nan, 0
+    a, b = cm.get(k1), cm.get(k2)
+    if a is None or b is None:
+        return np.nan, 0
+    j = pd.concat([a, b], axis=1, join="inner").dropna()
+    n = len(j)
+    if n < nmin:
+        return np.nan, n
+    x, y = j.iloc[:, 0].to_numpy(float), j.iloc[:, 1].to_numpy(float)
+    if np.std(x) == 0 or np.std(y) == 0:
+        return np.nan, n
+    return float(np.corrcoef(x, y)[0, 1]), n
+
+
+def route_calibration(cm, base: str, cluster: str) -> dict:
+    """The run's own calibration of the route fact over its CHO neutrals committed on ``base`` ([M-H]-): per bar
+    on ROUTE_FACT_GRID, the share whose own ``cluster`` co-varies at r >= bar (`covary_cm`) against the median
+    share over BR_DELTAS whose neighbour's cluster does; ``bar`` = the lowest bar with own >= ROUTE_FACT_MIN_OWN
+    neutrals and own share >= ROUTE_FACT_LR x the median neighbour share (None when no bar qualifies)."""
+    out = dict(base=base, cluster=cluster, n=0, rows=[], bar=None, lr=np.nan)
+    if cm is None:
+        return out
+    cl = {}
+    for (n, a) in cm:
+        if a == cluster:
+            c = fcounts(n)
+            if c:
+                cl[fkey(c)] = (n, a)
+    X = [(n, a) for (n, a) in cm if a == base and _cho(fcounts(n))]
+    out["n"] = len(X)
+    if not X:
+        return out
+    own, nb = [], {d: [] for d in BR_DELTAS}
+    for k in X:
+        c = fcounts(k[0])
+        own.append(covary_cm(cm, k, cl[fkey(c)])[0] if fkey(c) in cl else np.nan)
+        for d, u in BR_DELTAS.items():
+            y = fadd(dict(c), u, 1)
+            yk = fkey(y) if y else None
+            nb[d].append(covary_cm(cm, k, cl[yk])[0] if yk in cl else np.nan)
+    own = np.array(own, float)
+    N = len(X)
+    for t in ROUTE_FACT_GRID:
+        n_own = int(np.nansum(own >= t))
+        med = float(np.median([np.nansum(np.array(v, float) >= t) / N for v in nb.values()]))
+        lr = (n_own / N) / med if med > 0 else (np.inf if n_own else np.nan)
+        out["rows"].append(dict(bar=t, n_own=n_own, own=n_own / N, null_median=med, lr=lr))
+        if out["bar"] is None and n_own >= ROUTE_FACT_MIN_OWN and lr >= ROUTE_FACT_LR:   # inf passes; NaN fails
+            out["bar"], out["lr"] = t, lr
+    return out
+
+
+def calibration_text(cal: dict) -> str:
+    """'run bar r >= 0.90 (own 11 of 783 CHO neutrals, LR 11 vs formula neighbours)' or why there is none."""
+    if not cal or not cal.get("n"):
+        return "no route calibration (no CHO neutral on the deprotonation route)"
+    if cal.get("bar") is None:
+        return (f"no route bar: at no r <= {ROUTE_FACT_GRID[-1]:.2f} do >= {ROUTE_FACT_MIN_OWN} of the run's "
+                f"{cal['n']} CHO neutrals co-vary >= {ROUTE_FACT_LR:g}x as often as their formula neighbours")
+    row = next(r for r in cal["rows"] if r["bar"] == cal["bar"])
+    lr = "inf" if not np.isfinite(cal["lr"]) else f"{cal['lr']:.0f}"
+    return (f"run bar r >= {cal['bar']:.2f} beyond the common trend (own {row['n_own']} of {cal['n']} CHO "
+            f"neutrals, LR {lr} vs formula neighbours)")
+
+
+# ---------------------------------------------------------------------------
 # homologue ladders and series exclusion
 # ---------------------------------------------------------------------------
 UNITS = {"CH2": {"C": 1, "H": 2}, "C2H4": {"C": 2, "H": 4}, "CF2": {"C": 1, "F": 2}, "O": {"O": 1}, "2O": {"O": 2}}
@@ -367,6 +500,32 @@ def homologue_facts(D: pd.DataFrame, member, anchor, *, tol_ppm: float, units=No
     return out
 
 
+def unit_chain_len(h, unit: str = "CH2") -> int:
+    """The other members of ``unit``'s contiguous chain through the pair (one homologue_facts entry ``h``), whichever
+    unit is the best one; 0 for no entry or no chain of that unit."""
+    if not h:
+        return 0
+    return max((len(u["chain"]) for u in h.get("units", ()) if u["unit"] == unit), default=0)
+
+
+#: the record column ch2_series: the pair's CH2 chain whichever unit is best, 'CH2 chain k' (k = the chain's other
+#: members, unit_chain_len), with ', beside the <unit> ladder|chain' where another unit (CF2) is the best one; '' for
+#: no CH2 chain. Written on every row whatever the level options and names, so a naming step reads the CH2 series
+#: from the record alone (levels.naming.series_held)
+CH2_SERIES_TEXT = "CH2 chain "
+
+
+def ch2_series_text(h, ladder: bool = False) -> str:
+    """The ch2_series cell of one homologue_facts entry ``h`` (``ladder``: the best unit's chain is written as a
+    ladder)."""
+    k = unit_chain_len(h, "CH2")
+    if not k:
+        return ""
+    if h["unit"] == "CH2":
+        return f"{CH2_SERIES_TEXT}{k}"
+    return f"{CH2_SERIES_TEXT}{k}, beside the {h['unit']} {'ladder' if ladder else 'chain'}"
+
+
 def series_exclusions(D, left_of: dict, homo: dict, member_ions: set) -> dict:
     """{i: {competitor name: reason}}: a competitor left on pair i is excluded
     when i sits in an ANCHORED series (unit u, anchors at spacings k) and the
@@ -407,7 +566,7 @@ def series_exclusions(D, left_of: dict, homo: dict, member_ions: set) -> dict:
 # ---------------------------------------------------------------------------
 # other-source partners
 # ---------------------------------------------------------------------------
-PARTNER_LEVELS = frozenset({"3a", "3b", "3c", "3d"})   # an in-pass route / ladder / list level makes a partner
+PARTNER_LEVELS = SC.INPASS_ANCHORS   # an in-pass route / ladder / list token makes a partner (scale.INPASS_*)
 
 
 def partner_how(level, why) -> str:
@@ -420,7 +579,8 @@ def partner_how(level, why) -> str:
         return "ladder"
     if w.startswith("split pinned"):
         return "listed"
-    return {"3b": "two routes", "3d": "ladder", "3c": "listed"}.get(str(level), "listed")
+    return {SC.INPASS_ROUTES: "two routes", SC.INPASS_ROUTES_LISTED: "two routes", SC.INPASS_LADDER: "ladder",
+            SC.INPASS_LADDER_LISTED: "ladder", SC.INPASS_LISTED: "listed"}.get(str(level), "listed")
 
 
 ANCHOR_NONE = "none"
@@ -444,7 +604,7 @@ def anchor_why(level, why) -> str:
     kind = partner_how(lv, w)
     if kind == "listed":
         return w or kind
-    return kind + (" + listed" if lv == "3a" else "")
+    return kind + (" + listed" if lv in SC.INPASS_LISTED_ANCHORS else "")
 
 
 def partners_from(levels: pd.DataFrame, label: str, *, level_col: str = "inpass_level", why_col: str = "inpass_why",

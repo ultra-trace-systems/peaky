@@ -38,7 +38,9 @@ from peaky.io import io_mascope as IO
 from peaky.assignment import ledger as L
 from peaky.assignment import solvent_clusters as SC
 
-__version__ = "0.7.0"   # + the reagent-N re-read and the amine gate keep the tier (the same ion); reread_source;
+__version__ = "0.7.1"   # + the TOF error model: the halogen-isotope recovery, the residual-tier demotion and the
+                        #   ion-only check judge at the gate's own sigma for the reading (passes.reading_sigma);
+                        # 0.7.0 the reagent-N re-read and the amine gate keep the tier (the same ion); reread_source;
                         #   the amine gate by oxygen count (a multifunctional X keeps its adduct, a tracking weak X
                         #   is noted) and the urea-adduct note on hydrocarbon / N-rich neutrals (tiers kept);
                         #   the reagent-N re-read is no tentative_lead any more (its doubt is the split's: the note);
@@ -370,6 +372,7 @@ def recover_isotope_gated(client, sample_id, ledger, profile, cfg, *,
     before reclaim_satellites: a twin that is another committed ion's isotope line
     is excluded by offset in _halogen_twins instead."""
     from peaky.assignment import satellites as SAT
+    from peaky.assignment.passes import core as PC
     score_fn = score_fn or IO.score_candidates
     mu = getattr(cfg, "cal_mu", None)
     sigma = getattr(cfg, "cal_sigma", None) or 0.5
@@ -431,12 +434,15 @@ def recover_isotope_gated(client, sample_id, ledger, profile, cfg, *,
         sub = fr[(fr["sample_peak_mz"] - mz).abs() < 0.006].copy()
         if sub.empty:
             continue
+        # the mass band at the gate's sigma for this reading: the constant cal_sigma as before, and on a
+        # TOF-class run with the batch's error model the sigma at the peak's own S/N (passes.reading_sigma)
+        sig_p = PC.reading_sigma(cfg, sigma, mz, ledger, pid)
         if mu is not None:
             # at the line's own m/z: the batch axis model's edge carry moves the centre
             # of a line just outside its scope (masscal.carried_centre)
             c = (MC.carried_centre(carry, mu, pd.to_numeric(sub["sample_peak_mz"], errors="coerce").to_numpy())
                  if carry else mu)
-            sub = sub[((sub["ppm_error"] - c) / sigma).abs() <= z_max]
+            sub = sub[((sub["ppm_error"] - c) / sig_p).abs() <= z_max]
         sub = sub[sub["ion_score"] >= score_floor]
         if sub.empty:
             continue
@@ -469,7 +475,7 @@ def recover_isotope_gated(client, sample_id, ledger, profile, cfg, *,
         if nc.get("N", 0) > 0 or nc.get("S", 0) > 0 or nc.get("P", 0) > 0:
             continue
         ppm = float(chosen["ppm_error"])
-        z = (ppm - MC.carried_centre(carry, mu, mz)) / sigma if mu is not None else 0.0
+        z = (ppm - MC.carried_centre(carry, mu, mz)) / sig_p if mu is not None else 0.0
         replaced = ""
         if pid in twins:
             row = ledger.loc[ledger.peak_id == pid].iloc[0]
@@ -1144,6 +1150,7 @@ def annotate_easyic_ambiguity(ledger: pd.DataFrame, *, ts_peaks=None,
 _REAGENT_N_CLUSTERS = {
     "[M+NH4]+": {"N": 1, "H": 3},                      # ion-H = M + NH3
     "[M+(CH4N2O)H]+": {"C": 1, "H": 4, "N": 2, "O": 1},  # ion-H = M + CH4N2O (urea)
+    "[M+C3H7NH3]+": {"C": 3, "H": 9, "N": 1},            # ion-H = M + C3H9N (propylamine)
 }
 
 
@@ -1566,6 +1573,7 @@ def commit_ion_only_electron_attachment(ledger: pd.DataFrame, cfg=None, *, log=p
     mu = getattr(cfg, "cal_mu", None)
     sigma = getattr(cfg, "cal_sigma", None)
     calibrated = mu is not None and sigma is not None
+    tof_model = PC.tof_error_model(cfg) if cfg is not None else None
     for i in parents:
         X = _norm_formula(ledger.at[i, "neutral_formula"])
         if not X:
@@ -1587,9 +1595,15 @@ def commit_ion_only_electron_attachment(ledger: pd.DataFrame, cfg=None, *, log=p
         if not _resolves_at(centres, theo):
             out["ion_only_skipped_unresolved"] += 1
             continue
-        # the nearest UNEXPLAINED peak inside the gate
+        # the nearest UNEXPLAINED peak inside the gate; on a TOF-class run with the batch's
+        # error model a candidate may sit out to ION_ONLY_Z x the model's cap (each one then
+        # judged at its own S/N below), never past half the gap to the next line
+        reach_da = half_da
+        if calibrated and tof_model is not None:
+            reach_da = min(max(half_da, ION_ONLY_Z * float(tof_model["cap"]) * theo * 1e-6),
+                           0.999 * ION_ONLY_GAP_DA / 2.0)
         un = ledger.index[(role == L.ROLE_UNEXPLAINED) & free
-                          & (np.abs(mz_all - theo) <= half_da)]
+                          & (np.abs(mz_all - theo) <= reach_da)]
         if not len(un):
             continue
         out["ion_only_candidates"] += 1
@@ -1597,7 +1611,7 @@ def commit_ion_only_electron_attachment(ledger: pd.DataFrame, cfg=None, *, log=p
         for j in un:
             ppm = (float(ledger.at[j, "mz"]) - theo) / theo * 1e6
             if calibrated:
-                z = PC.z_of(ppm, cfg, mz=theo)
+                z = PC.z_of(ppm, cfg, mz=theo, snr=PC.peak_snr(ledger, ledger.at[j, "peak_id"], cfg))
                 if z is None or z > ION_ONLY_Z:
                     continue
             elif abs(ppm) > ION_ONLY_PPM_UNCAL:
@@ -1919,10 +1933,12 @@ def demote_speculative_residual(ledger: pd.DataFrame, cfg=None, *, log=print) ->
     the last three + tentative_lead (C19(c)): unsupported, not contradicted."""
     if "method" not in ledger.columns or "tier" not in ledger.columns:
         return {"residual_demoted": 0}
+    from peaky.assignment.passes import core as PC
     minor = set(getattr(cfg, "minor_channels", None) or ("[M+CO3]-", "[M+O2]-", "[M]-."))
     mu = getattr(cfg, "cal_mu", None)
     sigma = getattr(cfg, "cal_sigma", None) or 0.5
     zacc = getattr(cfg, "cal_z_accept", 2.0)
+    tof_model = PC.tof_error_model(cfg) if cfg is not None else None
     carry = getattr(cfg, "axis_edge_carry", None)      # the batch axis model's edge carry
     has_mz = "mz" in ledger.columns
     has_ba = "below_assignability" in ledger.columns
@@ -1943,7 +1959,12 @@ def demote_speculative_residual(ledger: pd.DataFrame, cfg=None, *, log=print) ->
         # at the row's m/z: a row just outside the batch axis model's scope is judged at
         # the centre plus the model's edge (masscal.carried_centre)
         centre = MC.carried_centre(carry, mu, ledger.at[i, "mz"]) if carry and has_mz else mu
-        z = abs((float(ppm) - centre) / sigma) if (mu is not None and pd.notna(ppm)) else 0.0
+        # on a TOF-class run with the batch's error model, at the reading's own precision -- the sigma the gate
+        # that committed it used (passes.reading_sigma): else a pass-4 row it accepted reads 'off-calibration' here
+        sig_i = (PC.reading_sigma(cfg, sigma, ledger.at[i, "mz"] if has_mz else None, ledger,
+                                  ledger.at[i, "peak_id"])
+                 if tof_model is not None else sigma)
+        z = abs((float(ppm) - centre) / sig_i) if (mu is not None and pd.notna(ppm)) else 0.0
         comm = str(ledger.at[i, "commentary"] or "")
         reason = None
         lead = None            # the lead's setter code (ledger.LEAD_SETTERS); None = hard
@@ -2312,8 +2333,10 @@ def _note(ledger, i, msg):
     ledger.at[i, "tier_reason"] = f"{prev} | {msg}" if prev else str(msg)
 
 
-def _covariation_verdict(ledger, ts_peaks, r_min, r_reject, min_overlap):
-    """Return verdict(neutral) -> (tag, r, overlap). The tag drives the gate:
+def _covariation_verdict(ledger, ts_peaks, r_min, r_reject, min_overlap, parents=("[M+H]+", "[M+(CH4N2O)H]+")):
+    """Return verdict(neutral) -> (tag, r, overlap). The tag drives the gate
+    (``parents`` = X's parent channels: [M+H]+ and the urea cluster as built; the
+    level layer's PAm gate passes [M+H]+ and the propylaminium cluster):
 
       'keep'            r >= r_min against a SHAPED parent -> real adduct.
       'reject'          r <= r_reject against a shaped parent -> re-read to amine.
@@ -2335,7 +2358,7 @@ def _covariation_verdict(ledger, ts_peaks, r_min, r_reject, min_overlap):
     traces correlate at noise level, so flat parents route to the presence branch
     instead of producing a spurious reject. Without a time series the gate degrades
     to the binary presence test ('presence-keep' / 'presence-reread')."""
-    corrob = set(ledger.loc[ledger["adduct"].isin(["[M+H]+", "[M+(CH4N2O)H]+"]),
+    corrob = set(ledger.loc[ledger["adduct"].isin(list(parents)),
                             "neutral_formula"].dropna().astype(str))
     if ts_peaks is None:
         return lambda X: (("presence-keep" if X in corrob else "presence-reread"),
@@ -2373,7 +2396,7 @@ def _covariation_verdict(ledger, ts_peaks, r_min, r_reject, min_overlap):
         best_r, best_ov = float("nan"), 0
         shaped_parent = False           # did any testable parent carry real shape?
         if nh4 is not None:
-            for ref in ("[M+H]+", "[M+(CH4N2O)H]+"):
+            for ref in parents:
                 t = _logtrace(X, ref)
                 if t is None:
                     continue

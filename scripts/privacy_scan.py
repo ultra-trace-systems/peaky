@@ -58,9 +58,29 @@ def _case_runs(tok: str) -> int:
     return runs
 
 
+#: a molecular formula is a run of element symbols with counts ('C10H13Cl2FN2O2S2'
+#: is 16 characters with digits beside both cases, exactly an id's shape); every
+#: symbol must be a real element for the exemption to apply
+_ELEMENTS = frozenset("H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se "
+                      "Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy "
+                      "Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U".split())
+_FORMULA_TOKEN = re.compile(r"^(?:[A-Z][a-z]?\d*)+$")
+_FORMULA_PARTS = re.compile(r"[A-Z][a-z]?")
+
+
+def looks_like_formula(tok: str) -> bool:
+    """True for a molecular formula such as 'C10H13Cl2FN2O2S2' (reference lists
+    carry thousands): every symbol is an element and the token is nothing but
+    symbols and counts. A random id breaks on its first non-element pair."""
+    return bool(_FORMULA_TOKEN.match(tok)) and all(p in _ELEMENTS for p in _FORMULA_PARTS.findall(tok))
+
+
 def looks_like_id(tok: str) -> bool:
-    """True for a Mascope id, False for a 16-letter word or a camelCase name."""
+    """True for a Mascope id, False for a 16-letter word, a camelCase name or a
+    molecular formula."""
     if "xxxx" in tok.lower():                                   # the placeholder
+        return False
+    if looks_like_formula(tok):
         return False
     has_digit = any(c.isdigit() for c in tok)
     has_upper = any(c.isupper() for c in tok)

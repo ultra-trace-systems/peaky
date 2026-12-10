@@ -136,14 +136,15 @@ def test_the_one_percent_bound_rounds_down():                    # floor(EPISODE
     assert mzs == [320.0] and u.attrs["episode_meta"]["n_max"] == 21
 
 
-def test_the_lift_and_edge_bounds_are_inclusive():               # >= EPISODE_MIN_LIFT, >= EPISODE_MIN_X_EDGE
+def test_the_lift_and_edge_bounds_are_inclusive():               # >= EPISODE_MIN_LIFT, >= EPISODE_BRIGHT_SN
     # every pick at 100 cps: the edge and the baseline are exactly 100; the line at exactly 5x
     mzs, u = _episodic_mz(_table(40, [(300.0, {7: 500.0, 8: 500.0, 9: 500.0})], flat=True))
     assert mzs == [300.0] and float(u["lift"].iloc[0]) == 5.0
     # the peak sample's own edge is 200 (the others 100): the peak at exactly 3x it, lift 6
     t = _table(40, [(300.0, {7: 300.0, 8: 600.0, 9: 300.0})], flat=True, edges={8: 200.0})
     mzs, u = _episodic_mz(t)
-    assert mzs == [300.0] and float(u["max_x_edge"].iloc[0]) == 3.0 and float(u["lift"].iloc[0]) == 6.0
+    # (no S/N column: the brightness is the labelled edge multiple, sampling.brightness)
+    assert mzs == [300.0] and float(u["max_sn"].iloc[0]) == 3.0 and float(u["lift"].iloc[0]) == 6.0
 
 
 def test_a_tie_at_the_maximum_goes_to_the_earliest_sample():
@@ -176,7 +177,7 @@ def test_lift_over_the_baseline():                               # EPISODE_MIN_L
     assert mzs == [300.0] and float(u["baseline_cps"].iloc[0]) == pytest.approx(100.0, rel=0.05)
 
 
-def test_the_peak_against_its_own_samples_edge():                # EPISODE_MIN_X_EDGE
+def test_the_peak_against_its_own_samples_edge():                # EPISODE_BRIGHT_SN
     lines = [(300.0, {7: 1e3, 8: 2.9e3, 9: 1e3})]
     t = _table(40, lines)
     # spectrum 8 has a noise edge of ~1000 cps: the peak is 2.9x it, the lift is still ~29
@@ -272,7 +273,7 @@ def test_the_budget_flags_only_when_a_wanted_file_is_left_out(fx):  # K_EPISODE_
     assert list(hit["sample_item_id"]) == ["ep21"]
     assert m["stop_reason"] == SS.STOP_KMAX and m["episodes"][0]["over_budget"] == ["ep22"]
     assert "k_episode_max=1" in SS.episode_budget_warning(m)
-    assert (SS.K_EPISODE_MAX, SS.EPISODE_MIN_X_EDGE, SS.EPISODE_BRIGHT_X_EDGE) == (None, 5.0, 3.0)
+    assert (SS.K_EPISODE_MAX, SS.BRIGHT_SN, SS.EPISODE_BRIGHT_SN) == (None, 5.0, 3.0)
     none = SS.select_episode_samples(t, u, assigned=cover, k_max=0)
     assert len(none) == 0 and none.attrs["selection"]["stop_reason"] == SS.STOP_KMAX
 
@@ -292,16 +293,17 @@ def test_no_budget_by_default_and_the_cap_is_optional(cap, picks, stop):   # K_E
 
 @pytest.mark.parametrize("peak,min_x,covered", [(980.0, 5.0, False), (1000.0, 5.0, True), (980.0, 4.0, True),
                                                 (1000.0, 5.5, False)])
-def test_the_coverage_threshold(peak, min_x, covered):           # EPISODE_MIN_X_EDGE, --episode-min-x-edge
-    """An episodic bin (lift >= 5: the other spectra's edge is 100) whose peak spectrum's own
-    edge is 200: at 4.9x that edge it is not covered at the default 5.0, at 5.0x it is."""
+def test_the_coverage_threshold(peak, min_x, covered):           # BRIGHT_SN, --bright-sn
+    """An episodic unit (lift >= 5: the other spectra's edge is 100) whose peak spectrum's own
+    edge is 200 (no S/N column: its brightness is the edge multiple): at S/N 4.9 it is not
+    covered at the default 5.0, at 5.0 it is."""
     t = _table(40, [(300.0, {7: 400.0, 8: peak, 9: 400.0})], flat=True, edges={8: 200.0})
-    u = SS.episode_universe(t, min_x_edge=min_x)
+    u = SS.episode_universe(t, min_sn=min_x)
     assert len(u) == 1 and bool(u["qualifies"].iloc[0]) is covered
     sel = SS.select_episode_samples(t, u, assigned=[])
     m = sel.attrs["selection"]
     assert ("s008" in list(sel["sample_item_id"])) is covered
-    assert (m["n_qualifying_bins"], m["min_x_edge"]) == (int(covered), min_x)
+    assert (m["n_qualifying_bins"], m["min_sn"]) == (int(covered), min_x)
     if not covered:
         assert m["stop_reason"] == SS.STOP_EMPTY and m["episodes"][0]["wanted"] == []
 
@@ -386,7 +388,7 @@ def test_the_batch_assigns_the_episode_files_and_writes_the_record(plume_run):
     assert (r["picked"], r["files"], r["over_budget"]) == ("ep21;ep22", "ep21;ep22;ep20", "")
     e = summ["selection"]["episodes"]
     assert e["k"] == 2 and e["stop_reason"] == SS.STOP_EXHAUSTED and e["sample_ids"] == ["ep21", "ep22"]
-    assert e["k_max"] is None and e["min_x_edge"] == 5.0 and e["n_qualifying_bins"] == 5
+    assert e["k_max"] is None and e["min_sn"] == 5.0 and e["n_qualifying_bins"] == 5
     assert e["est_extra_wall_s"] >= 0 and e["assign_wall_s"] >= e["est_extra_wall_s"]
     assert e["episodes"][0]["picked"] == ["ep21", "ep22"] and "bins" not in e["episodes"][0]
     # the stage's yield is counted apart from the cover's (summary only; its ions read stage = cover)
@@ -424,7 +426,7 @@ def test_the_methods_page_names_the_stage(plume_run):
     _d, summ, _t = plume_run
     text = " ".join(s for _k, s in PR._selection_lines({"n_files": 9, "batch": summ}))
     assert "Episode stage: 1 short bright episode(s)" in text and "2 added (no cap)" in text
-    assert "peaking at ≥5× the edge (5)" in text and "WARNING: the cap" not in text
+    assert "peaking at S/N ≥5 (5)" in text and "WARNING: the cap" not in text
 
 
 # --------------------------------------------------------------------------- GOLDEN
@@ -438,8 +440,9 @@ def test_golden_selection_and_merged_ledger_byte_identical(variant, tmp_path, mo
     kw = {"episodes": False} if variant == "plume_off" else {}
     summ = H.run_batch(str(tmp_path), t, **kw)
     gold = H.GOLDEN_DIR if variant == "no_episode" else H.GOLDEN_OFF_DIR
+    from tests.universe_fixtures import same_as_golden
     for f, g in H.GOLDEN_FILES.items():
-        assert filecmp.cmp(tmp_path / f, os.path.join(gold, g), shallow=False), f
+        assert same_as_golden(tmp_path / f, os.path.join(gold, g)), f
     led = pd.read_csv(tmp_path / "per_file" / "ep00_ledger.csv")
     assert "episode" not in led.columns
     if variant == "no_episode":
@@ -458,10 +461,13 @@ def test_cli_flags():
     from peaky import cli
     p = cli.build_parser()
     a = p.parse_args(["batch", "--batch", "B"])
-    assert a.episodes is SS.EPISODE_DEFAULT and a.k_episode_max is None and a.episode_min_x_edge == 5.0
+    assert a.episodes is SS.EPISODE_DEFAULT and a.k_episode_max is None and a.bright_sn == 5.0
     a = p.parse_args(["batch", "--batch", "B", "--no-episodes", "--k-episode-max", "3",
-                      "--episode-min-x-edge", "4.5"])
-    assert a.episodes is False and a.k_episode_max == 3 and a.episode_min_x_edge == 4.5
+                      "--bright-sn", "4.5"])
+    assert a.episodes is False and a.k_episode_max == 3 and a.bright_sn == 4.5
+    # the edge-multiple flag was retired with the coverage rule: it stops, naming what replaced it
+    with pytest.raises(SystemExit):
+        p.parse_args(["batch", "--batch", "B", "--episode-min-x-edge", "4.5"])
 
 
 def test_cmd_batch_forwards_the_episode_knobs(monkeypatch):
@@ -479,19 +485,19 @@ def test_cmd_batch_forwards_the_episode_knobs(monkeypatch):
     monkeypatch.setattr(cli, "_require_creds", lambda: None)
     monkeypatch.setattr(PL, "run_batch", fake_run_batch)
     a = cli.build_parser().parse_args(["batch", "--batch", "B", "--no-episodes", "--k-episode-max", "5",
-                                       "--episode-min-x-edge", "4.5", "--no-progress"])
+                                       "--bright-sn", "4.5", "--no-progress"])
     with pytest.raises(_Stop):
         cli.cmd_batch(a)
-    assert (got["episodes"], got["k_episode_max"], got["episode_min_x_edge"]) == (False, 5, 4.5)
+    assert (got["episodes"], got["k_episode_max"], got["bright_sn"]) == (False, 5, 4.5)
 
 
 def test_the_batch_applies_the_coverage_threshold(tmp_path, monkeypatch):
-    """--episode-min-x-edge reaches the stage: above every bin's peak, nothing qualifies and
-    the batch is the stage-off batch (the parent's selection, byte for byte)."""
+    """--bright-sn reaches the stage: above every unit's peak, nothing qualifies and the batch
+    is the stage-off batch (the parent's selection, byte for byte)."""
     t, comp = MK.build()
     H.patch(t, comp, monkeypatch.setattr)
-    summ = H.run_batch(str(tmp_path), t, episode_min_x_edge=1e6)
+    summ = H.run_batch(str(tmp_path), t, bright_sn=1e6)
     e = summ["selection"]["episodes"]
-    assert (e["min_x_edge"], e["n_qualifying_bins"], e["k"], e["stop_reason"]) == (1e6, 0, 0, SS.STOP_EMPTY)
+    assert (e["min_sn"], e["n_qualifying_bins"], e["k"], e["stop_reason"]) == (1e6, 0, 0, SS.STOP_EMPTY)
     assert filecmp.cmp(tmp_path / "tables" / "selected_samples.csv",
                        os.path.join(H.GOLDEN_OFF_DIR, "selected_samples.csv"), shallow=False)

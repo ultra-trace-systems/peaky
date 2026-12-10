@@ -19,7 +19,12 @@ import subprocess
 import sys
 from dataclasses import asdict, is_dataclass
 
-__version__ = "0.1.3"  # input.tier_calibration: the calibration json a run read (path, sha256)
+__version__ = "0.1.7"  # the forced same-reagent lend: input.tier_calibration / config.tier_calibration force_flag
+#                        0.1.6: a replay's folder is finished only once its manifest and registry row are written
+#                        (replay.confirm_finished); a failure after finish_run marks it (replay.fail_run);
+#                        0.1.5: under a replay a failure to record the run is raised (its outcome is written here);
+#                        0.1.4: a replayed / recorded run's manifest and registry row carry `replay` (io/replay.py finish_run);
+#                        0.1.3: input.tier_calibration: the calibration json a run read (path, sha256)
 
 
 def _rel_or_abs(path: str | None, base: str) -> str | None:
@@ -122,6 +127,9 @@ def build_manifest(*, run_dir: str, batch_name: str, dataset: str | None,
         from peaky.assignment import calfile as _CF
         desc = _CF.descriptor(tier_cal)
         cfg_d["tier_calibration"] = {k: v for k, v in desc.items() if k != "path"}
+        if tier_cal.get("_force"):
+            # the forced same-reagent lend (--tier-calibration-force) reads the json differently: fingerprinted
+            cfg_d["tier_calibration"]["force_flag"] = True
     merged = os.path.join(run_dir, "merged_ledger.csv")
     inputs = {
         "dataset": dataset,
@@ -138,6 +146,8 @@ def build_manifest(*, run_dir: str, batch_name: str, dataset: str | None,
         # the calibration json read (--tier-calibration): where it was and its sha256
         inputs["tier_calibration"] = {"path": tier_cal.get("_path"), "sha256": tier_cal.get("_sha256"),
                                       "lent_flag": bool(cfg_d.get("tier_calibration_lent", False))}
+        if tier_cal.get("_force"):
+            inputs["tier_calibration"]["force_flag"] = True
     return {
         "run_id": os.path.basename(run_dir.rstrip("/")),
         "run_dir": run_dir,
@@ -188,6 +198,8 @@ def append_registry(index_path: str, manifest: dict) -> str:
         "merged_ledger_sha1": manifest["output"]["merged_ledger_sha1"],
         "counts": manifest["output"]["counts"],
     }
+    if manifest.get("replay"):
+        row["replay"] = manifest["replay"]     # a replayed run is not a live one (io/replay.py)
     index_path = os.path.expanduser(index_path)
     os.makedirs(os.path.dirname(index_path) or ".", exist_ok=True)
     with open(index_path, "a") as f:
@@ -203,19 +215,32 @@ def record_run(*, run_dir: str, base_out: str, batch_name: str,
                log=print) -> dict:
     """Write the per-run manifest AND append the cross-run registry row. Returns
     the manifest. Never raises into the pipeline -- provenance must not break a
-    completed run; failures are logged and swallowed."""
+    completed run; failures are logged and swallowed -- except under a replay, whose
+    outcome this writes (io/replay.py finish_run): there a failure is raised."""
     try:
         manifest = build_manifest(
             run_dir=run_dir, batch_name=batch_name, dataset=dataset,
             sample_ids=sample_ids, reagent=reagent, cfg=cfg, ts_path=ts_path,
             counts=counts, created_utc=created_utc, batch_id=batch_id,
             extra=extra, lists=lists, axis_fingerprints=axis_fingerprints)
+        from peaky.io import replay as _replay
+        marker = _replay.finish_run(run_dir, log=log)    # replay / record: the marker, batch_summary['replay']
+        if marker:
+            manifest["replay"] = marker
         write_manifest(run_dir, manifest)
         idx = append_registry(os.path.join(base_out, "index.jsonl"), manifest)
+        _replay.confirm_finished(run_dir)                # a replay's folder is finished only now
         commit = (manifest["code"]["git"] or {}).get("commit") or "no-git"
         log(f"[provenance] run_manifest.json written; indexed in {idx} "
             f"(commit {commit[:9]}, ts_sha1 {str(manifest['input']['ts_sha1'])[:9]})")
         return manifest
-    except Exception as e:    # provenance is best-effort, never fatal
+    except Exception as e:    # provenance is best-effort, never fatal -- but for a replay
         log(f"[provenance] WARNING could not record run: {type(e).__name__}: {e}")
+        from peaky.io import replay as _replay
+        if _replay.replaying():
+            # a replay's outcome (served / missed, the lists comparison) is written here: without
+            # it the run cannot say it reproduced the record, so it does not finish as if it had
+            _replay.fail_run(run_dir, f"its replay record could not be written: {type(e).__name__}: {e}")
+            raise RuntimeError(f"replay: the run's replay record could not be written "
+                               f"({type(e).__name__}: {e}); the outputs are not confirmed") from e
         return {}

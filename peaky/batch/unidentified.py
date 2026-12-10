@@ -20,7 +20,9 @@ Two pieces:
     row its ledger flags ``episode`` (the episode stage's row flag,
     sampling.episode_row_flags: the rows of an episode file on an episodic bin;
     absent, it reads False); the table's ``episode`` column = any of the bin's
-    rows flagged, as the merged ledger's own ``episode`` column;
+    rows flagged, as the merged ledger's own ``episode`` column, and its
+    ``single_spectrum`` column likewise from the coverage rule's row flag
+    (sampling.single_spectrum_row_flags: a unit bright in one file only);
   - *unidentified* = a per-file row whose role at the end of the run is
     ``unexplained``; an ``iso_child`` / ``artifact`` whose parent is not
     explained (an M0 parent the merged ledger does not hold Assigned at its
@@ -48,7 +50,7 @@ from peaky.assignment import blocked as BL
 from peaky.batch import iso_checks as IC
 from peaky.chem import isotopes as ISO
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"  # + the `single_spectrum` column (the coverage rule's row flag)
 
 #: a line is bright at this many x its file's noise edge
 BRIGHT_X = 5.0
@@ -77,7 +79,7 @@ WHY_ORDER = ("vote_dropped", "absorbed_by_merge", "orphan_iso_child", "orphan_ar
 
 TABLE_COLUMNS = ("mz", "mz_corrected", "n_files_present", "n_files_selected", "h_max", "x_edge_max", "roles",
                  "c13_count", "s34_line", "cl37_line", "readings_tried", "partner_mz", "partner_role", "why",
-                 "first_seen", "last_seen", "episode")
+                 "first_seen", "last_seen", "episode", "single_spectrum")
 DROP_COLUMNS = ("file", "peak_id", "mz", "neutral_formula", "adduct", "tier_in", "reason")
 
 #: the reason of a dropped M0 row whose merged row no gate is recorded as removing
@@ -496,6 +498,9 @@ def build(full_ledgers: dict, per_stats, merged: pd.DataFrame, *, drops: pd.Data
         epi = (led["episode"].map(_truthy).to_numpy()[np.argsort(pd.to_numeric(led["mz"], errors="coerce")
                                                                   .to_numpy(float), kind="mergesort")]
                if "episode" in led.columns else np.zeros(len(f.mz), dtype=bool))
+        sgl = (led["single_spectrum"].map(_truthy).to_numpy()[np.argsort(pd.to_numeric(led["mz"], errors="coerce")
+                                                                         .to_numpy(float), kind="mergesort")]
+               if "single_spectrum" in led.columns else np.zeros(len(f.mz), dtype=bool))
         pids = (led["peak_id"].astype(str).to_numpy()[np.argsort(pd.to_numeric(led["mz"], errors="coerce")
                                                                  .to_numpy(float), kind="mergesort")]
                 if "peak_id" in led.columns else np.array([""] * len(f.mz)))
@@ -534,7 +539,7 @@ def build(full_ledgers: dict, per_stats, merged: pd.DataFrame, *, drops: pd.Data
             if kind is None or not np.isfinite(f.mz[j]):
                 continue
             x = f.h[j] / f.edge if (np.isfinite(f.edge) and f.edge > 0 and np.isfinite(f.h[j])) else np.nan
-            parts.append((float(f.adj[j]), str(sid), j, kind, x, bool(epi[j]), str(pids[j])))
+            parts.append((float(f.adj[j]), str(sid), j, kind, x, bool(epi[j]), str(pids[j]), bool(sgl[j])))
     if not parts:
         return empty_table()
 
@@ -705,6 +710,7 @@ def build(full_ledgers: dict, per_stats, merged: pd.DataFrame, *, drops: pd.Data
             "partner_mz": round(pmz, 5) if np.isfinite(pmz) else np.nan, "partner_role": prole,
             "why": why, "first_seen": first, "last_seen": last,
             "episode": bool(any(g[5] for g in grp)),
+            "single_spectrum": bool(any(g[7] for g in grp)),
             "_srcs": ",".join(sorted({g[1] for g in grp})),
         })
     if not out:

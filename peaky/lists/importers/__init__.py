@@ -8,10 +8,11 @@ destination directory's lock. Each importer is registered here by source id.
 """
 from __future__ import annotations
 
-from peaky.lists.importers import epacons
+from peaky.lists.importers import epacons, eubiocides
 
 IMPORTERS = {
     epacons.SOURCE_ID: epacons,
+    eubiocides.SOURCE_ID: eubiocides,
 }
 
 

@@ -41,8 +41,30 @@ checkpoints/
 *_gka*.html
 *_manifest.json
 *_summary.md
+# a replay record (`peaky batch --record [DIR]`, peaky/io/replay.py): server answers, run arguments
+# with local paths, dataset / batch names, sample records -- never commit one. A run folder's replay/
+# sits under output/ (ignored above). Every record dir (format 5 on) holds its own .gitignore of '*',
+# so it is ignored whole wherever it is made; for older records a record dir at the repo root is
+# ignored whole (the patterns are anchored, so no source folder of the same name is) and anywhere
+# else its pickled answers, metas and header are
+/replay/
+/calls/
+/signatures/
+/attrs/
+/user_lists/
+/stats/
+*.pkl
+*.pkl.gz
+*.meta.json
+*.error.json
+*.resource.json
+RECORD.json
+run_args.json
 # figure / report / table exports at the repo root (runs belong in output/)
 /*.png
 /*.pdf
 /*.csv
 /*.xlsx
+
+# raw downloads of `peaky lists import` (the snapshot is the artefact, the source file is re-fetchable by checksum)
+peaky/data/peaklists/_raw/

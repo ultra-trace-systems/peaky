@@ -42,8 +42,9 @@ from peaky.chem import isotopes as ISO  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "levels"
 REPO = Path(__file__).resolve().parents[1]
-#: the private decision's level order (the vote class reads it; never shown)
-ORDER = ["2b", "3a", "3b", "4a", "4b", "4c", "4d", "5a", "5b"]
+#: the private decision's level order (the vote class reads it; never shown). The trunk codes 4c / 4d retired in
+#: scale 0.11.0: those readings read a held 4b (`vote_cross_hold`)
+ORDER = ["2b", "3a", "3b", "4a", "4b", "5a", "5b"]
 #: the fact layer's per-pair booleans, in the order a fact vector counts them
 FACT_ORDER = ["iso", "multiline", "carbon_ev", "chan2", "anchor", "branch", "reagent_only_iso", "ion_only", "tied",
               "below", "lead", "lead_lift", "lowconf", "saturated", "corroborated", "upair", "label_untie",
@@ -180,9 +181,9 @@ def vote_of(rows, **kw) -> dict:
 
 def crosses(frame: pd.DataFrame) -> set:
     """The pairs of a pooled private decision a --corroborate source offers: the private level 4b or
-    better, not ion-only (`_source_neutrals`'s rule)."""
-    rank = {lv: i for i, lv in enumerate(EV._SERIES_ORDER)}
-    ok = frame["evidence_level"].map(lambda v: rank.get(v, 99) <= rank["4b"]) & ~frame["ion_only"].astype(bool)
+    better and not held (`vote_cross_hold`), not ion-only (`_source_neutrals`'s rule)."""
+    ok = pd.Series([EV._cross_offered(a, b) for a, b in zip(frame["evidence_level"], frame["vote_cross_hold"])],
+                   index=frame.index, dtype=bool) & ~frame["ion_only"].astype(bool)
     return set(zip(frame.loc[ok, "neutral_formula"], frame.loc[ok, "adduct"]))
 
 
@@ -424,6 +425,7 @@ def test_the_private_axes_string_keeps_the_order_the_vote_reads():
     assert row.evidence_axes.split("|")[:3] == ["iso", "anchor", "corroborated"]
     assert EV._vote_class_of(row.evidence_level, row.evidence_axes) == 2
     assert EV._vote_class_of("5b", "files:3|corroborated") == 2      # the source's agreement backs any reading
+    # a retired 4c (a legacy stored code) reads as the held 4b it became: class 1
     assert EV._vote_class_of("4c", "") == 1 and EV._vote_class_of("5a", "") == 0
     assert EV._vote_class_of(None, None) == 0 and EV._vote_class_of(float("nan"), float("nan")) == 0
 
@@ -556,10 +558,12 @@ def test_every_fixture_row_matches_the_reference_script_fact_for_fact(expected):
         a, b = m[c].map(_cell), m[c + "_engine"].map(_cell)
         bad = m.loc[a != b, ["source", "neutral", "adduct", c, c + "_engine"]]
         assert bad.empty, (c, bad.head(10).to_dict("records"))
-    rank = {lv: i for i, lv in enumerate(EV._SERIES_ORDER)}
     ion_only = m["ion_only"].astype(bool)            # the engine's (the reference file records no such column)
-    offered_ref = m["level"].map(lambda v: rank.get(v, 99) <= rank["4b"]) & ~ion_only
-    offered_core = m["evidence_level"].map(lambda v: rank.get(v, 99) <= rank["4b"]) & ~ion_only
+    # the file's level column is the pre-0.10.0 decision: its 4c / 4d (retired in scale 0.11.0) are read by the legacy
+    # reader as the held 4b they became; the engine's held 4b carries `vote_cross_hold`
+    offered_ref = m["level"].map(lambda v: EV._cross_offered(v, "")) & ~ion_only
+    offered_core = pd.Series([EV._cross_offered(a, b) for a, b in zip(m["evidence_level"], m["vote_cross_hold"])],
+                             index=m.index, dtype=bool) & ~ion_only
     bad = m.loc[offered_ref != offered_core, ["source", "neutral", "adduct"]]
     assert bad.empty, bad.head(10).to_dict("records")
 
@@ -605,7 +609,7 @@ def test_pooled_pairs_are_m0_only_a_reagent_row_forms_no_pair():
 def test_a_source_corroborates_only_what_it_holds_at_4b_or_better_by_its_own_evidence():
     """The vote's `corroborated` axis is a second SIGHTING of the neutral: the
     source must pin it by an axis of its own (the private 4b) or better. A
-    unique reading with no axis (4c), a tied one (5b) or an ion-only pair is the
+    unique reading with no axis (a held 4b, the retired 4c), a tied one (5b) or an ion-only pair is the
     source's grid enumerating the formula, not a sighting of it."""
     src = ledger([
         m0("a", "C10H16O4", ion="C10H15O4", height=1000.0), child("a1", "a", "13C+1", 107.0),   # iso
@@ -615,7 +619,7 @@ def test_a_source_corroborates_only_what_it_holds_at_4b_or_better_by_its_own_evi
         m0("e", "C9H14O4", adduct="[M]-.", method="ion_only:electron_attachment"),  # ion-only
     ])
     assert EV._source_neutrals({"s": src}) == {"C10H16O4", "C8HF15O2"}
-    assert EV._source_neutrals({"s": src}, max_level="4c") == {"C10H16O4", "C8HF15O2", "C7H12O4"}
+    assert EV._source_neutrals({"s": src}, max_level="5a") == {"C10H16O4", "C8HF15O2", "C7H12O4"}
     assert EV.vote_cross_neutrals([src]) == {"C10H16O4", "C8HF15O2"}
 
 

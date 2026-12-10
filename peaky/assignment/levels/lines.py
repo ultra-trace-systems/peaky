@@ -11,22 +11,39 @@ positive fact), test (c) (`carbon_test`: the observed carbon count), test (b)
 (`q1_isotopes`: another candidate's observed line this one cannot explain) and
 test (k) (`twin_test`: the labelled run's 15N twin), and the isotope-line
 competitors (`isoline_competitors`: the peak is another reading's line).
+On an Orbitrap batch with a stamped time series the positive fact of the full
+lines comes from `isoseries.line_facts` (the level gradient step 3: pooled over
+the series files at predicted line S/N >= 10, band per label and S/N bin)
+instead of `matched_elements` and `c13_gate`; test (a) stays the vote here.
 
-Only the Orbitrap branches exist: a TOF-class source is not assessed.
+On a TOF (`tof_lines`) a nominal line is testable only when 34S / 37Cl / 81Br
+carry at least TOF_HEAVY_SHARE of it and it reaches MAJOR_RATIO of the anchor
+(the M+1 line and an 18O / 13C-dominated M+2 sit inside the +H / +H2 homologue's
+width and cannot test anything), and only a line 37Cl / 81Br dominate at
+>= TOF_FACT_RATIO gives a positive fact (`matched_elements`): an M+2 another
+reading's M0 inflates can fake a 4 % 34S line, not a 32 % or 97 % one.
 """
 from __future__ import annotations
 
 import numpy as np
 
+from peaky.assignment.levels import scale as SC
 from peaky.batch import iso_checks as IC
 from peaky.chem import isotopes as ISO
+
+__version__ = "0.4.7"  # 0.4.7: halo_joint_wanted: only a run in the own-line scope (a pair committed on a non-mono line is closed by the guard every own-line route shares, levels.split.anchor_shift_closed); 0.4.6: halo_joint (the committed ion's merged 81Br / 37Cl lines at M+2 / M+4 / M+6 against their merged heights; pass B in-memory column committed_halo_lines); 0.4.5: tested_labels (the lines testable in >= nmin files); 0.4.4: a merged line with no component at SPAN_SHARE spans its largest one (was a crash); 0.4.3: memory: cand_lines / fine-structure memos LRU-bounded (10000 / 5000 entries); no level moves
+# 0.4.2: C13_OPEN_KIND reads '13C line in band (count not resolved)'; c13_gate leaves c13_c_range ''; 0.4.1: C13_OPEN_KIND; c13_gate leaves c13_c_resolved None; 0.4.0: gradient step 3: an Orbitrap batch's matched lines come from isoseries (M10), not the vote
+# 0.3.0: test (b): the committed reading's in-band line excludes a competitor at > 2x its prediction
+# 0.2.0: the 13C own-line vote: a C-only line's miss counts only at predicted S/N >= DET_SNR (Orbitrap)
 
 DET_X = 3.0                   # detectable: predicted height >= 3 x the file's height gate
 # ... and, where the file's row carries the server S/N, a predicted line S/N >= DET_SNR: the gate is one number
 # per file and a composite file's windows report down to floors 2-14x apart, so a line "3x the gate" can sit
 # under its own window's floor (the per-file 13C audit's PassConfig.audit_min_snr13 and rule C's C_MIN_SNR13).
 # A file under DET_SNR cannot refute (test (a)); the positive fact (matched_elements) keeps the 3x-gate count,
-# where such a file's missing line still counts against the match
+# where such a file's missing line still counts against the match -- except for the C-only lines (13C, 2x13C) on an
+# Orbitrap (the 13C clamp's gate extended to the vote): there a file under DET_SNR whose
+# line is missing is untested, not a miss; a line seen in band counts at the 3x gate alone, as before
 DET_SNR = 10.0
 DET_X_MINOR = 5.0             # composite lines (>= 2 substitutions) and the light 15N / 18O lines need 5 x the gate
 DET_SINGLE_ISO = frozenset({"13C", "37Cl", "81Br", "34S", "29Si", "30Si"})   # single substitutions that keep DET_X
@@ -37,6 +54,10 @@ SHADOW_FRAC = 0.5             # SHADOW_FWHM x FWHM is "shadowed" (untestable), n
 MAJOR_RATIO = 0.03            # a line >= 0.03 x the anchor may test by its height; a minor line by its absence only
 ALLOWED_ISO = frozenset({"13C", "15N", "18O", "34S", "37Cl", "81Br", "29Si", "30Si"})   # testable added isotopes
 HEAVY_ISO = frozenset({"37Cl", "81Br", "34S", "29Si", "30Si"})
+TOF_HEAVY_ISO = frozenset({"37Cl", "81Br", "34S"})   # the heavy lines a TOF can test (by the nominal line's height)
+TOF_HALO_ISO = frozenset({"37Cl", "81Br"})           # ... and the ones dominant enough to confirm an element
+TOF_HEAVY_SHARE = 0.5         # a TOF line is testable when TOF_HEAVY_ISO carry >= half of it ...
+TOF_FACT_RATIO = 0.25         # ... and a positive fact when TOF_HALO_ISO carry >= half and it is >= 0.25 x the anchor
 ISO_EL = {"13C": "C", "2H": "H", "15N": "N", "17O": "O", "18O": "O", "33S": "S", "34S": "S", "37Cl": "Cl",
           "81Br": "Br", "29Si": "Si", "30Si": "Si"}
 MIN_LINE_RATIO = 1e-5         # a predicted line below 1e-5 x the anchor is not a line
@@ -46,8 +67,40 @@ CL37_FIX = True               # a 37Cl-bearing line is tested at its exact posit
 CL37_NEIGHBOUR_FWHM = 1.0     # a peak within 1 FWHM of a 37Cl line is not resolved from it
 REAGENT14N_LABEL = "14N (reagent impurity)"
 
+# the two memos below are least-recently-used, bounded by entry count (memory: an entry is a ~11 KB
+# fine-structure frame / a ~7 KB line list; the old caps -- 100000 / 400000, cleared when full -- let a large
+# composite's competitor pass grow past 4 GB). A memo returns the value computed for its key, so the bound changes
+# no output; it only decides what is recomputed.
 _LINES: dict = {}
-_LINES_MAX = 400000
+_LINES_MAX = 10000
+_FS: dict = {}
+_FS_MAX = 5000
+
+
+def _memo_get(memo: dict, key):
+    """The memoised value (moved to the most recently used end), or None."""
+    hit = memo.pop(key, None)
+    if hit is not None:
+        memo[key] = hit
+    return hit
+
+
+def _memo_put(memo: dict, key, value, cap: int) -> None:
+    """Store a value; past ``cap`` entries the least recently used go."""
+    memo[key] = value
+    while len(memo) > cap:
+        del memo[next(iter(memo))]
+
+
+def _fine_structure(cc: dict) -> "pd.DataFrame":
+    """iso_checks.fine_structure, memoised on the element counts (it does not depend on the width: a TOF's
+    per-m/z FWHM keeps `cand_lines`' own key from hitting while the same formula recurs)."""
+    key = tuple(sorted(cc.items()))
+    hit = _memo_get(_FS, key)
+    if hit is None:
+        hit = IC.fine_structure(cc)
+        _memo_put(_FS, key, hit, _FS_MAX)
+    return hit
 
 
 def tag_text(tags: dict) -> str:
@@ -62,29 +115,38 @@ def cand_lines(counts: dict, fwhm: float, anchor_shift: float, purity: float) ->
     observed peak represents (its mono line for a competitor; for the committed
     reading the line at ``anchor_shift`` Da from the mono line). One dict per
     line: d (Da from the anchor centroid), dpure (its main component), span (the
-    components >= SPAN_SHARE of the line), ratio (merged, to the anchor),
+    components >= SPAN_SHARE of the line, else its largest one), ratio (merged, to the anchor),
     ratio_main (main component), label, elements, testable, mode ('full' |
     'reagent14N'), nominal, heavy, det_x. An ion with ^N adds the labelled
     reagent's 14N impurity line at n15 (1 - purity) / purity. Memoised."""
     ck = tuple(sorted((k, int(v)) for k, v in counts.items() if v))
     key = (ck, round(float(fwhm), 6), round(float(anchor_shift), 2), float(purity))
-    hit = _LINES.get(key)
+    hit = _memo_get(_LINES, key)
     if hit is not None:
         return hit
     cc = {k: int(v) for k, v in counts.items() if k in IC._ISO and v > 0}
-    fs = IC.fine_structure(cc)
+    fs = _fine_structure(cc)
     fs, cen, rel = IC._lines(fs, fwhm)
+    # the components as arrays (positional order = the frame's): the per-line loop indexes these, not the frame
+    line = fs["line"].to_numpy()
+    frel = fs["rel"].to_numpy(dtype=float)
+    fshift = fs["shift"].to_numpy(dtype=float)
+    ftags = fs["tags"].tolist()
+    is_heavy = np.array([any(t in HEAVY_ISO for t in tg) for tg in ftags], dtype=bool)
+    is_hvy = np.array([any(t in TOF_HEAVY_ISO for t in tg) for tg in ftags], dtype=bool)
+    is_hal = np.array([any(t in TOF_HALO_ISO for t in tg) for tg in ftags], dtype=bool)
     an = int(np.argmin(np.abs(cen - anchor_shift)))
-    a_rows = fs[fs["line"] == an]
-    a_tags = dict(a_rows.loc[a_rows["rel"].idxmax(), "tags"])
+    a_idx = np.flatnonzero(line == an)
+    a_tags = dict(ftags[a_idx[int(np.argmax(frel[a_idx]))]])
     has_m2_owner = any(counts.get(e, 0) for e in ("Br", "Cl"))
     out = []
     for li in range(len(cen)):
         if li == an:
             continue
-        g = fs[fs["line"] == li]
-        main = g.loc[g["rel"].idxmax()]
-        tags = dict(main["tags"])
+        idx = np.flatnonzero(line == li)
+        g_rel = frel[idx]
+        m = idx[int(np.argmax(g_rel))]
+        tags = dict(ftags[m])
         ratio = float(rel[li] / rel[an])
         if ratio < MIN_LINE_RATIO:
             continue
@@ -93,18 +155,25 @@ def cand_lines(counts: dict, fwhm: float, anchor_shift: float, purity: float) ->
         diff = {k: v for k, v in diff.items() if v}
         isos = set(diff)
         els = sorted({ISO_EL[i] for i in isos if i in ISO_EL})
-        heavy = float(g.loc[[any(t in HEAVY_ISO for t in tg) for tg in g["tags"]], "rel"].sum() / rel[li])
+        heavy = float(g_rel[is_heavy[idx]].sum() / rel[li])
+        hvy = float(g_rel[is_hvy[idx]].sum() / rel[li])
+        hal = float(g_rel[is_hal[idx]].sum() / rel[li])
         nominal = int(round(d))
         testable = bool(isos) and isos <= ALLOWED_ISO and abs(diff.get("13C", 0)) <= MAX_D13C \
             and not ("18O" in isos and has_m2_owner) and 0 < abs(nominal) <= MAX_NOMINAL
-        sig = g[g["rel"] >= SPAN_SHARE * rel[li]]
-        span = (float(sig["shift"].min() - cen[an]), float(sig["shift"].max() - cen[an]))
-        ratio_main = float(main["rel"] / rel[an])
+        # the components >= SPAN_SHARE of the line. A line merged from many small components (none reaching the
+        # share) spans its largest one: the limit of the same rule as the largest component falls below the share
+        # (just above it, the selection is that component alone), so the span does not jump. The threshold is
+        # unchanged whenever any component reaches the share. Every consumer unions the span with d, so the
+        # line's centroid stays inside its window even when the largest component sits off-centre.
+        sig = fshift[idx][g_rel >= min(SPAN_SHARE * rel[li], g_rel.max())]
+        span = (float(sig.min() - cen[an]), float(sig.max() - cen[an]))
+        ratio_main = float(frel[m] / rel[an])
         single = sum(abs(v) for v in diff.values()) == 1 and isos <= DET_SINGLE_ISO
-        out.append(dict(d=d, dpure=float(main["shift"] - cen[an]), span=span, ratio_main=ratio_main,
+        out.append(dict(d=d, dpure=float(fshift[m] - cen[an]), span=span, ratio_main=ratio_main,
                         ratio=ratio, label=tag_text(diff) if diff else tag_text(tags),
                         elements=els, testable=bool(testable), mode="full", nominal=nominal, heavy=heavy,
-                        det_x=DET_X if single else DET_X_MINOR))
+                        det_x=DET_X if single else DET_X_MINOR, hvy=hvy, hal=hal))
     n15 = int(counts.get("^N", 0))
     if n15 > 0:
         p = float(purity)
@@ -112,9 +181,21 @@ def cand_lines(counts: dict, fwhm: float, anchor_shift: float, purity: float) ->
         r14 = n15 * (1 - p) / p
         out.append(dict(d=d14, dpure=d14, span=(d14, d14), ratio_main=r14, ratio=r14, label=REAGENT14N_LABEL,
                         elements=["^N"], testable=True, mode="reagent14N", nominal=-1, heavy=0.0, det_x=DET_X))
-    _LINES[key] = out
-    if len(_LINES) > _LINES_MAX:
-        _LINES.clear()
+    _memo_put(_LINES, key, out, _LINES_MAX)
+    return out
+
+
+def tof_lines(lines: list[dict]) -> list[dict]:
+    """A TOF's view of `cand_lines`' lines (copies): testable only where the heavy lines a TOF resolves by height
+    dominate a nominal line >= MAJOR_RATIO of the anchor (never an M+1 line), and ``fact`` (a positive fact may rest
+    on it) only where 37Cl / 81Br dominate at >= TOF_FACT_RATIO."""
+    out = []
+    for L in lines:
+        x = dict(L)
+        hv, hl, r = L.get("hvy", 0.0), L.get("hal", 0.0), L.get("ratio", 0.0)
+        x["testable"] = bool(L["testable"]) and abs(L["nominal"]) >= 2 and hv >= TOF_HEAVY_SHARE and r >= MAJOR_RATIO
+        x["fact"] = x["testable"] and hl >= TOF_HEAVY_SHARE and r >= TOF_FACT_RATIO
+        out.append(x)
     return out
 
 
@@ -219,7 +300,8 @@ def eval_candidate(ctx, cand: dict, obs: list, pairkey: str, collect=False, pair
     """Every testable line of one candidate over the pair's files (``obs``: per
     file dicts sid, mz, h, area, pid). One record per line: L, n_det, n_test,
     n_ok, n_bad, n_abs, n_hi, n_lo, n_occ (files at DET_X and DET_SNR), n_test_x
-    and n_ok_x (the same at DET_X alone) and ``per`` = one (status, h_obs,
+    and n_ok_x (the same at DET_X alone; on an Orbitrap a C-only line's miss
+    counts in n_test_x only at DET_SNR) and ``per`` = one (status, h_obs,
     exp_h, detectable, ok, peak index) per file.
 
     A line is detectable at L['det_x'] x the gate; an OCCUPIED line whose
@@ -242,6 +324,9 @@ def eval_candidate(ctx, cand: dict, obs: list, pairkey: str, collect=False, pair
         n_test_x = n_ok_x = 0
         per = []
         det_x = L.get("det_x", DET_X)
+        # the 13C own-line vote: a C-only line's miss counts only at predicted S/N >= DET_SNR
+        miss_needs_snr = (L["mode"] != "reagent14N" and _c_only_label(L["label"])
+                          and getattr(ctx, "tof_axis", None) is None)
         for o in obs:
             fa = ctx.files[o["sid"]]
             eff = min([ctx.eff.get(e, 1.0) for e in L["elements"]] or [1.0])
@@ -282,7 +367,7 @@ def eval_candidate(ctx, cand: dict, obs: list, pairkey: str, collect=False, pair
                     and L["mode"] == "full" and major
                 per.append((st, hobs, exp_h, det, ok, j))
                 kind = _outcome(st, hobs, exp_h, exp_lo, ok, high_ok, major)
-            if at_x and kind:
+            if at_x and kind and (kind == "ok" or det or not miss_needs_snr):
                 n_test_x += 1
                 n_ok_x += kind == "ok"
             if det:
@@ -303,6 +388,9 @@ ABSENT_FRAC = 0.8             # (a)/(b)/(k): >= 80 % of the testable files
 MATCH_FRAC = 0.5              # a line "matched in band": >= 50 % of its testable files
 C_TOL_ABS, C_TOL_REL, C_TOL_SE = 1.5, 0.25, 3.0   # (c): |C_obs - nC| > max(1.5, 0.25 nC, 3 se) contradicts
 B_FACTOR = 4.0                # (b): "nothing comparable" = the observed line > 4 x what J predicts there
+B_FACTOR_COMMITTED = BAND[1]  # (b): ... and, on a line in band for the committed reading (cands[0]), > 2 x (the upper
+                              # band edge) what a competitor J predicts there; the lower side never counts (an audit
+                              # against reference identifications: a lower-side rule kept wrong committed readings)
 B_MIN_RATIO = 0.04            # (b) probes only K's lines >= 0.04 x the anchor (the 14N reagent line excepted)
 B_SHOULDER_FWHM, B_SHOULDER_X = 2.0, 3.0   # (b): a line within 2 FWHM of a peak > 3 x taller is a shoulder
 B_LINE_GATE_X = 1.0           # (b): an observed line counts only at >= 1 x the file's height gate
@@ -330,17 +418,228 @@ def contradiction_a(recs: list, nmin: int) -> list[str]:
 def matched_elements(recs: list, nmin: int) -> tuple[set, list]:
     """(elements, labels) of the lines in band in >= MATCH_FRAC of their >=
     ``nmin`` testable files, counted at DET_X alone (a file under DET_SNR
-    whose line is missing counts against the match). The 14N reagent line is a
+    whose line is missing counts against the match; for a C-only line -- 13C,
+    2x13C -- on an Orbitrap it is untested: eval_candidate leaves it out of
+    n_test_x). The 14N reagent line is a
     route marker, not an element's isotope line: its label counts, its element
     does not."""
     els = set()
     labs = []
     for r in recs:
         if r["n_test_x"] >= nmin and r["n_ok_x"] / r["n_test_x"] >= MATCH_FRAC:
-            if r["L"]["mode"] != "reagent14N":
+            if r["L"]["mode"] != "reagent14N" and r["L"].get("fact", True):   # a TOF line must be fact-grade
                 els.update(r["L"]["elements"])
             labs.append(r["L"]["label"])
     return els, labs
+
+
+def tested_labels(recs: list, nmin: int) -> list:
+    """The labels of the lines testable (at DET_X alone, as matched_elements counts) in >= ``nmin`` files: the own-line
+    opening reads whether a double-substitution line (2x37Cl) could be judged at all."""
+    return [r["L"]["label"] for r in recs if r["n_test_x"] >= nmin]
+
+
+# ---------------------------------------------------------------------------
+# The committed ion's own merged Br / Cl lines (M+2, M+4, M+6), each against its MERGED predicted height
+# ---------------------------------------------------------------------------
+# 81Br and 37Cl are 0.9 mDa apart: on an Orbitrap the ion's M+2 (and M+4, M+6) is ONE peak carrying every 81Br / 37Cl
+# component cand_lines merges into it from the full formula (its label names the largest component only: '81Br' for a
+# Br2Cl2 ion's M+2, '37Cl+81Br' for its M+4). The vote above judges a line in band from its main component's height up
+# (a partly resolved blend); the Br opening (levels.split.own_line_open) needs the joint pattern, so here each
+# pure 81Br / 37Cl line of the committed reading is judged against its merged height on BOTH edges: BAND[0] -
+# BAND[1] x the merged prediction, the files counted as matched_elements counts them (at the line's DET_X). Written
+# for the committed reading of an ion carrying Br on an Orbitrap-class run whose context declares a Br own-line route
+# (contexts.level_own_line_families), as pass B's in-memory column committed_halo_lines (never written to a table):
+# 'M+<n>:<label>:<merged ratio>:<n in band>:<n tested>:<verdict>' joined by '|', verdict HALO_IN (in band in >=
+# MATCH_FRAC of >= nmin tested files) | HALO_OUT (tested in >= nmin, not in band) | HALO_UNTESTABLE.
+HALO_ISO = frozenset({"37Cl", "81Br"})
+HALO_NOMINALS = (2, 4, 6)
+HALO_IN, HALO_OUT, HALO_UNTESTABLE = "in", "out", "untestable"
+
+
+def is_halo_label(label) -> bool:
+    """A line made of 81Br / 37Cl substitutions only ('81Br', '2x81Br', '37Cl+2x81Br'; not '13C+81Br', '18O+81Br')."""
+    parts = [p for p in str(label).split("+") if p]
+    return bool(parts) and all(p.split("x")[-1] in HALO_ISO for p in parts)
+
+
+def halo_joint_wanted(ctx, cand: dict) -> bool:
+    """Whether pass A writes the merged Br / Cl line facts for ``cand`` (the committed reading): an Orbitrap-class run,
+    an ion carrying Br, a run in the own-line scope (levels.split.own_line_in_scope: the urea profile on uronium, the
+    EasyIC profile on easyic -- where chlorine opens by its own line) whose context declares a Br own-line route
+    (contexts.level_own_line_families). A reading committed on a non-mono line (its peak
+    competitors.ANCHOR_SHIFT_MIN_DA or more from the mono ion) reads its lines' nominals shifted; such a row is closed
+    by the anchor-shift guard every own-line route shares (levels.split.anchor_shift_closed), before its lines are
+    read, with that reason."""
+    if getattr(ctx, "tof_axis", None) is not None or not (cand.get("counts") or {}).get("Br", 0):
+        return False
+    from peaky.assignment.levels import split as SPL
+    from peaky.chem import contexts as X
+    space = getattr(ctx, "space", None)
+    if not SPL.own_line_in_scope(space):
+        return False
+    prof = getattr(space, "ctx", None)
+    return any(X.family_iso_gate(f) == "Br" for f in X.level_own_line_families(prof))
+
+
+def halo_joint(ctx, cand: dict, obs: list, nmin: int) -> str:
+    """The committed reading's pure 81Br / 37Cl lines at M+2 / M+4 / M+6 judged against their merged heights (module
+    note above): the committed_halo_lines text. A line cand_lines does not make testable reads untestable."""
+    recs = {(r["L"]["label"], r["L"]["nominal"]): r for r in cand.get("recs") or () if r["L"].get("mode") == "full"}
+    out = []
+    for L in cand.get("lines") or ():
+        if L.get("mode") != "full" or L["nominal"] not in HALO_NOMINALS or not is_halo_label(L["label"]):
+            continue
+        r = recs.get((L["label"], L["nominal"])) if L["testable"] else None
+        n_test = n_ok = 0
+        if r is not None:
+            major = L["ratio"] >= MAJOR_RATIO
+            det_x = L.get("det_x", DET_X)
+            for o, p in zip(obs, r["per"]):
+                st, hobs, exp_h, _det, _ok, j = p
+                if st == "offscan" or exp_h < det_x * ctx.gates[o["sid"]]:
+                    continue
+                ok = st == "free" and exp_h > 0 and BAND[0] * exp_h <= hobs <= BAND[1] * exp_h
+                high_ok = (st == "free" and exp_h > 0 and hobs / exp_h > BAND[1] and major
+                           and ctx.files[o["sid"]].role[j] == "iso_child")
+                kind = _outcome(st, hobs, exp_h, exp_h, ok, high_ok, major)
+                if kind:
+                    n_test += 1
+                    n_ok += kind == "ok"
+        v = HALO_UNTESTABLE if n_test < max(nmin, 1) else HALO_IN if n_ok / n_test >= MATCH_FRAC else HALO_OUT
+        out.append(f"M+{L['nominal']}:{L['label']}:{L['ratio']:.4g}:{n_ok}:{n_test}:{v}")
+    return "|".join(out)
+
+
+def parse_halo_joint(text) -> list:
+    """committed_halo_lines -> [dict(nominal, label, ratio, n_ok, n_test, verdict)]; '' / NaN / unreadable parts give
+    nothing."""
+    out = []
+    for part in str(text if text is not None else "").split("|"):
+        f = part.split(":")
+        if len(f) != 6 or not f[0].startswith("M+"):
+            continue
+        try:
+            out.append(dict(nominal=int(f[0][2:]), label=f[1], ratio=float(f[2]), n_ok=int(f[3]), n_test=int(f[4]),
+                            verdict=f[5]))
+        except ValueError:
+            continue
+    return out
+
+
+# ---------------------------------------------------------------------------
+# the 13C gate: the 13C carbon count as a 4a positive fact
+# ---------------------------------------------------------------------------
+# The 13C line is a positive fact (the C of `matched_els`) only where it is predicted at S/N >= DET_SNR -- the same
+# predicted S/N as the per-file 13C clamp gate (PassConfig.audit_min_snr13, 10) -- and its measured / predicted ratio
+# lies in the RUN'S OWN band: log(measured / predicted) over the run's committed, unrefuted readings (one point per
+# reading: the median over its files at that S/N where the line is there), median +- 5 robust sd with 15-99 points,
+# the empirical 0.5-99.5 % joined with median +- 4 robust sd from 100 on (the wider of the two), the robust sd
+# floored at C13_BAND_MIN_RSD. A run with fewer than C13_BAND_MIN_N points has no own band: the 13C line is then judged
+# against today's fixed band, BAND (0.5-2x the efficiency-corrected prediction), still at predicted S/N >= DET_SNR
+# -- the run's own band is used only where it exists, and each candidate records which band
+# judged it (`c13_band_source`: C13_BAND_OWN / C13_BAND_FIXED). 13C reads low by a height-dependent bias (a run's own committed ions read 4-16 % low at S/N >= 10), so
+# a fixed 0.5-2x band says little about the carbon count and a run's own band is narrow. Orbitrap class only: on a TOF
+# the 13C line is never fact-grade (tof_lines). A composite line carrying 13C (13C+18O ...) gives its other element,
+# never C.
+C13_LABEL = "13C"
+#: the kind of a 13C fact whose reading does not resolve the carbon count (isoseries.c13_c_range; scale.FACT_KINDS)
+C13_OPEN_KIND = SC.FACT_C13_OPEN
+C13_BAND_MIN_N = 15
+C13_BAND_MIN_RSD = 0.02
+C13_BAND_FULL_N = 100
+C13_BAND_Q = (0.005, 0.995)
+#: which band judged a candidate's 13C line (`c13_band_source`): the run's own, or the fixed BAND where it has none
+C13_BAND_OWN, C13_BAND_FIXED = "own", "fixed"
+
+
+def c13_band(points) -> dict:
+    """The run's own 13C band from its calibration points (log raw measured / predicted ratios): {n, med, lo, hi,
+    rsd, calibrated}. Not calibrated (lo = hi = NaN) under C13_BAND_MIN_N points."""
+    lq = np.asarray([x for x in points if np.isfinite(x)], dtype=float)
+    n = int(len(lq))
+    if n < C13_BAND_MIN_N:
+        return dict(n=n, med=np.nan, lo=np.nan, hi=np.nan, rsd=np.nan, calibrated=False)
+    med = float(np.median(lq))
+    rsd = max(C13_BAND_MIN_RSD, float(1.4826 * np.median(np.abs(lq - med))))
+    if n >= C13_BAND_FULL_N:
+        lo = min(float(np.quantile(lq, C13_BAND_Q[0])), med - 4 * rsd)
+        hi = max(float(np.quantile(lq, C13_BAND_Q[1])), med + 4 * rsd)
+    else:
+        lo, hi = med - 5 * rsd, med + 5 * rsd
+    return dict(n=n, med=med, lo=lo, hi=hi, rsd=rsd, calibrated=True)
+
+
+def c13_band_text(band) -> str:
+    """'q 0.81-1.04 over 120 readings' (the band as measured / predicted ratios)."""
+    return f"q {np.exp(band['lo']):.2f}-{np.exp(band['hi']):.2f} over {band['n']} readings"
+
+
+def c13_line_judge(ctx, recs: list, nmin: int) -> tuple[bool, str, str]:
+    """(fact, note, band source): is the candidate's 13C line a positive fact? Its files at predicted S/N >= DET_SNR
+    (and the detectability gate) where the line is free or absent are tested; an occupied / shadowed / off-scan file
+    is untestable. In a tested file the line is in band when it is there and, with the run's own band
+    (ctx.c13_band calibrated), log(h_obs x eff_C / exp_h) -- the raw measured / predicted ratio, the run's 13C
+    efficiency undone -- lies in it; without one (fewer than C13_BAND_MIN_N points, or not measured), h_obs lies in
+    the fixed BAND x exp_h (the efficiency-corrected prediction). A fact needs >= ``nmin`` tested files and >=
+    MATCH_FRAC of them in band. ('', '') note and source when the candidate has no 13C line record."""
+    r = next((x for x in recs if x["L"]["label"] == C13_LABEL and x["L"]["mode"] != "reagent14N"), None)
+    if r is None:
+        return False, "", ""
+    band = getattr(ctx, "c13_band", None)
+    tested = [p for p in r["per"] if p[3] and p[0] in ("free", "absent")]
+    if band and band.get("calibrated"):
+        src, what = C13_BAND_OWN, "the run's band"
+        eff = float((getattr(ctx, "eff", None) or {}).get("C", 1.0))
+        ok = [p for p in tested if p[0] == "free" and p[2] > 0 and p[1] > 0
+              and band["lo"] <= np.log(p[1] * eff / p[2]) <= band["hi"]]
+        where = f"at predicted S/N >= {DET_SNR:g} (band {c13_band_text(band)})"
+    else:
+        src, what = C13_BAND_FIXED, f"the fixed {BAND[0]:g}-{BAND[1]:g}x band"
+        ok = [p for p in tested if p[0] == "free" and p[2] > 0 and BAND[0] * p[2] <= p[1] <= BAND[1] * p[2]]
+        n = int((band or {}).get("n", 0))
+        where = (f"at predicted S/N >= {DET_SNR:g} (the run has no own 13C band: "
+                 + (f"{n} readings < {C13_BAND_MIN_N})" if band else "not measured)"))
+    if len(tested) < nmin:
+        return False, f"no 13C fact: the 13C line is testable in {len(tested)} files {where}", src
+    fact = len(ok) / len(tested) >= MATCH_FRAC
+    return fact, (f"13C in {what} in {len(ok)}/{len(tested)} files {where}" if fact else
+                  f"no 13C fact: 13C in {what} in {len(ok)}/{len(tested)} files {where}"), src
+
+
+def c13_line_test(ctx, recs: list, nmin: int) -> tuple[bool, str]:
+    """(fact, note) of `c13_line_judge` (without the band source)."""
+    fact, note, _src = c13_line_judge(ctx, recs, nmin)
+    return fact, note
+
+
+def c13_gate(ctx, cand: dict, nmin: int) -> None:
+    """The 13C gate on a candidate, in place: C is in ``matched_els`` (and the C-only lines -- 13C, 2x13C -- in
+    ``matched_labels``) only when `c13_line_test` passes; ``c13_test`` = its note. A TOF is left as it is (its 13C
+    line is never fact-grade)."""
+    cand["c13_c_resolved"] = None       # the carbon range is the series test's (isoseries.c13_c_range) and rule C's
+    cand["c13_c_range"] = ""
+    if getattr(ctx, "tof_axis", None) is not None:
+        cand["c13_test"] = cand["c13_band_source"] = ""
+        return
+    fact, note, src = c13_line_judge(ctx, cand.get("recs") or [], nmin)
+    cand["c13_test"] = note
+    cand["c13_band_source"] = src
+    els = set(cand.get("matched_els") or ())
+    labs = list(cand.get("matched_labels") or [])
+    els.discard("C")
+    if fact:
+        els.add("C")
+        if C13_LABEL not in labs:
+            labs = [C13_LABEL] + labs
+    else:
+        labs = [x for x in labs if not _c_only_label(x)]
+    cand["matched_els"], cand["matched_labels"] = els, labs
+
+
+def _c_only_label(label: str) -> bool:
+    """A line label that only 13C makes ('13C', '2x13C')."""
+    return all(p.split("x")[-1] == C13_LABEL for p in str(label).split("+"))
 
 
 def carbon_test(ctx, pair_key: tuple, cand_counts: dict) -> tuple:
@@ -453,13 +752,19 @@ def twin_test(ctx, pair: dict, cand: dict, nmin: int) -> str:
 def q1_isotopes(ctx, pair: dict, cands: list, nmin: int) -> list:
     """The isotope tests of the committed reading (``cands[0]``) and every
     competitor, in place: ``recs`` (eval_candidate), ``a``, ``c`` / ``c_agree``,
-    ``matched_els`` / ``matched_labels``, ``b`` (a candidate K's observed
-    in-band line where J predicts nothing comparable; K must not be refuted by
+    ``matched_els`` / ``matched_labels`` (on an Orbitrap batch with a stamped
+    series: `isoseries.line_facts` for the full lines, else the vote and
+    `c13_gate`), ``b`` (a candidate K's observed
+    in-band line where J predicts nothing comparable: > B_FACTOR x, or, where K
+    is the committed reading, > B_FACTOR_COMMITTED x; K must not be refuted by
     its own (a)/(c); the committed reading too can be refuted through a
-    competitor's line), ``k`` (competitors only) and ``contradicted`` = a or b
+    competitor's line, on B_FACTOR alone), ``k`` (competitors only) and ``contradicted`` = a or b
     or c or k."""
     obs = pair["obs"]
     pk = pair["pairkey"]
+    series = getattr(ctx, "m10", None) if getattr(ctx, "tof_axis", None) is None else None
+    if series is not None:
+        from peaky.assignment.levels import isoseries as IS
     for c in cands:
         c["recs"] = eval_candidate(ctx, c, obs, pk, pair=pair)
         c["a"] = contradiction_a(c["recs"], nmin)
@@ -468,6 +773,14 @@ def q1_isotopes(ctx, pair: dict, cands: list, nmin: int) -> list:
         c["c"] = ctext if cv == "contradicts" else ""
         c["c_agree"] = ctext if cv == "agrees" else ""
         c["matched_els"], c["matched_labels"] = matched_elements(c["recs"], nmin)
+        c["tested_labels"] = tested_labels(c["recs"], nmin)
+        if series is not None:          # gradient step 3: the full lines' facts off the stamped series (M10)
+            IS.line_facts(ctx, pair, c, nmin)
+        else:
+            c13_gate(ctx, c, nmin)      # the 13C gate: C only from a 13C line at S/N >= 10 in the run's own band
+    if cands and halo_joint_wanted(ctx, cands[0]):
+        # the committed reading's merged Br / Cl lines against their merged heights (pass B, in memory only)
+        cands[0]["halo_joint"] = halo_joint(ctx, cands[0], obs, nmin)
     for K in cands:
         if K["a"] or K["c"]:
             continue              # a reading its own (a)/(c) refutes does not vouch for a line
@@ -492,7 +805,7 @@ def q1_isotopes(ctx, pair: dict, cands: list, nmin: int) -> list:
                     continue
                 if L["mode"] == "reagent14N" and any(z["mode"] == "reagent14N" for z in J["lines"]):
                     continue      # J carries the labelled atom too: it makes the 14N line (no upper bound)
-                n_over = 0
+                n_over = n_committed = 0
                 rJs = []
                 for o, p in okfiles:
                     x = ctx.files[o["sid"]].mz[p[5]] - o["mz"]          # the observed line, from the anchor
@@ -502,9 +815,15 @@ def q1_isotopes(ctx, pair: dict, cands: list, nmin: int) -> list:
                     rJs.append(rJ)
                     if p[1] > B_FACTOR * o["h"] * rJ * eff:
                         n_over += 1
+                    elif K is cands[0] and p[1] > B_FACTOR_COMMITTED * o["h"] * rJ * eff:
+                        n_over += 1           # in band for the committed reading (okfiles: p[4]), > 2x what J predicts
+                        n_committed += 1
                 if n_over / len(okfiles) >= ABSENT_FRAC and n_over >= nmin:
+                    why = (f", > {B_FACTOR_COMMITTED:g}x what {J['name']} predicts in {n_committed}"
+                           if n_committed else "")
                     J["b"].append(f"{L['label']} line at {np.median([p[1] / o['h'] for o, p in okfiles]):.3g}x seen in "
-                                  f"{n_over}/{len(okfiles)} files (in band for {K['name']}), predicts {np.median(rJs):.2g}x")
+                                  f"{n_over}/{len(okfiles)} files (in band for {K['name']}{why}), predicts "
+                                  f"{np.median(rJs):.2g}x")
     for c in cands:
         c["k"] = twin_test(ctx, pair, c, nmin) if c is not cands[0] else ""
     for c in cands:

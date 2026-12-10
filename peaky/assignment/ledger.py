@@ -6,7 +6,8 @@ provenance + commentary, and the commit API enforces the structural invariants
 so no pass can corrupt the shared state:
 
   I1. Each peak has exactly one role: 'unexplained' | 'M0' | 'iso_child'
-      | 'reagent' | 'artifact'.
+      | 'reagent' | 'artifact' -- and, on a TARGETED run's ledger only,
+      'unsearched' (a peak outside its search windows; targeted.py).
   I2. An 'iso_child' row points (parent_peak_id) to a peak that owns an M0
       assignment, and carries that owner's identity (parent_neutral_formula /
       parent_adduct) so the satellite names what it is a satellite OF.
@@ -27,7 +28,7 @@ import pandas as pd
 from peaky.assignment import blocked as BL
 from peaky.chem import chemistry as C
 
-__version__ = "0.3.1"   # a clear records the reading it cleared (blocked.py); 0.3.0 iso_child rows carry their parent's identity
+__version__ = "0.3.2"   # ROLE_UNSEARCHED (a targeted run's peak outside its windows); 0.3.1 a clear records the reading it cleared (blocked.py); 0.3.0 iso_child rows carry their parent's identity
 
 ROLE_UNEXPLAINED = "unexplained"
 ROLE_M0 = "M0"
@@ -35,6 +36,10 @@ ROLE_ISO = "iso_child"
 ROLE_REAGENT = "reagent"
 ROLE_ARTIFACT = "artifact"   # instrumental: ringing / shoulder of a much
                              # brighter peak; not a real ion (not unexplained)
+ROLE_UNSEARCHED = "unsearched"   # a TARGETED run's peak outside its search windows
+                                 # (assignment/targeted.py): a peak, never a reading
+                                 # and never an unexplained line; only a targeted
+                                 # run's ledger carries it
 
 # Canonical column set. Identity columns come from the peak source; the rest are
 # filled by the assignment passes.
@@ -283,6 +288,20 @@ def _stamp_parent_identity(ledger: pd.DataFrame, ci: int, pi: int | None) -> Non
         if col not in ledger.columns:
             continue
         ledger.at[ci, col] = pd.NA if pi is None else ledger.at[pi, src]
+
+
+def restamp_children(ledger: pd.DataFrame, pi: int) -> int:
+    """Re-copy M0 row `pi`'s identity onto each of its satellites after a caller
+    rewrote that row's neutral_formula / adduct in place (a same-ion relabel:
+    ion, isotopes and parent_peak_id unchanged). Keeps I2's stamp honest.
+    Returns the number of children restamped."""
+    if ledger.at[pi, "role"] != ROLE_M0:
+        return 0
+    kids = ledger.index[(ledger["role"] == ROLE_ISO)
+                        & (ledger["parent_peak_id"].astype(str) == str(ledger.at[pi, "peak_id"]))]
+    for ci in kids:
+        _stamp_parent_identity(ledger, ci, pi)
+    return len(kids)
 
 
 def is_locked(ledger: pd.DataFrame, peak_id) -> bool:
@@ -545,7 +564,7 @@ def validate(ledger: pd.DataFrame) -> list[str]:
         problems.append(f"duplicate peak_id rows: {dups[:5]}")
     # role domain
     bad_roles = set(ledger["role"]) - {ROLE_UNEXPLAINED, ROLE_M0, ROLE_ISO,
-                                       ROLE_REAGENT, ROLE_ARTIFACT}
+                                       ROLE_REAGENT, ROLE_ARTIFACT, ROLE_UNSEARCHED}
     if bad_roles:
         problems.append(f"unknown roles: {bad_roles}")
     # I2: every iso_child points to an M0 owner AND names it. The stamped
@@ -592,8 +611,10 @@ def stats(ledger: pd.DataFrame) -> dict:
     h_total = float(eff.sum(skipna=True))
     out = {"n_peaks": n, "by_role": {}, "signal_by_role": {},
            "count_frac_by_role": {}, "n_synthetic": int(synthetic.sum())}
-    for role in (ROLE_M0, ROLE_ISO, ROLE_REAGENT, ROLE_ARTIFACT,
-                 ROLE_UNEXPLAINED):
+    roles = (ROLE_M0, ROLE_ISO, ROLE_REAGENT, ROLE_ARTIFACT, ROLE_UNEXPLAINED)
+    if (led["role"] == ROLE_UNSEARCHED).any():
+        roles = roles + (ROLE_UNSEARCHED,)     # a targeted run's ledger only: a full run's stats are unchanged
+    for role in roles:
         rolem = led["role"] == role
         out["by_role"][role] = int((rolem & real).sum())
         out["signal_by_role"][role] = (

@@ -28,6 +28,7 @@ import json
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from peaky import ledger as L
 from peaky import passes as P
@@ -454,7 +455,8 @@ def test_the_reclaim_holds_a_heteroatom_line_to_the_sweeps_own_line_test():
         assert out == {"reclaimed": 2} and L.role_of(led, "s") == L.ROLE_ISO, out
 
 
-def test_a_commits_scored_heteroatom_line_is_held_to_the_sweeps_test():
+@pytest.mark.parametrize("owner", [False, True])         # PassConfig.iso_child_owner off / on
+def test_a_commits_scored_heteroatom_line_is_held_to_the_sweeps_test(owner):
     """The scorer's iso children of a commit: its '34S' line 3 ppm off the position (a neighbour ion)
     is neither attached nor recorded on the parent on a calibrated Orbitrap-class run (`iso_not_own`);
     the line in place is attached; before calibration (passes 0 and 1) and off an Orbitrap the
@@ -465,6 +467,7 @@ def test_a_commits_scored_heteroatom_line_is_held_to_the_sweeps_test():
         led = _ledger([("p", OS_MZ, 3000.0), ("s", at, pred)])
         arb = _arb("p", OS_MZ)
         arb["iso_children"] = pd.DataFrame([dict(peak_id="s", parent_peak_id="p", iso_label="34S", iso_score=0.9)])
+        cfg.iso_child_owner = owner
         out = P.commit_winners(led, arb, pass_no=3, method="contaminant:organosulfate", context="ambient-air",
                                cfg=cfg, lock=False, min_raw_score=0.7, claim_unexplained_only=True)
         return out, led

@@ -37,8 +37,10 @@ from peaky.reporting import analyte_viz as V
 from peaky.batch import cluster as CL
 from peaky import paths as PT
 from peaky.batch import timeseries as TS
+from peaky.assignment import targeted as _TGT
 
-__version__ = "0.3.0"  # + floors lowered to the batch noise edge, capped unassigned set
+__version__ = "0.3.2"  # cluster_batch works on a shallow, attrs-free view of the series; 0.3.1: + a targeted file explains a bin only inside its merge scope (explained_mz)
+                       # 0.3.0 floors lowered to the batch noise edge, capped unassigned set
 # Brightness floors (median cps). The legacy absolute floors (200 cps for an assigned
 # channel, 50 cps for an unassigned bin) are a CEILING: a run whose
 # batch_summary.json records the batch's typical detection edge
@@ -173,6 +175,30 @@ def family_label(members, tier_of, median, unassigned=()) -> str:
             else "novel (no assigned anchor)")
 
 
+# Roles that explain nothing: 'unexplained', and a targeted file's 'unsearched' rows (its run never
+# searched them, assignment/targeted.py). A targeted file is read through targeted.merge_view first, so
+# its out-of-scope readings are 'unsearched' too: a peak a targeted pick holds outside its target units
+# was read with a restricted search and is not the batch's reading (THE MERGE SCOPE).
+NOT_EXPLAINED_ROLES = frozenset({"unexplained", "unsearched"})
+
+
+def explained_mz(out_dir) -> list:
+    """The m/z of every per-file row that explains its peak (any role but NOT_EXPLAINED_ROLES: M0,
+    iso_child, reagent, artifact ...), over `out_dir`/per_file/*_ledger.csv, each ledger read as the
+    batch reads it (targeted.merge_view: a full file's ledger itself). A time-series bin near none of
+    them is an UNASSIGNED bin. Without the view, a bin every full file leaves unexplained left the
+    unassigned set as soon as a targeted pick held a peak there (an unsearched row, or an out-of-scope
+    reading)."""
+    out = []
+    for pf in sorted(glob.glob(f"{out_dir}/per_file/*_ledger.csv")):
+        d = _TGT.merge_view(pd.read_csv(pf))
+        if "role" not in d.columns or "mz" not in d.columns:
+            continue
+        keep = ~d["role"].astype(str).isin(NOT_EXPLAINED_ROLES)
+        out += pd.to_numeric(d.loc[keep, "mz"], errors="coerce").dropna().tolist()
+    return out
+
+
 def cluster_batch(out_dir, ts, profile, *, merged=None, tag=None, label=None,
                   floor: float | None = None, unassigned_floor: float | None = None,
                   noise_edge_batch_cps: float | None = None,
@@ -246,7 +272,8 @@ def cluster_batch(out_dir, ts, profile, *, merged=None, tag=None, label=None,
 
     if isinstance(ts, str):
         ts = pd.read_parquet(os.path.expanduser(ts))
-    ts = ts.copy()
+    ts = ts.copy(deep=False)        # shallow: one column is replaced (Copy-on-Write); no attrs record
+    ts.attrs = {}
     ts["datetime_utc"] = pd.to_datetime(ts["datetime_utc"], utc=True)
     # Native per-sample time resolution by default (BIN_MIN=None): the samples are
     # the common time axis, so traces + correlation use one point per sample at its
@@ -281,7 +308,7 @@ def cluster_batch(out_dir, ts, profile, *, merged=None, tag=None, label=None,
         if not profile.reagent_ion_re:
             return None
         for f in sorted(glob.glob(f"{OUT}/per_file/*_ledger.csv")):
-            d = pd.read_csv(f)
+            d = _TGT.merge_view(pd.read_csv(f))   # a targeted file names reagent ions on its scope only
             if "ion_formula" not in d.columns:
                 continue
             m = d[d["ion_formula"].astype(str).str.match(profile.reagent_ion_re)]["mz"].dropna()
@@ -302,11 +329,21 @@ def cluster_batch(out_dir, ts, profile, *, merged=None, tag=None, label=None,
     # ---- unassigned TS bins (detected up front: in residual mode the gated ones
     # join the SAME clustering as the assigned channels — one unified peak space).
     # 'Explained' = ALL roles from the per-file ledgers (M0 + iso_child + reagent +
-    # artifact), NOT just merged M0 (which would flag every satellite).
-    _expl = []
-    for _pf in glob.glob(f"{OUT}/per_file/*_ledger.csv"):
-        _d = pd.read_csv(_pf)
-        _expl += _d.loc[_d["role"].astype(str) != "unexplained", "mz"].dropna().tolist()
+    # artifact), NOT just merged M0 (which would flag every satellite); a targeted file's
+    # unsearched and out-of-scope rows explain nothing (explained_mz)
+    _expl = explained_mz(OUT)
+    # ... and every line the batch STAMP identified that no per-file ledger holds: the reagent-water rungs, the
+    # source ions and the reagent rows' isotope lines (batch.reagent_water / batch.source_ions), the predicted
+    # satellites -- reagent rows of the batch, not unknowns
+    _stp = os.path.join(OUT, "per_file", "_batch_ts.parquet")
+    if os.path.exists(_stp):
+        try:
+            _st = pd.read_parquet(_stp, columns=["mz", "role"])
+            _r = _st["role"].astype(str)
+            _expl += _st.loc[_r.ne("") & _r.ne("None") & _r.ne("nan") & _r.ne("<NA>") & ~_r.isin(NOT_EXPLAINED_ROLES),
+                             "mz"].dropna().round(4).unique().tolist()
+        except (OSError, ValueError, KeyError):
+            pass
     mat, bin_mz = TS.build_matrix(ts)
     tstamp = ts.groupby("sample_item_id")["datetime_utc"].first()
     assigned_mz = np.sort(np.array(_expl)) if _expl else np.sort(merged["mz"].dropna().to_numpy())

@@ -10,6 +10,9 @@ Two families of sets live here:
 
 ## The evidence-scale sets: `v1_nitrate`, `v1_uronium`
 
+The internal pass's tokens in `inpass_level` were renamed in L1 (3b -> `routes`, 3a -> `routes+listed` or
+`ladder+listed`, 3d -> `ladder`; 838 rows of `expected_levels_v1.csv.gz`, that column only; no level moved).
+
 Each is a batch run directory cut to what the scale's pooled stage reads, so
 `evidence.source_from_run_dir(<set>)` + `evidence.level_source` level it with no
 other input (the test materialises the gzipped files as plain CSV first):
@@ -61,13 +64,15 @@ window / chloride notes, tag kinds, the internal pass's raw level and why --
 test facts here; the written tables carry `anchor_kind` / `anchor_why`
 instead -- competitor counts, files). Gzipped because the privacy scanner reads
 a 16-letter neutral formula as an id. **`expected_vectors_v1.json`** holds the
-golden vectors, pairs per level in the order 3c/4a/4b/5a/5b/reagent/NA:
+golden vectors, pairs per level in the order 2c/3b/3c/4a/4b/5a/5b/reagent/NA (2c since L1 S3; 3b since
+L1 S4, from MS2 facts only: always 0 here, the vectors below are quoted without it):
 `v1_nitrate` 1,850 = 10/186/289/472/892/1/0, `v1_uronium` 1,161 =
-17/75/913/125/31/0/0 when cut; now 9/186/299/879/476/1/0 and
-17/75/913/140/16/0/0 (the release fixes' lowconf ceiling, the fluorine 5a
-ceiling, then the level space opening a family only on real evidence and
-without cross-family mixtures, `tests/test_levels_fixtures.py` names each
-step). The level-space step (D4)
+17/75/913/125/31/0/0 when cut (without 2c); 9/186/299/879/476/1/0 and
+17/75/913/140/16/0/0 before L1 S3 (the release fixes' lowconf ceiling, the
+fluorine 5a ceiling, then the level space opening a family only on real
+evidence and without cross-family mixtures); now 0/3/186/305/879/476/1/0 and
+0/7/73/925/140/16/0/0 after L1 S3 (D3: 16 pairs 3c -> 4b; Q4: 2 uronium pairs
+4a -> 4b). `tests/test_levels_fixtures.py` names each step. The level-space step (D4)
 changes 288 `v1_nitrate` rows and no `v1_uronium` row (its run opens no family
 without evidence and has no mixture to drop, so it has no shadow space). All
 288 are CHO(N) readings: a committed reading carrying a heteroatom no own
@@ -128,7 +133,28 @@ fixture ledgers predate the ladder's refusal note, so no pair here carries it.
 Both are pinned until the user signs off the vectors; a
 change that moves them is a change of the scale and must say so. Regenerate
 from the fixtures in the repo with `build_fixtures.py --expected-only` (no run
-directory read); `--check` compares a fresh table with the repo's.
+directory read); `--check` compares a fresh table with the repo's. Run both
+under the environment the tests level under (tests/conftest.py): no installed
+name universe, no universe, roles or level-option override and no list-roles
+switch, e.g. `env -u PEAKY_LIST_ROLES -u PEAKY_UNIVERSE -u
+PEAKY_UNIVERSE_ROLES -u PEAKY_LEVEL_OPTIONS
+PEAKY_UNIVERSE_DIR=tests/data/no-universe-installed build_fixtures.py
+--expected-only`. Every one of them matters: `PEAKY_UNIVERSE=<path>` loads
+that bundle and bypasses `PEAKY_UNIVERSE_DIR`, `PEAKY_UNIVERSE_ROLES` and
+`PEAKY_LEVEL_OPTIONS` change what the rule reads, `PEAKY_LIST_ROLES` what the
+lists do; otherwise the table depends on the machine's shell and installed
+universe, and the tests reject it.
+
+The 3c-by-name step's cleaning of the evidence's quoted tags (`naming` 1.0.3:
+the `listed candidate (not 3c ...)` tags go from the ` · tags: ` segment as
+they went from the `tags` column) re-pinned `expected_levels_v1.csv.gz` on 16
+rows, in `evidence` only: no level, claim or vector moved.
+
+C47 on every route to 3c (`decide` writes the `3c withheld (list rescued the
+lead)` tag kind on every pair a list rescued, below 3c, whatever the hits)
+re-pinned `expected_levels_v1.csv.gz` on 13 rows (11 nitrate, 2 uronium: 5b,
+5a and 4c pairs), in `tag_kinds` only: no other column, level, claim or vector
+moved.
 
 `scripts/level_ledger.py` re-levels the same run directories with its own
 decision layer and must agree row for row (`tests/test_levels_fixtures.py`).

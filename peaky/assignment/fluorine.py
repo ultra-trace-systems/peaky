@@ -43,7 +43,22 @@ file and hands the two refusals a verdict:
       +1.00336), at or above the file's detection floor, whose carbon count
       contradicts the formula's (iso_response.contradicts, the test the isotope
       audit clears on). It cannot split the 15N alias: the swap moves two carbons,
-      inside contradicts' tolerance (max(2.5, 0.35 n)) at every n.
+      inside contradicts' tolerance (max(2.5, 0.35 n)) at every n. On an
+      Orbitrap-class file (not a trace sample) the line refutes only where its
+      predicted S/N reaches PassConfig.audit_min_snr13 (10), the isotope audit's
+      carbon-clamp gate, measured the same way (the M0's server S/N x the
+      expected line / M0 height): below it the veto is not testable, the ladder
+      lifts as if no line were there, and its lift note says so (`c13_open`,
+      the audit's record words: "13C clamp not testable (line_below_noise):
+      ..."). A TOF-class or unknown-class file, a row without an S/N and
+      audit_min_snr13=None keep the veto ungated. On the 15N-nitrate field
+      campaign below, 14 per-file ladders were vetoed by their 13C line; of the
+      9 under S/N 10 (1.1-6.1) 3 are the truth's ion at grade B and 5 at grade
+      C, 1 another ion at grade C; the 5 at 11.6-18.3 keep their veto (1
+      grade-B and 3 grade-C other ions, 1 ungraded). A dim line
+      reads low (the summed list keeps it only where it clears the floor):
+      seven of the nine read too few carbons, the two lowest (S/N 1.1) read
+      far too many.
 * the alias left open: on a 15N-nitrate ledger a reading with C >= 2 and F >= 3
   whose 15N alias no line has tested -- it carries ^N (its own twin hides the
   alias's), or its alias's twin would read under the floor (lower band edge) --
@@ -105,8 +120,9 @@ from peaky.chem import isotopes as ISO
 from peaky.assignment import iso_response as IR
 from peaky.assignment import ledger as L
 from peaky.assignment import satellites as SAT
+from peaky.assignment import tof_m1 as TM
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"  # the 13C veto on the ladder lift is gated at audit_min_snr13 on an Orbitrap (c13_open)
 
 #: the repeat unit and its exact mass
 CF2 = {"C": 1, "F": 2}
@@ -169,6 +185,7 @@ SERIES_ALIAS_MARK = "series step not counted"
 #: runs beside them, none sat between 2.5x and 5x
 S_LINE_HIGH_X = SAT.EE_RATIO_HIGH
 C13_PPM = 5.0                              # the 13C line's window where no exact-offset one holds (audit_sat_ppm)
+_R13C_SHARE = 0.0107                       # the 13C share per carbon the audit's predicted 13C S/N uses (postprocess._R13C)
 #: the 13C carbon-count term between sub-mDa aliases of the fluorinated family
 ALIAS_MDA = 1.0                            # aliases: ion masses within this of the arbitration's top reading
 C13_ALIAS_PENALTY = 0.30                   # eff-score charge on an alias its 13C line reads clearly farther from
@@ -185,6 +202,7 @@ class Ladder(NamedTuple):
     steps: tuple        # ((k, committed), ...) of the lines found, k in CF2 steps
     veto: str | None    # why the ladder does not lift the refusal (None: it does, given enough lines)
     alias_open: str | None = None   # why its 15N alias is untested (15N-nitrate ledger; None: tested or none)
+    c13_open: str | None = None     # why its 13C line could not refute it (Orbitrap line under audit_min_snr13)
 
     @property
     def lift(self) -> bool:
@@ -328,14 +346,43 @@ def _alias_twin(ion: dict, h0: float, lines: _Lines, mz0: float, ppm: float, f: 
     return None, None
 
 
+def _c13_min_snr(cfg) -> float | None:
+    """The 13C line's predicted-S/N gate: PassConfig.audit_min_snr13 on an
+    Orbitrap-class file that is not a trace sample (the isotope audit's carbon
+    clamp reads the same gate), else None (ungated)."""
+    if cfg is None or getattr(cfg, "instrument_class", None) != "orbitrap" or getattr(cfg, "trace_sample", False):
+        return None
+    g = getattr(cfg, "audit_min_snr13", None)
+    return float(g) if g is not None else None
+
+
+def _c13_snr(snr0, n_c: int, resp) -> float | None:
+    """The 13C line's predicted S/N, as the isotope audit computes it: the M0's
+    server S/N x the natural share x the file's response at that S/N."""
+    if not (snr0 and snr0 > 0 and n_c > 0):
+        return None
+    s = snr0 * _R13C_SHARE * n_c
+    return s * (IR.scale(resp, math.log10(s)) if resp else 1.0)
+
+
 def _c13_refutes(ledger: pd.DataFrame, i, ion: dict, lines: _Lines, cfg, kids: dict) -> str | None:
     """The row's 13C line, at or above the detection floor, contradicts its
-    carbon count: a reason, else None. `kids`: {parent peak_id: (height,
-    area)} of the ledger's 13C children."""
+    carbon count: a reason, else None (`_c13_test`'s refutation)."""
+    return _c13_test(ledger, i, ion, lines, cfg, kids)[0]
+
+
+def _c13_test(ledger: pd.DataFrame, i, ion: dict, lines: _Lines, cfg, kids: dict) -> tuple[str | None, str | None]:
+    """(veto, open): veto -- the row's 13C line, at or above the detection
+    floor, contradicts its carbon count; open -- it would, but on an
+    Orbitrap-class file its predicted S/N is under audit_min_snr13, so the
+    line cannot test the count (the isotope audit's record words). `kids`:
+    {parent peak_id: (height, area)} of the ledger's 13C children. On a
+    TOF-class run one-sided against the run's M+1 model (tof_m1.contradicts),
+    as the 13C clamps read it, and ungated."""
     n_c = ion.get("C", 0)
     floor = _height_floor(cfg)
     if n_c < 1 or floor is None:
-        return None
+        return None, None
     h0 = float(ledger.at[i, "height"])
     a0 = _num(ledger.at[i, "area"]) if "area" in ledger.columns else None
     k = kids.get(ledger.at[i, "peak_id"])
@@ -344,15 +391,30 @@ def _c13_refutes(ledger: pd.DataFrame, i, ion: dict, lines: _Lines, cfg, kids: d
     else:
         hit = lines.near(float(ledger.at[i, "mz"]) + IR.D13C, _c13_ppm(cfg))
         if hit is None or str(ledger.at[hit[0], "role"]) != L.ROLE_UNEXPLAINED:
-            return None
+            return None, None
         h_sat = hit[1]
         a_sat = _num(ledger.at[hit[0], "area"]) if "area" in ledger.columns else None
     if not (h0 > 0 and h_sat >= floor):
-        return None
+        return None, None
+    m1 = TM.model_for(ledger, cfg) if cfg is not None else None
+    if m1 is not None:
+        bad, c_est, _note = TM.contradicts(m1, ion, n_c, h0=h0, h_sat=h_sat, edge=m1.get("edge"))
+        return (f"its 13C line reads ~C{c_est:.0f} for C{n_c}" if bad else None), None
     snr0 = _num(ledger.at[i, "signal_to_noise"]) if "signal_to_noise" in ledger.columns else None
-    bad, c_est = IR.contradicts(getattr(cfg, "iso_response_fit", None), n_c, h0=h0, h_sat=h_sat,
+    resp = getattr(cfg, "iso_response_fit", None)
+    bad, c_est = IR.contradicts(resp, n_c, h0=h0, h_sat=h_sat,
                                 a0=a0, a_sat=a_sat, snr0=snr0, area_mode=bool(getattr(cfg, "iso_area", False)))
-    return f"its 13C line reads ~C{c_est:.0f} for C{n_c}" if bad else None
+    if not bad:
+        return None, None
+    gate = _c13_min_snr(cfg)
+    snr13 = _c13_snr(snr0, n_c, resp) if gate is not None else None
+    if snr13 is not None and snr13 < gate:
+        # a line predicted under the gate gives no carbon count, read low or high (postprocess.audit_isotopes,
+        # the carbon clamp's gate): the veto cannot test the reading, the ladder decides as if no line were there
+        from peaky.assignment.passes import postprocess as PP     # lazy: the passes package imports this module
+        return None, (f"{PP.C13_CLAMP_NOT_TESTABLE} ({PP.WHY_LINE_BELOW_NOISE}): predicted 13C S/N "
+                      f"{snr13:.1f} < {gate:g}; the line reads ~C{c_est:.0f}, formula C{n_c}")
+    return f"its 13C line reads ~C{c_est:.0f} for C{n_c}", None
 
 
 def _num(v):
@@ -424,14 +486,15 @@ def verdicts(ledger: pd.DataFrame, *, cfg=None) -> dict:
             j = hit[0]
             steps.append((k, str(ledger.at[j, "role"]) == L.ROLE_M0 and key_of.get(j) == _key(nb)))
         steps.sort()
-        veto = alias_open = None
+        veto = alias_open = c13_open = None
         if len(steps) >= LADDER_MIN_NEIGHBOURS:
             # only a ladder that would lift the refusal is tested for what refutes it
             veto, alias_open = (_alias_twin(ion, h0, lines, mz0, ppm, f14, floor, neutrals.get(i))
                                 if f14 > 0 else (None, None))
-            veto = veto or _c13_refutes(ledger, i, ion, lines, cfg, kids)
+            if veto is None:
+                veto, c13_open = _c13_test(ledger, i, ion, lines, cfg, kids)
         out[ledger.at[i, "peak_id"]] = Ladder(1 + len(steps), 1 + sum(c for _, c in steps), tuple(steps), veto,
-                                              alias_open)
+                                              alias_open, c13_open)
     return out
 
 
@@ -443,16 +506,18 @@ LIFT_HELD_MARK = "a fluorinated homologous series, not refused, but Candidate"
 
 
 def lift_note(v: Ladder) -> str:
-    """The commentary / reason a lifted reading carries."""
+    """The commentary / reason a lifted reading carries (with the 13C line's
+    record where the line could not test it: `Ladder.c13_open`)."""
+    c13 = f"; {v.c13_open}" if v.c13_open else ""
     if v.full:
         return (f"fluorine read off its {v.text()}: a fluorinated homologous series, so the "
-                "F count is not refused; the normal tier rules apply")
+                "F count is not refused; the normal tier rules apply" + c13)
     if v.committed >= LADDER_MIN_COMMITTED and v.alias_open:
         return (f"fluorine read off its {v.text()}: a fluorinated homologous series, not refused, "
-                f"but Candidate while its 15N alias (C2F3 -> H2^NO4, 0.21 mDa) is untested: {v.alias_open}")
+                f"but Candidate while its 15N alias (C2F3 -> H2^NO4, 0.21 mDa) is untested: {v.alias_open}" + c13)
     return (f"fluorine read off its {v.text()}: a fluorinated homologous series, not refused, "
             f"but Candidate until {LADDER_MIN_COMMITTED} members of the ladder are committed"
-            + (f" and its 15N alias (C2F3 -> H2^NO4) is tested ({v.alias_open})" if v.alias_open else ""))
+            + (f" and its 15N alias (C2F3 -> H2^NO4) is tested ({v.alias_open})" if v.alias_open else "") + c13)
 
 
 def veto_note(v: Ladder) -> str:
@@ -618,6 +683,32 @@ def c13_sigma(c: float, line) -> float:
     return abs(c) * math.sqrt(rel2)
 
 
+def _tof_alias_bad(grp: pd.DataFrame, alias: dict, line, cfg) -> tuple[set, float]:
+    """The aliases a TOF-class run's 13C line charges (c13_alias_penalties) and the count it reads for the
+    top one. Each alias reads c_i off the line against its own formula's non-carbon +1 share; its deficit
+    is max(0, n_i - c_i) (an excess costs nothing here); an alias pays when its deficit exceeds the
+    smallest by max(C13_MIN_GAP, C13_K x sigma), or when tof_m1.contradicts clears its excess against the
+    run's M+1 model (cfg.tof_m1_model; the prior before the `tof_m1` stage has fitted it -- pass 3 runs
+    first, and the model is fitted once, from the ledger after it). Never every alias: a line that
+    charges all of them reads none of them."""
+    h0, h_sat = line[0], line[1]
+    model = getattr(cfg, "tof_m1_model", None)
+    edge = (model or {}).get("edge") or getattr(cfg, "noise_edge_cps", None)
+    cnt = {idx: C.parse_formula(str(grp.at[idx, "ion_formula"])) for idx in alias}
+    reads = {idx: TM.carbon_read(cnt[idx], h0, h_sat) for idx in alias}
+    deficit = {idx: max(0.0, n - reads[idx]) for idx, n in alias.items()}
+    least = min(deficit.values())
+    bad = set()
+    for idx, n in alias.items():
+        gap = max(C13_MIN_GAP, C13_K * c13_sigma(reads[idx], line))
+        if (deficit[idx] - least >= gap
+                or TM.contradicts(model, cnt[idx], n, h0=h0, h_sat=h_sat, edge=edge)[0]):
+            bad.add(idx)
+    if len(bad) == len(alias):
+        bad = set()
+    return bad, reads[grp.index[0]] if grp.index[0] in reads else next(iter(reads.values()))
+
+
 def c13_alias_penalties(grp: pd.DataFrame, line, cfg) -> tuple[dict, str | None]:
     """The 13C term for ONE peak's scored readings (`grp`: arbitrate's base rows
     of the peak, best eff_score first; `line` its c13_lines entry). The aliases
@@ -631,7 +722,16 @@ def c13_alias_penalties(grp: pd.DataFrame, line, cfg) -> tuple[dict, str | None]
     charge it (as contradicts clears only on both). Comparative, so the
     carbon-rich alias gets no wider tolerance than the carbon-poor one.
     Returns ({row index: penalty}, a note for the winner) -- ({}, None) when
-    the term does not apply."""
+    the term does not apply.
+
+    On a TOF-class run (`_tof_alias_bad`) each alias reads its own count off
+    the line's whole nominal +1 share (tof_m1.carbon_read) and the comparison
+    is one-sided, as the TOF 13C clamp is: a line reads high, more so the dimmer
+    it is, so an alias pays for a DEFICIT (its carbons C13_MIN_GAP / C13_K sigma
+    farther above its reading than the nearest alias's) or for an excess the
+    run's M+1 model contradicts (tof_m1.contradicts) -- never for a reading that
+    sits above it within the model's ceiling. Read raw over R13C_RAW, the
+    inflated line would charge the carbon-POOR alias for the floor's excess."""
     floor = _height_floor(cfg)
     if line is None or floor is None or len(grp) < 2:
         return {}, None
@@ -659,6 +759,14 @@ def c13_alias_penalties(grp: pd.DataFrame, line, cfg) -> tuple[dict, str | None]
     x = math.log10(snr0 * IR.R13C * c_min) if (snr0 and snr0 > 0) else None
     if h0 * IR.R13C * c_min * IR.scale(resp, x) < floor:
         return {}, None                        # untestable: the line could be missing for any of them
+    if getattr(cfg, "instrument_class", None) == "tof":
+        bad, c_est = _tof_alias_bad(grp, alias, line, cfg)
+        if not bad:
+            return {}, None
+        names = sorted({str(grp.at[idx, "compound_formula"]) for idx in bad})
+        note = (f"; 13C reads ~C{c_est:.0f} on the TOF M+1 model: the sub-mDa alias(es) {', '.join(names)} "
+                f"it contradicts (-{C13_ALIAS_PENALTY:.2f} effective score)")
+        return {idx: C13_ALIAS_PENALTY for idx in bad}, note
     reads = c13_reads(line, resp, area_mode)
     c_est = reads[-1]
     n_near = min(alias.values(), key=lambda n: abs(c_est - n))

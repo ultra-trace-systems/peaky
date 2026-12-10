@@ -33,10 +33,12 @@ The two positive-mode re-reads that can change a reading -- the hydrocarbon-on-
 N-cluster re-read and the ammonium/amine gate -- are decided ONCE on the merged
 ledger, from the union of every file's evidence, and say so in `tier_reason`.
 
-THE RESIDUAL STAGE (sampling.py, THE RESIDUAL STAGE). The cover's merge is
-followed by a second, TARGETED selection over the universe bins that no assigned
-file holds, that the whole-batch stamp does not explain and that are bright
-somewhere; the samples in which those bins peak are assigned through the same
+THE RESIDUAL STAGE (sampling.py, THE RESIDUAL STAGE, THE COVERAGE RULE). The
+cover's merge is followed by a second, TARGETED selection over the units bright
+(S/N >= 5) somewhere that no selected file HOLDS (bright AND admissible in one
+row: admission.admit_labels, the rule each file's run admits by, at the batch's
+bright bar `cfg.admit_bright_sn`) and that the whole-batch stamp does not
+explain; the samples in which those units stand bright are assigned through the same
 per-file path, and `align()` then runs ONCE over every per-file ledger (cover +
 residual) so the merged ledger, the trace reconciliation and the time-series
 stamp include them. Merged rows carry `stage` (the stage that first held the
@@ -47,14 +49,19 @@ reproduces the cover-only run exactly.
 
 THE EPISODE STAGE (sampling.py, THE EPISODE STAGE). Between the cover and the
 first assignment, every short bright episode of the batch gets its peak file and
-up to two neighbours, and every episodic bin peaking at >= 5x its sample's noise
-edge its own peak spectrum -- no budget (`k_episode_max` is an optional safety
-cap); those files are
+up to two neighbours, and every episodic unit peaking at S/N >= 5 its own peak
+spectrum -- no budget (`k_episode_max` is an optional safety cap); those files are
 assigned with the cover's (`stage` cover; `tables/selected_samples.csv` role
 'episode'), `tables/episodes.csv` and `batch_summary.json['selection']['episodes']`
 record the episodes, and the per-file ledgers of a batch with an episode file
 carry an `episode` column (True on an episode file's rows on an episodic bin)
 for the merge-side readers. `episodes=False` reproduces the run without it.
+
+LONG FILES (batch/slices.py): their time slices join the coverage rule's table
+after the cover and the episode stage, when the residual stage runs, for the long
+files where a slice could hold a unit the picks do not (`_slice_candidates`); a
+selected slice is assigned from its own table, and the merge counts a file and its
+slices as ONE file (`align`: one reading per file, the brightest; `slice_readings`).
 
 `align()` / `merge_union()` are PURE (offline-tested). `run()` does the network
 assignment loop.
@@ -62,26 +69,87 @@ assignment loop.
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import os
 import re
+import sys
+import threading
 import time
 
 import numpy as np
 import pandas as pd
 
 from peaky import paths as PT
+from peaky.assignment import acid_clusters as _AC
 from peaky.chem import profiles as P
+from peaky.batch import halclusters as _HC
 from peaky.batch import iso_checks as _IC
 from peaky.batch import label_twins as _LT
 from peaky.batch import neutral_pairs as _NP
 from peaky.batch import sideband as _SB
 from peaky.batch import episode_evidence as _EE
 from peaky.batch import unidentified as _UN
+from peaky.batch import unassigned_record as _UR
 from peaky.assignment import isoguard as _IG
+from peaky.batch import tofaxis as _TA
 from peaky.batch import sampling as SS
+from peaky.batch import slices as _SLC
+from peaky.batch import topup as _TU
+from peaky.assignment.levels import context as _CX
+from peaky.assignment import targeted as _TGT
+from peaky.assignment.levels import lockreach as _LR
+from peaky.io import netwait as _NW
 
-__version__ = "0.14.4"  # the episode evidence is handed the isotope guard's gate verdicts (_guard_gate)
+__version__ = "0.20.14"  # 0.20.14: --cross-set-strict (off by default; only narrows the default cross set): a TOF partner run counts a neutral the default rule holds for the vote only with a line of the neutral's own heavy element or a curated-list identity of its merged row (a reflist:/registry: entry of the merged context column, the pair not refuted), on a merged row held Assigned; --cross-set-strict-scope row (default: the line on that same row) or neutral (any pair of a neutral held Assigned on some adduct), recorded with the switch; the members, the neutrals it dropped from the default set (with the reason) and the sources it could not class are recorded in batch_summary when on (with the members of sources it does not judge by name, distinct-neutral counts and the list roles used); refused without a corroborate source, and at the start for a TOF partner whose merged ledger is missing, empty or malformed or whose list-roles record is damaged; 0.20.13: run and every batch worker stop at their start when $PEAKY_LEVEL_OPTIONS was refused (levels.universe.check_env_options); 0.20.12: P's store release names its reason (no series to align with, for a direct caller on an Orbitrap class; else the class); the store rule is cfg.instrument_class (width model, a TOF roster wins, the roster the fallback); 0.20.11: P keeps the pool area store for a batch MEASURED Orbitrap-class (cfg.instrument_class) and releases it at the class step otherwise -- no roster column decides it (a pooled series carries none); 0.20.10: run refuses a bad halogen-cluster switch value at its start (halclusters.check_switches); 0.20.9: the worker HC0 state is cleared when run exits by ANY route (_clears_hc0_state); 0.20.8: S5, the levels read the run's in-run HC0 table (levels.hc0.load_in_run); 0.20.7: the HC0 read (S1, the (b) dispatch list to every worker), S3b / S4 (the hc0-level/3 interface, the envelope record) and batch_summary halclusters; P, the pool isotopologue gate on the pool's area store (gate_area=) with the stamp rule (pre-strip stamps for every selection stage, one post-strip stamp after the last); 0.20.6 0.20.6 (version note, no behaviour change): the name universe and the list roles -- batch_summary
+                        # list_roles (_list_roles_record) / universe (_universe_summary) / level_options, the curated
+                        # exempt set and the known-species lock by the run's list roles (_batch_curated, _lock_known); 0.20.5: the top-up records n_unnamed (pairs no read file names, never fed); 0.20.4: --corroborate partner runs are read through targeted.merge_view (levels.context.level_view), as the batch levels its own files; 0.20.3: the guard before a plan never names a stalled line; followup_stop names the memory guard; 0.20.2: the top-up's no-progress stop (a follow-up that does not shrink the short set stops the round's follow-ups; the lines it fed stall) + loop backstop (topup.MAX_FOLLOWUPS / MAX_ROUNDS), recorded per round, per line and in stop_reason; 0.20.1: the top-up stage holds one stamp at a time, follows failed reads up inside the round, never fails the run (stop_reason error), checks the guard before the plan, records every splice and every pair ever short, top-up rows carry n_peaks / tic / datetime_utc; 0.20.0: THE EVIDENCE TOP-UP stage (evidence_topup=, batch/topup.py; off for direct callers; `topup_samples` / `topup_reruns` handed back); 0.19.0: the POOLED episode stage on the sample_ids= path (episode_groups=, k_episode_group_max, episode_scope; `episode_samples` handed back; _file_episode_stage files the record on both paths; episode_targeted=False runs the episode picks in full)
+                        # 0.18.9: the per-file ledger dicts are dropped after their last reader in the tail (before the levels and the non-analyte rules); 0.18.8: the coverage rule's record is taken right after the residual selection, before the residual files run; the rule, its per-row arrays and the cover's stamp are dropped there
+                        # 0.18.7 merged: forced lend 0.18.5 (the forced same-reagent lend of a calibration file, --tier-calibration-force) + memory 0.18.5/0.18.6 (0.18.6 run holds one stamp at a time and drops the selection state and the levels' series once read; the per-file runs and the -j workers trim the heap after each file; 0.18.5 run reads the series without its attrs and puts them back where they reach bytes; _apply_axis corrects a shallow copy)
+                        # 0.18.4: the re-run file starts from the per-sample module state before its first attempt
+                        #   (io_mascope.sample_state_restorer as the retry's reset)
+                        # 0.18.3: a transient network error during one file's assign.run waits for the server
+                        #   ($PEAKY_NET_WAIT_S, io.netwait) and re-runs THAT file once from fresh inputs (serial loop,
+                        #   pool worker, time slices, trace sample); a run without one is unchanged
+                        # 0.18.2: merged: 0.18.1 + replay 0.14.5
+                        # replay 0.14.5: a pool worker dies with its parent (replay.pool_worker_init in _worker_init)
+                        # 0.18.1: a targeted file speaks for the batch only on its target units (targeted.merge_view:
+                        #   merge, levels, unidentified / blocked tables, gates; searched = targeted.scope_intervals)
+                        # merge: + TOF 0.13.8: tables/axis_bound.csv +
+                        #   batch_summary['axis_bound'], the F2 note (levels.axis), E(d) on the axis
+                        # merge: + TOF 0.13.8: the levels read an Orbitrap
+                        #   batch's applied lock model and edge carry (_levels_mass_axis)
+                        # merge: + the TOF stack (TOF branch 0.12.2-0.13.7 and its main merge 0.14.5,
+                        #   listed after the history below); TOF tof=/halogen= on align beside resolution=/searched=
+                        # 0.18.0: TARGETED extra picks -- episode, residual and slice picks search the units they
+                        #   newly hold (sampling.pick_targets -> assign.run(target_windows=)); align(searched=) ->
+                        #   n_files_searched / n_files_targeted; n_in_all_files over the files that searched;
+                        #   selection.targeted (per pick: targets, windows, searched rows; wall per file)
+                        # 0.17.0: the coverage rule (bright AND admissible, files) is built before any file is assigned, with
+                        #   the per-file bright bar (cfg.admit_bright_sn); slices read after the cover and the episodes,
+                        #   only with the residual stage and only where they could matter (_slice_candidates, estimate;
+                        #   a failed read -> rule.slices_incomplete); align keeps one reading per FILE (slice_readings);
+                        #   slices skipped without the local scorer; single_spectrum row flag; _residual_cap,
+                        #   _s_per_spectrum_job
+                        # 0.16.0: THE COVERAGE RULE: brightness and units once, before the cover; the episode stage
+                        #   reads S/N (bright_sn); the residual stage targets the rule's units not held (no cap by
+                        #   default; trace-first keeps TRACE_FIRST_RESIDUAL_K_MAX); selection.rule +
+                        #   tables/rule_not_held.csv; long files' slices join the rule's table (selection.slices) and
+                        #   a selected slice is assigned from its own table (parent id + window on its ledger rows)
+                        # 0.15.3: the batch S/N verdict is cleared when run exits by ANY route (_clears_batch_snr_verdict:
+                        #   returned or raised), the ids it registered only; a stale one is cleared at the start
+                        # 0.15.2: the merge's clump cut needs readings >= CLUMP_MIN_SEP_HWHM (2.0) apart; the
+                        #   batch's banded S/N verdict is registered for the per-file scorer (io_mascope.set_batch_snr_verdict)
+                        # 0.15.1: selection.brightness on every path (trace-first, pooled, caller-given sample ids), not the cover's only
+                        # 0.15.0: align(resolution=): a merged cluster with two resolved readings of one file is cut into ions
+                        #   (the selection's clump rule); the residual scope reads the units' territory limits
+                        # 0.14.7: the width guard reads the batch's own peaks at the run's tol_ppm (its resolution hole)
+                        # 0.14.6: the selection's width model passes sampling.width_model_check first (else bins,
+                        #   selection.width_model_untrusted); selection.brightness / .width_model / .units;
+                        #   the trace-first residual scope and the episode row flag by unit membership
+                        # 0.14.5: the cover, episode and residual stages count OBSERVABLES when the batch's width model
+                        #   was measured (resolution=rp; sampling module note); residual_bins.csv gains `observable`
+                        # 0.14.4: the episode evidence is handed the isotope guard's gate verdicts (_guard_gate)
                         # 0.14.3: the merged isotope guard in the run's mode (note by default); batch_summary records
                         #   isotope_guard_mode beside episode_evidence_mode
                         # 0.14.2: the episode evidence's default is promote-only; measured drops (a)
@@ -96,6 +164,27 @@ __version__ = "0.14.4"  # the episode evidence is handed the isotope guard's gat
                         # 0.12.2: + the vote-drop recorder (tables/vote_drops.csv), the merged isotope-contradiction
                         #   guard (isoguard.guard_merged, merge_gates["isotope_guard"]) and the bright unidentified
                         #   lines (tables/unidentified.csv, batch_summary["unidentified"]; batch/unidentified.py)
+                        # TOF stack 0.13.7: the TOF coverage work merged (the vote rules, the self-calibrated axis, the error model)
+                        # 0.13.6 (TOF merge) the vote's TOF gate in one helper (_vote_class_rules); the reagent pool never lifts
+                        # an aromatic-heteroatom reading the vote holds at class 0
+                        # 0.13.5: a TOF batch's vote: a heavy-line class replicated, the reagent halogen's line
+                        #   pooled (_tof_line_classes)
+                        # 0.13.6 (TOF axis) a TOF batch's error model (assignment.tof_error: batch_summary['gate']['tof_error']);
+                        # 0.13.5 a TOF batch's axis self-calibrated on its own peaks when guarded (batch.tofselfcal:
+                        #   mass_axis['tof_selfcal'], tables/tof_selfcal.csv); an applied m/z-dependent TOF axis owns
+                        #   the trend (PassConfig.axis_trend_owner)
+                        # 0.13.4: source ions + reagent isotope lines stamped (batch.source_ions); a carry-over batch
+                        #   measures the carried nitrate's water ladder
+                        # 0.13.3: a TOF axis whose sigma is above tofaxis.MAX_APPLY_SIGMA_PPM is held
+                        # 0.13.2: + the clusters a TOF batch's probe located of a carried-over reagent are pass-0 readings of
+                        #   every file (PassConfig.carried_*)
+                        # 0.13.1: a TOF batch's vote reads only TOF-resolved facts (evidence.vote_classes); a bromide TOF batch
+                        #   that carries nitrate over records it (tof_axis['carryover']: the levels' [M+NO3]- competitors)
+                        # 0.13.0: a TOF batch's m/z is corrected by its fitted axis (batch.tofaxis; the levels read the residual)
+                        # 0.12.4: a TOF-class --corroborate run dir is the levels' same-air partner (levels.sameair)
+                        # 0.12.3: the evidence levels read the fitted TOF axis (the level summary's mass_axis)
+                        # 0.12.2: a TOF batch records the evidence windows' axis (batch.tofaxis): mass_axis['tof_axis'],
+                        #   tables/tof_axis.csv; no m/z moved
                         # 0.12.1: + the isotopologue hold / satellite note of a reading Assigned in <= 2 files (sideband.py,
                         #   tables/sideband_holds.csv, merge_gates["sideband"])
                         # 0.12.0: the vote ranks by `vote_tier` (a file's reagent-N reading with its split open
@@ -139,6 +228,8 @@ TIER_ASSIGNED = "Assigned"
 TIER_CANDIDATE = "Candidate"
 STAGE_COVER = "cover"          # a file of the presence cover (incl. its k_min pads)
 STAGE_RESIDUAL = "residual"    # a file the residual stage targeted
+# TARGETED ASSIGNMENT (assignment/targeted.py): sampling.TARGETED_DEFAULT (run's `targeted`)
+TARGETED_DEFAULT = SS.TARGETED_DEFAULT
 TIER_RANK = {"Assigned": 2, "Candidate": 1}
 _M0_COLS = ["mz", "neutral_formula", "adduct", "tier", "ion_score",
             "admitted_by", "occurrence",   # admission provenance, when present
@@ -150,9 +241,15 @@ _M0_COLS = ["mz", "neutral_formula", "adduct", "tier", "ion_score",
                             # never written to a ledger): `_vote` ranks ions by it before the count, when present
             "tier_calibration",   # where the winner file's tier calibration came from (per_file / pooled /
                                   # none: tiers.TIER_CALIBRATION, assignment/calpool.py), when present
-            "episode"]   # the episode stage's row flag (sampling.episode_row_flags): the merged row of a bin
+            "episode",   # the episode stage's row flag (sampling.episode_row_flags): the merged row of a bin
                          # any of whose files' rows is flagged is flagged (batch/episode_evidence.py reads it),
                          # when present -- a batch with no episode file has no such column
+            "single_spectrum"]   # THE COVERAGE RULE's single-spectrum flag (sampling.single_spectrum_row_flags):
+                                 # as `episode`, any reading flagged flags the merged row, when present
+# What the merge reads beside _M0_COLS and never writes as such: a reading's FILE (a time slice's parent,
+# `parent_sample_item_id`) and how bright it is there (admission.BRIGHTNESS_COL, else `height`), so a
+# file and its slices are ONE file in the vote (`align`)
+_MERGE_AUX_COLS = ("parent_sample_item_id", "brightness_sn", "height")
 
 # THE VOTE'S EVIDENCE CLASS of one per-file reading (the key after the ion-only
 # rule and before the file count in `_vote`): 2 = neutral backed (the formula
@@ -214,6 +311,20 @@ def _cluster_mz(mz_sorted: np.ndarray, tol_ppm: float) -> np.ndarray:
     return cid
 
 
+def _split_resolved_readings(allm: pd.DataFrame, cluster: np.ndarray, resolution) -> np.ndarray:
+    """`align`'s cluster ids after the selection's clump rule: a cluster with two
+    resolved readings of one file (>= CLUMP_MIN_SEP_HWHM apart) is split into ions
+    (timeseries.split_same_sample_clumps with max_share 0, min_pairs 1: one such file
+    is enough). `allm` is sorted by `_mz_adj`."""
+    from peaky.batch import timeseries as _TSC
+    ms = allm["_mz_adj"].to_numpy(dtype=float)
+    brk = np.diff(cluster) > 0
+    codes = pd.factorize(allm["src"].astype(str), sort=True)[0]
+    hw = 0.5 * _TSC.observable_fwhm(ms, resolution)
+    _TSC.split_same_sample_clumps(ms, codes, hw, brk, max_share=0.0, min_pairs=1)
+    return np.r_[0, np.cumsum(brk)].astype(np.int64)
+
+
 def _sum_counts(dicts) -> dict:
     """Element-wise sum of count dicts (None / empty skipped); {} when none."""
     out: dict = {}
@@ -253,7 +364,103 @@ def _ion_key(nf: str, ad: str) -> str:
     return "".join(f"{e}{n if n != 1 else ''}" for e, n in order) + sign
 
 
-def _vote(g: pd.DataFrame):
+#: THE REPLICATION FLOOR OF A TOF HEAVY-LINE CLASS (`_tof_line_min_files`): on a TOF
+#: batch an ion's class 1 (an in-band 37Cl / 81Br line, evidence._tof_vote_class_of)
+#: counts only where at least this many files carry it at that class. A weak isotope
+#: line found in one file of many is chance at R ~ 10^4: on a field nitrate TOF a Cl2
+#: [M-H]- reading lined in 1 of 27 files out-ranked a 14-file [M+NO3]- reading of the
+#: same peak, and on a field bromide TOF a 4-file Si reading lined in one file
+#: out-ranked a 7-file [M+Br]- reading.
+TOF_LINE_MIN_FILES = 2
+
+
+def _tof_line_min_files(n_files: int) -> int:
+    """The files a TOF heavy-line class must be replicated in, in a cluster of
+    `n_files` files: TOF_LINE_MIN_FILES, but never more than the files that
+    could have disagreed with one -- n_files - 1, at least 1 -- so a 1- or
+    2-file cluster keeps its evidence ordering (a lined reading in one file of
+    two against an unlined one in the other is still decided by the line, not
+    by ion_score).
+
+    A deliberate departure from the literal min(2, n_files) of the design: the
+    two differ only for a 2-file cluster (floor 1 here, 2 there), and the
+    literal floor would demand the line in both files -- so a reading lined in
+    one file of two would drop to class 0 and the pair would fall to ion_score,
+    which is exactly the reordering the floor was meant to leave alone."""
+    return max(1, min(TOF_LINE_MIN_FILES, int(n_files) - 1))
+
+
+def _tof_line_classes(gg: pd.DataFrame, halogen: str | None) -> pd.Series:
+    """The best vote class of each ion (`_ion`, index) of one TOF cluster, read
+    from its readings' per-file classes (`_cls`), with two rules on class 1 --
+    class 2 (a curated identity, the --corroborate source's agreement) is kept
+    as it is:
+
+    1. Replicated. An ion's own heavy-line class counts only where at least
+       `_tof_line_min_files` (2; 1 in a 1- or 2-file cluster) distinct files
+       carry the ion at class 1.
+    2. The reagent halogen's line is the PEAK's. A class-1 reading whose ion
+       takes the reagent halogen `halogen` from the reagent (evidence.
+       carries_reagent: the ion holds more of it than the neutral) and names no
+       other heavy diagnostic element was lined by the reagent's own isotope
+       (81Br of a bromide reagent) -- a line every reagent-adduct reading of
+       that peak predicts alike. So that line does not separate two readings
+       that both carry the reagent halogen: the files where any such reading
+       saw it are pooled, and when that pool is replicated every reagent-
+       carrying ion of the cluster is credited class 1; when it is not, none
+       is. An ion whose halogen sits in the neutral only (a Cl2 [M-H]-, a
+       brominated neutral's [M-H]-) is credited only by its own replicated
+       line (rule 1). A reagent-carrying ion that also names another heavy
+       element (a chlorinated neutral's [M+Br]-) cannot say which line it saw:
+       its class-1 files count as its own line, never toward the pool.
+
+    Pooling alone is not enough: with replication but no pooling, a 9-file
+    [M+Br]- reading lined in one file lost to a 6-file [M+Br]- reading lined in
+    five -- both lines the reagent's, so the count must decide.
+
+    The pool never lifts an aromatic-heteroatom dimer-mass reading
+    (plausibility.aromatic_heteroatom), which `_vote` holds at class 0 whatever
+    its line: an ion credited by the pool must carry the reagent halogen in a
+    reading that is not one of those, so the exception stays closed against a
+    non-reagent reading of the same peak."""
+    from peaky.assignment import evidence as _EV
+    from peaky.assignment import plausibility as _PL
+    need = _tof_line_min_files(gg["src"].nunique())
+    heavy = _EV.TOF_VOTE_ELEMENTS
+    carries, other = [], []
+    for nf, ad in zip(gg["_nf"], gg["_ad"]):
+        ion = _EV.ion_composition(nf, ad, "") if nf and ad else {}
+        c = bool(halogen) and _EV.carries_reagent(nf, ad, "", halogen)
+        carries.append(c)
+        other.append(any(ion.get(el, 0) > 0 for el in heavy if not (c and el == halogen)))
+    rd = gg.assign(_carry=carries, _other=other,
+                   _arom=gg["_nf"].astype(str).map(_PL.aromatic_heteroatom).astype(bool))
+    one = rd["_cls"] == 1
+    reagent_line = one & rd["_carry"] & ~rd["_other"]
+    pooled = int(rd.loc[reagent_line, "src"].nunique()) >= need
+    out = {}
+    for ion, gi in rd.groupby("_ion", sort=True):
+        if int(gi["_cls"].max()) >= 2:
+            out[ion] = 2
+            continue
+        own = int(gi.loc[(gi["_cls"] == 1) & ~(gi["_carry"] & ~gi["_other"]), "src"].nunique()) >= need
+        out[ion] = 1 if own or (pooled and bool((gi["_carry"] & ~gi["_arom"]).any())) else 0
+    return pd.Series(out, dtype="int64")
+
+
+def _vote_class_rules(resolution, instrument_class, adducts) -> tuple[bool, str | None]:
+    """(tof, halogen) for align(): whether the vote's TOF class rules apply
+    (`_tof_line_classes`) and the reagent halogen whose line they pool. The
+    batch's resolved class decides (iso_checks.batch_class, the one class
+    source of every batch check), so an Orbitrap-class or unknown-class batch
+    gets (False, None) and votes exactly as before; the halogen is read from
+    the declared channels (evidence.channel_halogen) on a TOF only."""
+    from peaky.assignment import evidence as _EV
+    tof = _IC.batch_class(resolution, instrument_class) == "tof"
+    return tof, (_EV.channel_halogen(adducts) if tof else None)
+
+
+def _vote(g: pd.DataFrame, *, tof: bool = False, halogen: str | None = None):
     """Rank one cluster's readings in two stages. Returns (ions, labels):
     `ions` one row per ion (_ion, n_files, n_assigned, best_ion, regular,
     best_cls), best first; `labels` one row per
@@ -271,8 +478,12 @@ def _vote(g: pd.DataFrame):
        files carrying it at Assigned tier and the best ion_score only break
        ties, and the ion's own text is the last key -- so a full tie resolves
        the same way whatever order the files arrived in (serial and parallel
-       runs stay byte-identical). The count-first order is the one
-       collapse_trace_labels applies to competing labels on one trace.
+       runs stay byte-identical). This is NOT the order
+       collapse_trace_labels applies by default to competing labels on one
+       trace: that ranks the merged row's n_files (every file of its cluster)
+       first, then tier and score; its label_order='vote' ranks by this vote's
+       ion keys instead, in this order (timeseries.VOTE_ORDER_COLUMNS, which
+       align writes on the merged row).
 
        Why the evidence first: once the merge window put one TOF ion's readings
        in one row (they used to sit in rows of their own, 8-12 ppm apart, each
@@ -288,7 +499,11 @@ def _vote(g: pd.DataFrame):
        mass (plausibility.aromatic_heteroatom: C >= 20, DBE/C >= 0.5, N/S/P)
        counts as class 0, because its "confirmation" is an isotope fit on a
        sub-ppm alias of an oxygenated dimer cluster (C28H30O7S [M-H]- on
-       C20H30O11 [M+^NO3]-).
+       C20H30O11 [M+^NO3]-). On a TOF batch (`tof`) an ion's heavy-line class 1
+       must be replicated across files, and the reagent halogen's line
+       (`halogen`) credits every reagent-carrying ion of the cluster alike or
+       none (`_tof_line_classes`); an Orbitrap or unknown-class batch reads
+       the per-reading class as before.
 
        Nothing is exempt from the count. A known-species identity (the pass-0
        list) used to be -- an ion carrying one ranked first once its label had
@@ -354,6 +569,8 @@ def _vote(g: pd.DataFrame):
                    best_ion=("ion_score", "max"), regular=("_reg", "max"),
                    best_cls=("_cls", "max"))
               .reset_index())
+    if tof:
+        ions["best_cls"] = ions["_ion"].map(_tof_line_classes(gg, halogen)).fillna(0).astype(int)
     ions = ions.sort_values(["regular", "best_cls", "n_files", "n_assigned", "best_ion"],
                             ascending=False, kind="mergesort")   # stable: keeps text order
     rank = {k: i for i, k in enumerate(ions["_ion"])}
@@ -372,8 +589,47 @@ def _describe(r) -> str:
     return f"{r['_nf']} {r['_ad']} x{int(r['n_files'])} {tier}{score}"
 
 
+def _file_of(src, df=None) -> str:
+    """The FILE a per-file ledger belongs to: its `parent_sample_item_id` (a time slice of a long
+    file, batch/slices.py) when the ledger names one, else the parent of a virtual id, else `src`."""
+    if df is not None and "parent_sample_item_id" in df.columns:
+        par = df["parent_sample_item_id"].dropna()
+        if len(par) and str(par.iloc[0]) not in ("", "nan", "None"):
+            return str(par.iloc[0])
+    from peaky.batch import slices as SL
+    return str(SL.parse_virtual_id(str(src))[0]) if SL.is_virtual_id(str(src)) else str(src)
+
+
+def _one_reading_per_file(g: pd.DataFrame):
+    """One merge cluster's rows `g` (with `src` and `_file`) cut to ONE reading per FILE: for a file
+    read in several spectra (its average and its slices), the rows of the spectrum where the ion is
+    brightest (the max `brightness_sn` of the spectrum's rows in the cluster, else `height`; ties ->
+    the file average, then the smallest id). Returns (rows kept, note 'file: kept over dropped; ...'
+    or None)."""
+    if not (g.groupby("_file")["src"].nunique() > 1).any():
+        return g, None
+    val = (pd.to_numeric(g["brightness_sn"], errors="coerce") if "brightness_sn" in g.columns
+           else pd.Series(np.nan, index=g.index))
+    if "height" in g.columns:
+        val = val.where(val.notna(), pd.to_numeric(g["height"], errors="coerce"))
+    best = (pd.DataFrame({"_file": g["_file"], "src": g["src"], "v": val.fillna(-np.inf)})
+              .groupby(["_file", "src"], sort=True)["v"].max().reset_index())
+    best["is_file"] = (best["src"] == best["_file"]).astype(int)
+    best = best.sort_values(["_file", "v", "is_file", "src"], ascending=[True, False, False, True],
+                            kind="mergesort")
+    keep = best.drop_duplicates("_file")
+    notes = []
+    for f, grp in best.groupby("_file", sort=True):
+        if len(grp) > 1:
+            k = grp.iloc[0]["src"]
+            notes.append(f"{f}: {k} over {', '.join(str(x) for x in grp['src'].iloc[1:])}")
+    return g[g["src"].isin(set(keep["src"]))], ("; ".join(notes) or None)
+
+
 def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
-          offsets: dict | None = None, stages: dict | None = None):
+          offsets: dict | None = None, stages: dict | None = None, resolution=None,
+          searched: dict | None = None,
+          tof: bool = False, halogen: str | None = None):
     """Align the M0 rows of several files by m/z and let the files VOTE on each
     cluster's reading (see `_vote`: the evidence class, then the count, decides
     WHICH ION; corroboration decides WHICH LABEL of it).
@@ -389,6 +645,46 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
     -- STAGE_COVER if any file of the cluster is a cover file, else
     STAGE_RESIDUAL: the stage that first put the ion in the ledger. None (the
     default) leaves the column out, so a cover-only run's ledger is unchanged.
+    resolution : the batch's width model as the selection uses it (None = not
+    measured or untrusted). Given, a cluster holding two RESOLVED readings of
+    ONE file (>= timeseries.CLUMP_MIN_SEP_HWHM, 2.0 model HWHM, apart: closer,
+    the picker gives one maximum for two ions, so the pair is one ion read
+    twice and never asks for a cut) is split into ions by the selection's own
+    rule (timeseries.split_same_sample_clumps; one such file is enough), so the
+    merge never re-joins the ions the selection split -- single linkage at the
+    merge window chains them through readings drifting across files (on a TOF
+    campaign run 98 of 4,579 merged clusters held two readings of one file,
+    a median 2.0 HWHM apart; offline on its 40 ledgers the 2 HWHM bar leaves
+    78 of them, the 0.4 HWHM floor left 10). None leaves the clusters exactly
+    as before.
+
+    searched : {src -> the search windows ([lo, hi] m/z) of a TARGETED file
+    (assignment/targeted.py), None for a full one}. Given with at least one
+    targeted file, every merged row carries `n_files_searched` -- the files that
+    searched its m/z (a full file always; a targeted file where a window holds
+    it, within `tol_ppm`, or where it reads the ion) -- and `n_files_targeted`
+    (the targeted files among its readers): a targeted file's silence about an
+    ion it never searched is no evidence against it, so a reader that asks "in
+    how many of the files" divides by `n_files_searched`, never by the files of
+    the batch. `n_files` and the vote are untouched (they count readings). None,
+    or no targeted file: the columns are left out (a run without targeted files
+    is unchanged).
+
+    Single linkage has a second way to undo the split, which this does not
+    catch (a known limit, noted only): a residual target the selection split off
+    a neighbour can be re-joined with that neighbour by readings drifting
+    across files although NO file reads the two together -- there is then no
+    same-file pair to cut on. It needs two split units whose readings sit
+    within the merge window of each other: on an Orbitrap, where 2 model HWHM
+    is ~6 ppm and the window 6-12 ppm, two ions the selection split can be one
+    merged row again; on a TOF two split ions are >= 2 HWHM (~130 ppm at m/z
+    200) apart and only a long chain of drifting readings bridges them. Not
+    counted on a real run; no code acts on it.
+
+    tof : the batch is TOF-class (iso_checks.batch_class); halogen : the
+    reagent halogen of its declared channels (evidence.channel_halogen) -- the
+    vote's TOF class rules (`_tof_line_classes`). False (the default) votes on
+    the per-reading class exactly as before.
 
     Returns (merged, jitter):
 
@@ -419,8 +715,9 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
     for src, df in per_file.items():
         if df is None or not len(df):
             continue
-        d = df[[c for c in (*_M0_COLS, VOTE_TIER) if c in df.columns]].dropna(subset=["mz"]).copy()
+        d = df[[c for c in (*_M0_COLS, VOTE_TIER, *_MERGE_AUX_COLS) if c in df.columns]].dropna(subset=["mz"]).copy()
         d["src"] = src
+        d["_file"] = _file_of(src, df)
         off = float(offsets.get(src, 0.0) or 0.0)
         d["_mz_adj"] = d["mz"] * (1.0 - off / 1e6)   # offset-corrected for alignment
         frames.append(d)
@@ -428,7 +725,8 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
         return (pd.DataFrame(columns=["mz", "neutral_formula", "adduct", "tier",
                                       "ion_score", "admitted_by", "occurrence", "ion_only_of",
                                       "resolvability", "sep_hwhm", "ts_disposition", "ts_cv_norm",
-                                      "n_files", "n_files_ion", "n_files_winner",
+                                      "n_files", "n_files_ion", "n_files_winner", "win_regular", "win_vote_class",
+                                      "win_n_assigned", "win_best_ion", "win_ion",
                                       "alternatives", "tier_reason", "srcs",
                                       *(["stage"] if stages is not None else []),
                                       "ion_agree", "formula_agree",
@@ -436,9 +734,19 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
                 pd.DataFrame(columns=["cluster", "src", *_M0_COLS]))
     allm = pd.concat(frames, ignore_index=True).sort_values("_mz_adj").reset_index(drop=True)
     allm["cluster"] = _cluster_mz(allm["_mz_adj"].to_numpy(), tol_ppm)
+    if resolution is not None and len(allm) > 1:
+        allm["cluster"] = _split_resolved_readings(allm, allm["cluster"].to_numpy(), resolution)
 
+    has_slices = bool((allm["_file"] != allm["src"]).any())
     merged_rows, jitter_rows = [], []
     for cid, g in allm.groupby("cluster"):
+        srcs_all = sorted(set(g["src"]))
+        g_all = g
+        slice_note = None
+        if has_slices:
+            # a file and its time slices are ONE file: one reading per file, the one from the
+            # spectrum where the ion is brightest; the others never add a file or a vote
+            g, slice_note = _one_reading_per_file(g)
         # `_r` = the vote's tier (VOTE_TIER where a file carries it: the label
         # stage, the ion count's tie-break and the best-row pick read it), `_rt`
         # = the tier itself (the merged tier and the losers' description)
@@ -448,7 +756,7 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
         g = g.assign(_r=_vt.map(lambda t: TIER_RANK.get(str(t), 0)), _rt=_rt,
                      _nf=g["neutral_formula"].map(_s), _ad=g["adduct"].map(_s))
         g["_ion"] = [_ion_key(a, b) for a, b in zip(g["_nf"], g["_ad"])]
-        ions, lab = _vote(g)
+        ions, lab = _vote(g, tof=tof, halogen=halogen)
         win_ion, win = ions.iloc[0], lab.iloc[0]
         n_total = int(g["src"].nunique())
         gw = g[(g["_nf"] == win["_nf"]) & (g["_ad"] == win["_ad"])]
@@ -520,15 +828,23 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
             ts_disposition=best.get("ts_disposition", pd.NA), ts_cv_norm=best.get("ts_cv_norm", np.nan),
             n_files=n_total, n_files_ion=int(win_ion["n_files"]),
             n_files_winner=int(win["n_files"]),
+            # the winning ion's own vote keys (_vote's ion order), for the 'vote' trace-label order
+            win_regular=int(win_ion["regular"]), win_vote_class=int(win_ion["best_cls"]),
+            win_n_assigned=int(win_ion["n_assigned"]),
+            win_best_ion=(float(win_ion["best_ion"]) if pd.notna(win_ion["best_ion"]) else np.nan),
+            win_ion=str(win_ion["_ion"]),
             alternatives="; ".join(_describe(r) for _, r in lab.iloc[1:].iterrows()),
             tier_reason=" | ".join(notes) if notes else pd.NA,
             srcs=",".join(srcs))
         if stages is not None:
             # the stage that FIRST held the ion: a cover file anywhere in the
             # cluster makes it a cover row; only an ion seen in residual files
-            # alone was found by the residual stage
+            # alone was found by the residual stage (every reading, a slice's too)
             rec["stage"] = (STAGE_COVER if any(stages.get(x, STAGE_COVER) == STAGE_COVER
-                                               for x in srcs) else STAGE_RESIDUAL)
+                                               for x in srcs_all) else STAGE_RESIDUAL)
+        if has_slices:
+            # which spectrum's reading stood for a file read in its average and its slices
+            rec["slice_readings"] = slice_note or ""
         if "tier_calibration" in g.columns:
             # the tier's footing: where the calibration of the file whose row
             # donated it came from (its own core, the batch's pooled core, none)
@@ -536,12 +852,25 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
         if "episode" in g.columns:
             # the episode stage's flag, per bin: any file's row of it flagged
             rec["episode"] = bool(g["episode"].map(_EE.truthy).any())
+        if "single_spectrum" in allm.columns:
+            # THE COVERAGE RULE's single-spectrum flag: any reading's row flagged (a dropped slice
+            # reading's too: the unit's class is the batch's, not the reading's)
+            gall = allm.loc[allm["cluster"] == cid, "single_spectrum"] if has_slices else g["single_spectrum"]
+            rec["single_spectrum"] = bool(gall.map(_EE.truthy).any())
+        from peaky.chem.chemistry import ACID_CLUSTER_CHANNELS as _ACID_CH
+        _clu = g["_ad"].isin(_ACID_CH)
+        if bool(_clu.any()):
+            # the acid-cluster side channel (acid_clusters.py): the files that read
+            # this ion as an anchor's cluster (the column exists only where some
+            # file did; the vote above decided the printed reading, the other
+            # reading of the same ion is in `alternatives`)
+            rec["n_files_cluster"] = int(g.loc[_clu & (g["_ion"] == win_ion["_ion"]), "src"].nunique())
         rec.update(ion_agree=(len(ions) <= 1),
                    formula_agree=(len(forms) <= 1),
                    mz_jitter_ppm_raw=round(_spread(mz_raw), 3),
                    mz_jitter_ppm_caldj=round(_spread(mz_adj), 3))
         merged_rows.append(rec)
-        for _, r in g.sort_values("src").iterrows():
+        for _, r in g_all.sort_values("src").iterrows():      # every reading (a dropped slice's too)
             jitter_rows.append(dict(cluster=int(cid), src=r["src"], mz=float(r["mz"]),
                                     neutral_formula=r.get("neutral_formula"),
                                     adduct=r.get("adduct"), tier=r.get("tier"),
@@ -550,7 +879,247 @@ def align(per_file: dict, *, tol_ppm: float = DEFAULT_TOL_PPM,
                                                 and pd.notna(r[VOTE_CLASS]) else pd.NA)))
     merged = pd.DataFrame(merged_rows).sort_values("mz").reset_index(drop=True)
     jitter = pd.DataFrame(jitter_rows)
+    if searched and any(w is not None for w in searched.values()):
+        _searched_columns(merged, per_file, searched, tol_ppm)
     return merged, jitter
+
+
+def _searched_columns(merged: pd.DataFrame, per_file: dict, searched: dict, tol_ppm: float) -> None:
+    """`n_files_searched` / `n_files_targeted` on the merged rows (align's `searched`), in place:
+    per merged row, the FILES (a slice is its parent's file) that searched its m/z -- a full file
+    always, a targeted one where one of its search windows (widened by `tol_ppm`) holds it or where
+    it reads the ion (a row its run kept through an isotope link may sit just outside a window) --
+    and how many of its reading files were targeted."""
+    from peaky.assignment import targeted as _TG
+    mz = pd.to_numeric(merged["mz"], errors="coerce").to_numpy(dtype=float)
+    readers = [set(str(merged.at[i, "srcs"]).split(",")) if pd.notna(merged.at[i, "srcs"]) else set()
+               for i in merged.index]
+    by_file: dict = {}
+    targeted_srcs = {str(k) for k, w in searched.items() if w is not None}
+    for src in sorted({str(k) for k in per_file} | {str(k) for k in searched}, key=str):
+        f = _file_of(src, per_file.get(src))
+        w = searched.get(src)
+        if w is None:
+            hit = np.ones(len(mz), dtype=bool)
+        else:
+            wa = np.asarray(w, dtype=float).reshape(-1, 2)
+            wa = _TG.merge_intervals(np.c_[wa[:, 0] * (1 - tol_ppm * 1e-6), wa[:, 1] * (1 + tol_ppm * 1e-6)])
+            hit = _TG.in_windows(mz, wa)
+        hit = hit | np.asarray([src in r for r in readers], dtype=bool)
+        by_file[f] = by_file.get(f, np.zeros(len(mz), dtype=bool)) | hit
+    merged["n_files_searched"] = (np.sum(list(by_file.values()), axis=0).astype(int) if by_file
+                                  else np.zeros(len(mz), dtype=int))
+    merged["n_files_targeted"] = [len(r & targeted_srcs) for r in readers]
+
+
+#: texts that are no reading (a formula or adduct column holding a missing value as text)
+_NO_READING = frozenset({"", "none", "nan", "<na>", "na"})
+
+
+def _real_reading(v) -> bool:
+    """A neutral formula / adduct that is a reading: present, not NaN, not empty, not a missing-value text."""
+    try:
+        if v is None or pd.isna(v):
+            return False
+    except (TypeError, ValueError):
+        pass
+    return str(v).strip().lower() not in _NO_READING
+
+
+def _identity_rows(merged: pd.DataFrame) -> dict:
+    """{(neutral_formula, adduct): [merged row labels, the PRINCIPAL row first]} over the rows whose
+    formula and adduct are both real readings. The principal row is chosen by evidence, not by count:
+    a row the known-species lock decided first (mass_only.KNOWN_DECIDED in its tier_reason), then the
+    better tier, then more files, then the higher ion_score, then the lower m/z (missing numbers rank
+    last); `srcs` and the row's text settle a full tie, so the order does not depend on the row order."""
+    if merged is None or not len(merged) or not {"neutral_formula", "adduct"} <= set(merged.columns):
+        return {}
+    from peaky.assignment.mass_only import KNOWN_DECIDED
+    idx = merged.index
+    ok = np.array([_real_reading(n) and _real_reading(a)
+                   for n, a in zip(merged["neutral_formula"], merged["adduct"])], dtype=bool)
+    if not ok.any():
+        return {}
+
+    def num(col, fill):
+        if col not in merged.columns:
+            return pd.Series(fill, index=idx, dtype=float)
+        return pd.to_numeric(merged[col], errors="coerce").astype(float).fillna(fill)
+
+    locked = (merged["tier_reason"].map(lambda t: isinstance(t, str) and KNOWN_DECIDED in t)
+              if "tier_reason" in merged.columns else pd.Series(False, index=idx)).astype(int)
+    trank = (merged["tier"].map(lambda t: TIER_RANK.get(str(t), 0)) if "tier" in merged.columns
+             else pd.Series(0, index=idx))
+    key = pd.DataFrame({
+        "nf": merged["neutral_formula"].astype(object).map(str), "ad": merged["adduct"].astype(object).map(str),
+        "lk": -locked, "tr": -trank.astype(int), "nfl": -num("n_files", -np.inf),
+        "sc": -num("ion_score", -np.inf), "mz": num("mz", np.inf),
+        "src": (merged["srcs"].astype(object).map(str) if "srcs" in merged.columns else ""),
+        "txt": [repr(tuple(r)) for r in merged.astype(object).itertuples(index=False)]}, index=idx)[ok]
+    key = key.sort_values(["nf", "ad", "lk", "tr", "nfl", "sc", "mz", "src", "txt"], kind="mergesort")
+    return {k: list(g.index) for k, g in key.groupby(["nf", "ad"], sort=True)}
+
+
+#: the duplicate-identity mark (`mark_dup_identities`): the principal row's m/z, the gap to it, the kind
+DUP_OF, DUP_GAP, DUP_KIND = "dup_identity_of", "dup_identity_gap_ppm", "dup_identity_kind"
+DUP_SAME_LINE, DUP_RESOLVED, DUP_UNKNOWN_WIDTH = "same line", "resolved", "unknown width"
+
+
+def mark_dup_identities(merged: pd.DataFrame, *, resolution=None, log=print) -> tuple:
+    """Mark the final merged rows that carry the same identity (neutral formula AND adduct, both real
+    readings) as another row: the merge cuts one ion's readings into two rows when the m/z gap between
+    two groups of files is wider than its window, and a batch-level re-read can land on an identity
+    another row holds. Nothing is joined or changed: each identity's PRINCIPAL row (`_identity_rows`)
+    has the new columns empty, every other row of it gets DUP_OF (the principal row's m/z), DUP_GAP
+    (its gap to it, ppm) and DUP_KIND -- 'same line' when the gap is at most the width model's HWHM
+    at the principal's m/z, 'resolved' when larger, 'unknown width' without a width model. The columns
+    exist only when some identity is duplicated. Returns (merged, summary): summary = {n_identities,
+    n_rows (rows of duplicated identities), same_line, resolved, unknown_width (marked rows by kind),
+    rows: [{neutral_formula, adduct, mz (principal first), gap_ppm, kind}]}."""
+    summ = {"n_identities": 0, "n_rows": 0, "same_line": 0, "resolved": 0, "unknown_width": 0, "rows": []}
+    groups = {k: v for k, v in _identity_rows(merged).items() if len(v) > 1}
+    if not groups:
+        return merged, summ
+    from peaky.batch import timeseries as _TSW
+    out = merged.copy()
+    out[DUP_OF] = np.nan
+    out[DUP_GAP] = np.nan
+    out[DUP_KIND] = pd.Series(pd.NA, index=out.index, dtype=object)
+    tally = {DUP_SAME_LINE: "same_line", DUP_RESOLVED: "resolved", DUP_UNKNOWN_WIDTH: "unknown_width"}
+    for (nf, ad), rows in sorted(groups.items()):
+        mz0 = float(out.at[rows[0], "mz"])
+        hw = np.nan
+        if resolution is not None:
+            try:
+                hw = 0.5 * float(_TSW.observable_fwhm(np.array([mz0]), resolution)[0])
+            except Exception:  # noqa: BLE001 -- a width model that cannot be read is no width
+                hw = np.nan
+        mzs, gaps, kinds = [round(mz0, 6)], [], []
+        for i in rows[1:]:
+            mz1 = float(out.at[i, "mz"])
+            gap = (mz1 - mz0) / mz0 * 1e6
+            kind = (DUP_UNKNOWN_WIDTH if not np.isfinite(hw) else
+                    DUP_SAME_LINE if abs(mz1 - mz0) <= hw else DUP_RESOLVED)
+            out.at[i, DUP_OF] = mz0
+            out.at[i, DUP_GAP] = round(gap, 3)
+            out.at[i, DUP_KIND] = kind
+            summ[tally[kind]] += 1
+            mzs.append(round(mz1, 6)); gaps.append(round(gap, 3)); kinds.append(kind)
+        summ["rows"].append({"neutral_formula": nf, "adduct": ad, "mz": mzs, "gap_ppm": gaps, "kind": kinds})
+        summ["n_identities"] += 1
+        summ["n_rows"] += len(rows)
+    if log:
+        log(f"[merge] {summ['n_identities']} identity(ies) on more than one merged row ({summ['n_rows']} rows: "
+            f"{summ['same_line']} same line, {summ['resolved']} resolved, {summ['unknown_width']} unknown width) "
+            f"-> marked {DUP_OF} / {DUP_KIND}; nothing joined")
+    return out, summ
+
+
+def _tier_map(merged: pd.DataFrame) -> dict:
+    """{(neutral_formula, adduct): tier of the identity's PRINCIPAL merged row} (`_identity_rows`)."""
+    if merged is None or not len(merged) or "tier" not in merged.columns:
+        return {}
+    return {k: merged.at[rows[0], "tier"] for k, rows in _identity_rows(merged).items()}
+
+
+#: the evidence table's column of the final merged tier of each reading (`final_levels_table`)
+MERGED_TIER = "merged_tier"
+
+
+def final_levels_table(lv_out: pd.DataFrame, tiers_at_levels: dict, merged: pd.DataFrame) -> tuple:
+    """tables/evidence_levels.csv as the run writes it, beside the final merged ledger: the level table
+    `lv_out` (EV.for_output, as the levels made it, its `tier` -- the pooled per-file tier -- untouched)
+    plus MERGED_TIER (next to `tier`), the final tier of the reading's merged row (the principal row where an identity
+    has several; empty where no merged row holds the reading). Returns (table, {n_pairs_tier_changed:
+    the pairs whose merged tier changed after the levels were computed (`tiers_at_levels`)}).
+    The column is in every table (None stays None): empty where the table carries no reading columns;
+    a column already there (a re-level of a run made with it) is recomputed where it stands; without a
+    `tier` column it goes before the trailing mass-axis columns (levels.axis.LEVEL_COLUMNS, documented as
+    the table's last), else last."""
+    rec = {"n_pairs_tier_changed": 0}
+    if lv_out is None:
+        return lv_out, rec
+    out = lv_out.copy()
+    if MERGED_TIER in out.columns:
+        at = out.columns.get_loc(MERGED_TIER)
+        out = out.drop(columns=[MERGED_TIER])
+    elif "tier" in out.columns:
+        at = out.columns.get_loc("tier") + 1        # beside the pooled tier
+    else:
+        from peaky.assignment.levels import axis as _AXL
+        trail = [out.columns.get_loc(c) for c in _AXL.LEVEL_COLUMNS if c in out.columns]
+        at = min(trail) if trail else len(out.columns)
+    if not {"neutral_formula", "adduct"} <= set(out.columns):
+        out.insert(at, MERGED_TIER, pd.Series(pd.NA, index=out.index, dtype=object))
+        return out, rec
+    final = _tier_map(merged)
+    keys = list(zip(out["neutral_formula"].astype(object).map(str), out["adduct"].astype(object).map(str)))
+    out.insert(at, MERGED_TIER, pd.Series([final.get(k, pd.NA) for k in keys], index=out.index, dtype=object))
+    rec["n_pairs_tier_changed"] = int(sum(1 for k in set(keys) if k in final and k in tiers_at_levels
+                                          and str(final[k]) != str(tiers_at_levels[k])))
+    return out, rec
+
+
+def refresh_stamped_tiers(ts: pd.DataFrame, merged: pd.DataFrame, *, stats: dict | None = None) -> int:
+    """The stamped series' `tier` (in place) on every merged-analyte stamp (`stamp_source` 'M0'; a
+    series without that column is left alone) whose tier is not the tier of the merged ROW it was
+    stamped from: a tier changed after the last stamp. A stamp is tied to its row by its reading and,
+    where an identity has several rows, by its `ion_mz` (the row's stamp m/z: mz_trace, else mz); a
+    stamp no single row claims keeps its tier -- one row's tier is never put on another row's stamps.
+    Only the tier label changes. Returns the number of stamped peaks re-tiered; `stats` (a dict) gets
+    `n_identities_same_stamp_position`: the identities where two or more rows stamp from one position,
+    whose stamps are therefore never refreshed (a late tier change on them stays in the series)."""
+    if stats is not None:
+        stats["n_identities_same_stamp_position"] = 0
+    if (ts is None or not len(ts) or merged is None or not len(merged)
+            or not {"neutral_formula", "adduct", "tier", "stamp_source"} <= set(ts.columns)
+            or "tier" not in merged.columns):
+        return 0
+    from peaky.batch import timeseries as _TSR
+    rows = _identity_rows(merged)
+    if not rows:
+        return 0
+    smz = pd.to_numeric(merged.get("mz", pd.Series(np.nan, index=merged.index)), errors="coerce").astype(float)
+    if "mz_trace" in merged.columns:
+        mzt = pd.to_numeric(merged["mz_trace"], errors="coerce").astype(float)
+        smz = mzt.where(mzt.notna(), smz)
+    cand = {k: [(float(smz.at[i]), merged.at[i, "tier"]) for i in v] for k, v in rows.items()}
+    m0 = (ts["stamp_source"].astype(object).eq(_TSR.STAMP_M0) & ts["neutral_formula"].notna()
+          & ts["adduct"].notna()).to_numpy()
+    if not m0.any():
+        return 0
+    pos = np.flatnonzero(m0)
+    nf = ts["neutral_formula"].to_numpy(dtype=object)[pos]
+    ad = ts["adduct"].to_numpy(dtype=object)[pos]
+    im = (pd.to_numeric(ts["ion_mz"], errors="coerce").to_numpy(dtype=float)[pos] if "ion_mz" in ts.columns
+          else np.full(len(pos), np.nan))
+    tier = ts["tier"].to_numpy(dtype=object).copy()
+    memo: dict = {}
+    same_position: set = set()
+    n_changed = 0
+    for p, n, a, m in zip(pos, nf, ad, im):
+        k = (str(n), str(a))
+        c = cand.get(k)
+        if not c:
+            continue
+        mk = (k, m)
+        if mk not in memo:
+            if len(c) == 1:
+                memo[mk] = (True, c[0][1])
+            else:
+                hit = [t for x, t in c if np.isfinite(m) and np.isfinite(x) and abs(x - m) <= 1e-9 * max(abs(x), 1.0)]
+                memo[mk] = (len(hit) == 1, hit[0] if len(hit) == 1 else None)
+                if len(hit) > 1:
+                    same_position.add(k)
+        ok, t = memo[mk]
+        if ok and str(tier[p]) != str(t):
+            tier[p] = t
+            n_changed += 1
+    if n_changed:
+        ts["tier"] = tier
+    if stats is not None:
+        stats["n_identities_same_stamp_position"] = len(same_position)
+    return n_changed
 
 
 def merge_union(per_file: dict, **kw):
@@ -691,7 +1260,7 @@ def _m0(ledger: pd.DataFrame) -> pd.DataFrame:
     vote's private `VOTE_TIER` where the ledger carries tier and tier_reason."""
     role = ledger["role"] if "role" in ledger.columns else None
     m = ledger[role == "M0"] if role is not None else ledger
-    cols = [c for c in _M0_COLS if c in m.columns]
+    cols = [c for c in (*_M0_COLS, *_MERGE_AUX_COLS) if c in m.columns]
     out = m[cols].copy()
     if {"tier", "tier_reason"} <= set(m.columns):
         from peaky.assignment import tiers as _TI
@@ -951,6 +1520,51 @@ def _pool_summary(conf: list, dfr: list, ref: list) -> str:
     return "; ".join(parts)
 
 
+def _universe_summary() -> dict:
+    """batch_summary["universe"] (the resolved universe's record, or null with none installed) and
+    ["level_options"]."""
+    from peaky.assignment.levels import naming as NM
+    from peaky.assignment.levels import universe as UV
+    try:
+        uv = UV.configured(())        # the record only: no member is read
+    except FileNotFoundError:
+        uv = None
+    return {"universe": dict(uv.record(), how=getattr(uv, "how", "")) if uv is not None else None,
+            "level_options": NM.options(UV.options_in_force())}
+
+
+def _batch_curated(context, reflists_active, cfg) -> frozenset:
+    """The batch's curated exempt set (episode_evidence.curated_exempt): the run's --list-roles parts, and the
+    universe roles in force (--universe-roles) deciding which active lists act -- the same roles assign.run reads
+    per file."""
+    from peaky.assignment import reflists as RL
+    from peaky.batch import episode_evidence as _EE
+    return _EE.curated_exempt(context, reflists_active, roles=RL_list_roles(cfg), universe_roles=RL.roles_in_force())
+
+
+def _lock_known(merged, known_pool, cfg, *, tol_ppm, log=print) -> dict:
+    """The batch's known-species lock (lock_known_species), run only while the registry commits (--list-roles
+    none: pass 0 did not run, nothing to lock)."""
+    if not RL_list_roles(cfg).registry_commit:
+        return {"skipped": "list_roles registry_commit off"}
+    return lock_known_species(merged, known_pool, tol_ppm=tol_ppm, log=log)
+
+
+def _list_roles_record(reflists_active, cfg) -> dict:
+    """batch_summary["list_roles"]: the switch's record, which active lists acted under the universe roles in
+    force, and those roles (so an offline re-judge, curated_exempt_from_summary, reads the run's own)."""
+    from peaky.assignment import reflists as RL
+    lr, uroles = RL_list_roles(cfg), RL.roles_in_force()
+    return dict(lr.record(), acting=RL.acting(reflists_active, uroles, lr.honour_never)[1],
+                universe_roles=uroles.as_record())
+
+
+def RL_list_roles(cfg):
+    """cfg.list_roles (reflists.list_roles_of: ROLES_ON for a cfg without it)."""
+    from peaky.assignment import reflists as RL
+    return RL.list_roles_of(cfg)
+
+
 def lock_known_species(merged: pd.DataFrame, pool: list, *, tol_ppm: float = DEFAULT_TOL_PPM,
                        mz_floor_da: float = 1.5e-3, log=print) -> dict:
     """Decide every known-species ion ONCE for the batch, by the evidence the
@@ -1190,12 +1804,14 @@ def lock_known_species(merged: pd.DataFrame, pool: list, *, tol_ppm: float = DEF
 _W: dict = {}   # per-worker-process read-only context, populated by _worker_init
 
 
-def batch_noise_edge(client, sample_ids, *, edges=None) -> float | None:
+def batch_noise_edge(client, sample_ids, *, edges=None, log=None) -> float | None:
     """The batch's typical detection edge: the median of its files' own
     (`passes.noise_edge`, the 1st percentile of each file's picked heights),
     from their cached peak tables (`edges` given: those numbers, for tests and
     offline callers). None when no file has one. The tier pass's
-    counting-detector floor is sized from it (tiers.tof_assign_floor, C46)."""
+    counting-detector floor is sized from it (tiers.tof_assign_floor, C46).
+    A transient network error on one file's read waits for the server and reads
+    that file once more (io.netwait) before it counts as a file with no edge."""
     from peaky.assignment import passes as PA
     from peaky.io import io_mascope as IO
 
@@ -1204,7 +1820,8 @@ def batch_noise_edge(client, sample_ids, *, edges=None) -> float | None:
         edges = []
         for sid in sample_ids:
             try:
-                pk = IO.fetch_peaks(client, sid, use_cache=True)
+                pk = _NW.run_file_with_one_retry(lambda sid=sid: IO.fetch_peaks(client, sid, use_cache=True),
+                                                 f"{sid} (peak table for the detection edge)", log=log or print)
                 if "peak_id" in pk.columns:
                     pk = pk.drop_duplicates("peak_id")   # the raw table has one row per match
                 edges.append(PA.noise_edge(pk["height"]))
@@ -1220,9 +1837,67 @@ def batch_noise_edge(client, sample_ids, *, edges=None) -> float | None:
     return float(np.median(vals)) if vals else None
 
 
-def _worker_init(context, reflists_active, base_kw, ts_path, reagents=None, axis=None):
-    global _W
+#: The sample ids whose batch S/N verdict THIS THREAD's `run` registered (io_mascope.set_batch_snr_verdict),
+#: so `_clears_batch_snr_verdict` can clear exactly them when the run exits -- returned or raised. Per
+#: thread: the MCP server runs jobs on threads of one process (io_mascope module note on `_BATCH_SNR`).
+_RUN_SNR = threading.local()
+
+
+def _register_batch_snr(sample_ids, verdict) -> None:
+    """Register the batch's banded S/N verdict for `sample_ids` (io_mascope.set_batch_snr_verdict) and
+    remember them for this thread's run, which clears them on exit (`_clears_batch_snr_verdict`)."""
     from peaky.io import io_mascope as IO
+    ids = [str(s) for s in sample_ids]
+    IO.set_batch_snr_verdict(ids, verdict)
+    held = getattr(_RUN_SNR, "ids", None)
+    if held is not None:
+        held.extend(ids)
+
+
+def _clears_batch_snr_verdict(fn):
+    """`run`'s try/finally around the batch S/N verdict: whatever `fn` registered
+    through `_register_batch_snr` is cleared when it exits by any route -- a return, an exception, a
+    KeyboardInterrupt -- so a failed run never leaves its verdict to judge a later run's files. Only the
+    ids it registered (never another run's); a nested run keeps its own list and the outer one's is
+    restored after it. `functools.wraps` keeps run's signature and source for the callers that read them."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from peaky.io import io_mascope as IO
+        outer = getattr(_RUN_SNR, "ids", None)
+        mine: list = []
+        _RUN_SNR.ids = mine
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _RUN_SNR.ids = outer
+            if mine:
+                IO.clear_batch_snr_verdict(sorted(set(mine)))
+    return wrapper
+
+
+def _clears_hc0_state(fn):
+    """`run`'s try/finally around the worker HC0 state (halclusters.set_table at S1): cleared when `fn` exits by
+    any route -- a return, an exception, a KeyboardInterrupt -- so a failed batch never leaves its (b) targets to
+    a later run in the same process (an MCP job, a notebook, a retry), where the whole-cluster route would read
+    them. `functools.wraps` keeps run's signature and source for the callers that read them."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _HC.clear_table()
+    return wrapper
+
+
+def _worker_init(context, reflists_active, base_kw, ts_path, reagents=None, axis=None, batch_snr=None, halc=None):
+    global _W
+    from peaky.assignment.levels import universe as _UV
+    _UV.check_env_options()     # a refused $PEAKY_LEVEL_OPTIONS (read at this worker's import) stops it before any work
+    from peaky.io import io_mascope as IO
+    from peaky.io import replay as _replay
+    # a worker dies with the parent (a SIGKILLed or OOM-killed parent would otherwise leave it
+    # blocked forever on a queue no one reads)
+    _replay.pool_worker_init()
     # A spawned worker imports the reagent registry afresh -- built-ins only. The
     # parent's added profiles (--reagent-config, register()) ride in as
     # `reagents` (profiles.registry_extras) and are registered here, before any
@@ -1236,30 +1911,60 @@ def _worker_init(context, reflists_active, base_kw, ts_path, reagents=None, axis
         IO.set_axis_correction(*axis)
     else:
         IO.clear_axis_correction()
+    # ... and the batch's banded S/N verdict for the files that cannot judge their own
+    # (`batch_snr` = (sample ids, verdict); local_scoring module note, TOO FEW BANDS)
+    IO.clear_batch_snr_verdict()
+    if batch_snr:
+        IO.set_batch_snr_verdict(*batch_snr)
+    # ... and the batch's HC0 dispatch list (halclusters.Dispatch: the (b) targets and their reads;
+    # None without a target), the worker state the whole-cluster route reads
+    _HC.set_table(halc)
     _W = {"context": context, "reflists_active": reflists_active,
           "base_kw": base_kw, "ts_path": ts_path, "ts": None}
 
 
-def _assign_one(sid: str, keep_pool_inputs: bool = True) -> dict:
+def _assign_one(sid: str, keep_pool_inputs: bool = True, target_windows=None) -> dict:
     """Top-level (spawn-picklable) worker: assign ONE sample and return the
     picklable pieces the parent reduces. The parent writes the per-file CSV and
     computes the offset -- in sample order -- so all disk I/O and the align() input
     order stay single-writer and deterministic. `keep_pool_inputs`: the run keeps
     what a batch-pooled tier calibration re-applies (assign.run; off once the
-    batch's pool is known to have no calibration)."""
+    batch's pool is known to have no calibration). `target_windows`: the pick's
+    target spans (a targeted run, assignment/targeted.py); None = a full run, and
+    assign.run is then called exactly as before."""
     import copy
     from peaky.assignment import assign as A
-    kw = dict(_W["base_kw"])
-    if kw.get("cfg") is not None:
-        kw["cfg"] = copy.deepcopy(kw["cfg"])   # isolate per-sample cfg mutation
     if _W["ts_path"] is not None:
         if _W["ts"] is None:
             _W["ts"] = pd.read_parquet(_W["ts_path"])   # load once per process
-        kw["ts_peaks"] = _W["ts"]
+            _release_heap()     # the reader's freed buffers back to the system (the frame is unchanged)
+    notes: list = []         # the retry's own lines (io.netwait), kept ahead of the attempt that returned
     lines: list = []
-    res = A.run(sid, context=_W["context"], reflists_active=_W["reflists_active"],
-                log=lines.append, keep_pool_inputs=keep_pool_inputs, **kw)
-    return {"sid": sid, "ledger": res["ledger"],
+
+    def _attempt():
+        # every per-file input afresh: a failed attempt may have mutated its cfg copy
+        nonlocal lines
+        kw = dict(_W["base_kw"])
+        if kw.get("cfg") is not None:
+            kw["cfg"] = copy.deepcopy(kw["cfg"])   # isolate per-sample cfg mutation
+        if _W["ts_path"] is not None:
+            kw["ts_peaks"] = _W["ts"]
+        if target_windows is not None:
+            kw["target_windows"] = target_windows
+        lines = []           # a failed attempt's lines are dropped with it
+        return A.run(sid, context=_W["context"], reflists_active=_W["reflists_active"],
+                     log=lines.append, keep_pool_inputs=keep_pool_inputs, **kw)
+
+    def _note(msg):
+        notes.append(msg)
+        print(msg, file=sys.stderr, flush=True)   # the parent sees worker lines only when the file returns
+
+    t0 = time.time()
+    from peaky.io import io_mascope as _IOM
+    res = _NW.run_file_with_one_retry(_attempt, sid, log=_note, reset=_IOM.sample_state_restorer(sid))
+    lines = notes + lines
+    out = {"sid": sid, "ledger": res["ledger"], "wall_s": round(time.time() - t0, 1),
+            "search_windows": res.get("search_windows"),
             "plausibility_audit": res.get("plausibility_audit") or [],
             "stats": dict(res.get("stats", {})), "log": lines,
             # what the worker scored at: a mass trend its calibration set lives
@@ -1268,6 +1973,53 @@ def _assign_one(sid: str, keep_pool_inputs: bool = True) -> dict:
             # an uncalibrated file's inputs to the batch-pooled tier calibration
             # (calpool.apply_pool); None on a calibrated file
             "pool_inputs": res.get("pool_inputs")}
+    del res
+    _release_heap()             # the file's freed working set back to the system before the next file
+    return out
+
+
+def _release_heap() -> None:
+    """Hand freed memory back to the system: the pyarrow pool's unused buffers and glibc's free
+    heap pages (malloc_trim). Changes no object; a no-op where either is unavailable. A long-lived
+    worker otherwise keeps each read's and each file's peak resident for the rest of the pool."""
+    try:
+        import pyarrow as pa
+        pa.default_memory_pool().release_unused()
+    except Exception:  # noqa: BLE001 -- best effort
+        pass
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001 -- not glibc
+        pass
+
+
+def _targeted_record(enabled: bool, applied: bool, target_units: dict, per_stats: list, pick_wall: dict,
+                     stage_ids: dict, n_jobs) -> dict:
+    """batch_summary['selection']['targeted'] (run's `targeted`): whether the extra picks ran targeted,
+    one entry per targeted pick (stage, targets, the episode units it also searched, search windows,
+    peaks in them, rows searched / unsearched, pass-7 certificates scored of found) and, in `wall`, the
+    measured wall time per file: per targeted pick, the cover's files' median and the picks' median,
+    and the ratio -- wall-clock derived, like elapsed_s, the one part two identical runs do not share."""
+    stats_of = {str(st.get("sample_id")): st for st in per_stats}
+    picks = []
+    for sid, (stage, n_t, n_e) in target_units.items():
+        tr = (stats_of.get(str(sid)) or {}).get("targeted") or {}
+        picks.append({"sample_id": str(sid), "stage": stage, "n_targets": int(n_t), "n_episode_units": int(n_e),
+                      "n_windows": tr.get("n_windows"), "n_in_target": tr.get("n_in_target"),
+                      "n_peaks": tr.get("n_peaks"), "n_searched": tr.get("n_searched"),
+                      "n_unsearched": tr.get("n_unsearched"), "certificates": tr.get("certificates")})
+    cover = [str(x) for x in stage_ids.get("cover", [])]
+    w_cover = [float(pick_wall[s]) for s in cover if pick_wall.get(s) is not None]
+    w_pick = [float(pick_wall[p["sample_id"]]) for p in picks if pick_wall.get(p["sample_id"]) is not None]
+    wall = {"per_pick_s": {p["sample_id"]: pick_wall.get(p["sample_id"]) for p in picks},
+            "cover_median_s": round(float(np.median(w_cover)), 1) if w_cover else None,
+            "pick_median_s": round(float(np.median(w_pick)), 1) if w_pick else None,
+            "n_jobs": int(max(int(n_jobs or 1), 1))}
+    if w_cover and w_pick and float(np.median(w_cover)) > 0:
+        wall["pick_over_cover"] = round(float(np.median(w_pick)) / float(np.median(w_cover)), 3)
+    return {"enabled": bool(enabled), "applied": bool(applied), "n_picks": len(picks), "picks": picks,
+            "wall": wall}
 
 
 def _merged_isotope_guard(merged, levels, ledgers: dict, cfg, *, log=print) -> dict:
@@ -1295,6 +2047,21 @@ def _guard_gate(per_stats: list, merged_record: dict | None) -> dict:
     return {"files": files, "merged": m.get("facts_unreliable") is False}
 
 
+def _tof_m1_summary(per_stats: list) -> dict | None:
+    """batch_summary['tof_m1']: the files' TOF M+1 models (assignment/tof_m1.py; each file's own is its
+    per_file `tof_m1`) in brief -- files per source ('fitted' on the file's own committed M0s, else the
+    'prior'), the population sizes, and the fitted files' ceilings (observed / full-formula M+1) at their
+    brightest and dimmest knots. None when no file ran one (not a TOF-class batch)."""
+    ms = [x.get("tof_m1") for x in per_stats if isinstance(x.get("tof_m1"), dict)]
+    if not ms:
+        return None
+    fitted = [m for m in ms if m.get("source") == "fitted"]
+    return {"files": {k: sum(1 for m in ms if m.get("source") == k) for k in ("fitted", "prior")},
+            "n_points": [int(m.get("n") or 0) for m in ms],
+            "ceiling_bright": [m["hi"][-1] for m in fitted],
+            "ceiling_dim": [m["hi"][0] for m in fitted]}
+
+
 def _tier_cal_source(per_stats: list) -> str | None:
     """The batch's tier calibration in one word (batch_summary
     `tier_calibration.source`): the weakest of its files' `tier_calibration` --
@@ -1316,7 +2083,8 @@ def _levels_calibration(per_stats: list, record, file_state: dict, cfg) -> dict:
     from peaky.assignment import calfile as _CF
     out = _CF.levels_record(per_stats, record or None, used_as=file_state.get("as"),
                             reason=file_state.get("reason"),
-                            lent_flag=bool(getattr(cfg, "tier_calibration_lent", False)))
+                            lent_flag=bool(getattr(cfg, "tier_calibration_lent", False)),
+                            forced=bool(file_state.get("forced")), flatness=file_state.get("flatness"))
     if out["file"] is not None:
         out["file"]["decided"] = bool(file_state.get("decided"))
         out["file"]["batch_facts"] = file_state.get("facts")
@@ -1357,6 +2125,38 @@ def _resolve_jobs(n_jobs, n_samples: int) -> int:
 # ---------------------------------------------------------------------------
 # network: assign each selected file, keep per-file records, combine
 # ---------------------------------------------------------------------------
+def _residual_scope_keep(mz, scope, tol_ppm: float) -> np.ndarray:
+    """Trace-first residual scope: True for the M0 rows of a residual file that lie ON
+    a residual unit -- inside its m/z span over the batch (`scope` = (lo, hi[, lo_lim,
+    hi_lim]) arrays, residual_universe's mz_lo / mz_hi / mz_lo_lim / mz_hi_lim), widened
+    by max(tol_ppm, traces.MZ_FLOOR_DA) but never past halfway to the batch's next unit --
+    not within tol_ppm of the unit's centroid: an observable is up to one FWHM wide,
+    and on a TOF batch 48.5 % of the residual observables had their brightest row in
+    the target file > 6 ppm from the centroid."""
+    from peaky.batch import traces as TR
+    lo, hi = scope[0], scope[1]
+    lims = (scope[2], scope[3]) if len(scope) >= 4 else (None, None)
+    pmz = pd.to_numeric(pd.Series(mz), errors="coerce").to_numpy(dtype=float)
+    return SS.in_unit_spans(pmz, lo, hi, tol_ppm=tol_ppm, floor_da=TR.MZ_FLOOR_DA,
+                            lo_lim=lims[0], hi_lim=lims[1])
+
+
+def _selection_width_model(rp, table, klass, log, tol_ppm: float = SS.BATCH_TOL_PPM):
+    """(model or None, record): the batch's width model as the SELECTION may use it
+    (sampling.width_model_check, read on the batch's own peaks `table`): unchanged
+    when plausible, None -- the tol_ppm bins -- with a log line when not. No model:
+    (None, the record saying so)."""
+    rec = SS.width_model_check(table if SS.is_per_peak(table) else None, rp,
+                               instrument_class=klass, tol_ppm=tol_ppm)
+    if rp is None:
+        return None, rec
+    if not rec["trusted"]:
+        log(f"[assign_batch] WARNING: width model untrusted for the selection ({rec['reason']}): "
+            "the cover, episode and residual stages count tol_ppm bins instead of observables")
+        return None, rec
+    return rp, rec
+
+
 def _width_model_for_batch(resolving_power, client, table, log):
     """The batch's peak-width model (chem.resolution.Resolution) or None. None /
     'auto' measures it from the raw profile of a MIDDLING spectrum of `table`
@@ -1455,6 +2255,39 @@ def _roster_class(table) -> str | None:
 #: run's per_file/_batch_ts.parquet) is restored to the server's axis first
 #: (`restore_axis`), so its files' peak tables and its series sit on one axis.
 AXIS_COL = "mz_axis_ppm"
+
+
+def _series_without_attrs(ts):
+    """(`ts` as the batch's stages read it, the attrs it carried): a shallow copy with
+    no attrs -- no column copied, the caller's frame (the pipeline writes and hashes it)
+    left as it is -- or `ts` itself when it carries none.
+
+    A loader can hand the series over with a run record in its attrs (per-item segments,
+    warnings, provenance: megabytes on a large batch of stitched spectra), and pandas
+    deep-copies a frame's attrs into every frame derived from it: a stage that keeps one
+    derived frame per spectrum keeps one copy per spectrum, and every per-spectrum groupby
+    pays a deep copy per group. No stage reads them; `_series_with_attrs` puts them back
+    on the frames whose bytes carry them (the batch-side twin of the levels' own
+    `levels.context.series_frame`)."""
+    if ts is None or not getattr(ts, "attrs", None):
+        return ts, {}
+    attrs = dict(ts.attrs)
+    out = ts.copy(deep=False)
+    out.attrs = {}
+    return out, attrs
+
+
+def _series_with_attrs(ts, attrs: dict):
+    """`ts` with the attrs `_series_without_attrs` took off put back in front of any key a
+    stage set since (a shallow copy; `ts` itself when there is nothing to put back): what
+    the frame carried before the strip, for the frames that reach bytes -- the final and
+    the worker-transfer _batch_ts.parquet, the series each per-file assign.run is handed
+    (its replay key digests the attrs) and the series the run returns."""
+    if ts is None or not attrs:
+        return ts
+    out = ts.copy(deep=False)
+    out.attrs = {**attrs, **ts.attrs}
+    return out
 
 
 def restore_axis(ts, *, log=print):
@@ -1580,6 +2413,16 @@ def _frame_to_server_axis(frame, mz, srcs, log, stats):
     return out
 
 
+def _corrected(mz, inside, shift):
+    """massqc.apply_correction(fit, mz) from the correction already predicted at the
+    in-scope m/z (`shift`, ppm, where `inside`): the same expression on the same
+    numbers, so the same bits, without predicting the model a second time."""
+    out = mz.copy()
+    if inside.any():
+        out[inside] = mz[inside] * (1 - shift[inside] * 1e-6)
+    return out
+
+
 def _apply_axis(ts, fit, info, where, log):
     """`ts` with `mz` corrected by `fit` where it reaches (AXIS_COL holds the ppm
     removed), and `info` updated with what moved. A band-step frame (`for_item`,
@@ -1602,14 +2445,16 @@ def _apply_axis(ts, fit, info, where, log):
             inside[sel] = ins
             if ins.any():
                 shift[sel[ins]] = it.predict(mz[sel[ins]], extrapolate=True)
-            new[sel] = MQ.apply_correction(it, mz[sel])
+            new[sel] = _corrected(mz[sel], ins, shift[sel])
     else:
-        inside = MQ.in_scope(fit, mz)
+        inside = np.asarray(MQ.in_scope(fit, mz), dtype=bool)
         shift = np.zeros(len(mz))
         if inside.any():
             shift[inside] = fit.predict(mz[inside], extrapolate=True)
-        new = MQ.apply_correction(fit, mz)
-    ts = ts.copy()
+        new = _corrected(mz, inside, shift)
+    # a shallow copy: the two columns set below are new arrays, every other column is
+    # shared with the caller's frame (left as it is); its attrs as given
+    ts = ts.copy(deep=False)
     ts["mz"] = new
     ts[AXIS_COL] = shift
     moved = shift[inside] if inside.any() else np.array([0.0])
@@ -2064,7 +2909,7 @@ def _frame_path(ts, frame, frame_record, model_raw, caller_hold, raw_hold, info,
 
 def measure_axis(ts, reagent: str, klass: str | None, *, hold: str | None = None,
                  mode: str = "auto", polarity: str = "-", reagent_elements=(), log=print,
-                 frame=None, frame_record: dict | None = None):
+                 frame=None, frame_record: dict | None = None, context=None):
     """The batch's m/z axis and the correction it prescribes. Returns (ts, info, table):
 
       * `ts` -- the time series with `mz` corrected where the correction reaches
@@ -2086,7 +2931,8 @@ def measure_axis(ts, reagent: str, klass: str | None, *, hold: str | None = None
     lines up to EDGE_CARRY_DA beyond them (`info['edge_carry']`; no m/z moves). 'auto' falls back
     to the reagent's reference ions (batch.massqc, the instrument's own rules)
     only when the locks could not build a model; 'reference' goes there directly,
-    and a TOF always does (it is measured there, never corrected).
+    and a TOF always does -- where its m/z is corrected by the TOF axis fitted on every
+    usable reference ion (batch.tofaxis; `_apply_tof_axis`), not by massqc's wave.
 
     `frame` (a batch.axisframe.FrameSet built from every item's served axis
     fingerprint, one calibration group) puts the calibration's band steps in front
@@ -2109,13 +2955,13 @@ def measure_axis(ts, reagent: str, klass: str | None, *, hold: str | None = None
     Not measured (info['skipped']) without a time series or an instrument class,
     or -- reference path -- without a reference table for the reagent or when the
     probe fails; the measurement never stops a batch. Measured but NOT applied
-    (info['held']) on a TOF, when the caller holds it (`hold`: server-side
+    (info['held']) when the caller holds it (`hold`: server-side
     scoring; a pool of several batches), or when the correction would exceed the
     model's cap (LOCK_MAX_CORRECTION_PPM / massqc.MAX_CORRECTION_PPM; a lock model
     whose walk segments alone pass it has those stretches cut and the rest applied)."""
     out, info, table = _measure_axis(ts, reagent, klass, hold=hold, mode=mode, polarity=polarity,
                                      reagent_elements=reagent_elements, log=log, frame=frame,
-                                     frame_record=frame_record)
+                                     frame_record=frame_record, context=context)
     if "frame" not in info:
         if frame is not None:
             info["frame"] = dict(_frame_build_record(frame_record),
@@ -2124,6 +2970,186 @@ def measure_axis(ts, reagent: str, klass: str | None, *, hold: str | None = None
         elif frame_record is not None and _documents_served(frame_record):
             info["frame"] = _frame_build_record(frame_record)
     return out, info, table
+
+
+def _fit_tof_axis(probe_ts, reagent, table, tol, info, log, context=None) -> None:
+    """The evidence windows' TOF axis (batch.tofaxis), fitted on the reference-ion probe the
+    batch was just measured with -- every usable reference ion, not only the anchors -- plus,
+    on a bromide batch, the nitrate core a dual-reagent instrument carries over. Recorded as
+    info['tof_axis'] (and the per-ion table as info['_tof_axis_table'] for tables/tof_axis.csv);
+    it moves no m/z.
+
+    Then the batch's own peaks extend it (batch.tofselfcal, with the run's ``context`` profile:
+    without one nothing runs): a ladder self-calibration that REPLACES the reference axis only when
+    its adoption guard passes; its record is info['tof_selfcal'] either way (and its calibrants
+    info['_tof_selfcal_table'] for tables/tof_selfcal.csv). Not adopted, info['tof_axis'] is the
+    reference axis's record, byte for byte."""
+    from peaky.batch import massqc as MQ
+    from peaky.batch import tofaxis as TA
+    t = table.assign(source="reagent")
+    extra = TA.probe_extra(reagent)
+    if extra is not None:
+        try:
+            x, _ = MQ.run(probe_ts, extra, tol_ppm=tol, tof=True, per_instrument=True)
+            t = pd.concat([t, x.assign(source=TA.CARRY_SOURCE)], ignore_index=True)
+        except Exception as exc:      # noqa: BLE001 -- a diagnostic never stops the batch
+            log(f"[tof-axis] the carry-over probe failed ({type(exc).__name__}); the reagent's own ions only")
+    ax, tt = TA.fit_from_table(t)
+    info["_tof_axis_table"] = tt
+    carry = TA.carryover(tt, reagent)
+    if carry:
+        log(f"[tof-axis] the batch carries the {carry['reagent']} reagent over: NO3- in "
+            f"{carry['occurrence']:.0%} of the spectra, {carry['n_clusters']} of its clusters located -> "
+            f"{carry['adduct']} counts among the evidence levels' mass competitors")
+    carry_rec = {"carryover": carry} if carry else {}
+    if context is not None:
+        from peaky.batch import tofselfcal as SC
+        try:
+            sax, srec, stab = SC.run(probe_ts, ax, tt, context=context, reagent=reagent, log=log)
+        except Exception as exc:      # noqa: BLE001 -- a refinement never stops the batch: the reference axis stands
+            sax, srec, stab = None, {"version": SC.__version__, "adopted": False,
+                                     "why": f"self-calibration failed ({type(exc).__name__}: {exc})"}, None
+            log(f"[tof-selfcal] {srec['why']}")
+        info["tof_selfcal"] = srec
+        if stab is not None and len(stab):
+            info["_tof_selfcal_table"] = stab
+        if sax is not None:
+            info["tof_axis"] = {"fitted": True, **sax.as_dict(), **carry_rec}
+            log(f"[tof-axis] SELF-CALIBRATED ({sax.form}): {float(sax.centre(200.0)):+.2f} / "
+                f"{float(sax.centre(300.0)):+.2f} / {float(sax.centre(400.0)):+.2f} ppm at m/z 200 / 300 / 400; "
+                f"sigma {sax.sigma:.2f} ppm on {sax.n} ions, m/z {sax.first:.0f}-{sax.last:.0f}, continued "
+                f"<= {sax.cont_da:g} Da beyond at <= {sax.slope_cap:g} ppm/Da")
+            return
+    if ax is None:
+        info["tof_axis"] = {"fitted": False, "version": TA.__version__,
+                            "reason": f"fewer than {TA.MIN_IONS_FEW} usable reference ions", **carry_rec}
+        log(f"[tof-axis] not fitted: fewer than {TA.MIN_IONS_FEW} usable reference ions")
+        return
+    info["tof_axis"] = {"fitted": True, **ax.as_dict(), **carry_rec}
+    shape = (f"{ax.a:+.2f} ppm to m/z {ax.m0:.0f}, then {ax.s:+.3f} ppm/Da" if ax.model == "hinge"
+             else f"{ax.a:+.2f} ppm flat")
+    log(f"[tof-axis] {shape}; sigma {ax.sigma:.2f} ppm on {ax.n} reference ions, m/z {ax.first:.0f}-{ax.last:.0f} "
+        f"(beyond it: extrapolated)")
+
+
+def _apply_tof_axis(ts, info, table, hold, log):
+    """A TOF batch's m/z corrected by its fitted axis (batch.tofaxis: a constant or a hinge over every usable
+    reference ion -- not massqc's anchor-tier wave, which a TOF holds): the time series here, every scored sample's
+    peaks through info['wave'] (io.set_axis_correction); beyond the fitted span the correction holds its end value
+    (TofAxis.predict). Held when the caller holds it (`hold`), when its largest
+    centre over the span is under tofaxis.MIN_APPLY_PPM (nothing to correct) or above MAX_APPLY_PPM, when its sigma
+    is above MAX_APPLY_SIGMA_PPM (reference ions scattered that far agree on no axis: a field nitrate TOF's read
+    +-10-26 ppm about any centre), and when no axis was fitted. Once applied the evidence windows read the RESIDUAL axis (info['tof_axis']: centred at 0, the same
+    spread, span and growth; the applied one under 'applied'). Returns (ts, info, table)."""
+    from peaky.batch import tofaxis as TA
+    rec = info.get("tof_axis") or {}
+    if not rec.get("fitted"):
+        info["held"] = "no TOF axis fitted: the m/z stays as measured"
+        log(f"[mass-axis] TOF axis NOT applied: {info['held']}")
+        return ts, info, table
+    ax = TA.TofAxis.from_dict(rec)
+    # a self-calibrated axis moves m/z beyond its span too (its capped continuation): judged over the batch's range
+    rng = ((float(np.nanmin(ts["mz"])), float(np.nanmax(ts["mz"]))) if ax.form and ts is not None and len(ts)
+           else None)
+    peak = ax.peak_ppm(rng)
+    info.update(wave=ax.as_dict(), scope_mz=[ax.first, ax.last], max_abs_ppm=round(peak, 3))
+    held = hold
+    if held is None and peak < TA.MIN_APPLY_PPM:
+        held = f"the TOF axis's largest centre over its span is {peak:.2f} ppm, under {TA.MIN_APPLY_PPM:g}: nothing to correct"
+    if held is None and peak > TA.MAX_APPLY_PPM:
+        held = (f"the TOF axis's centre reaches {peak:.1f} ppm, above {TA.MAX_APPLY_PPM:g}: beyond any offset a "
+                "reference ion is used at")
+    if held is None and ax.sigma > TA.MAX_APPLY_SIGMA_PPM:
+        held = (f"the TOF axis's sigma is {ax.sigma:.1f} ppm, above {TA.MAX_APPLY_SIGMA_PPM:g}: its reference ions "
+                "agree on no axis")
+    if held is not None:
+        info["held"] = held
+        log(f"[mass-axis] TOF axis NOT applied: {held}")
+        return ts, info, table
+    where = ("at every m/z (a constant)" if ax.K == 0 else
+             f"by its self-calibrated {ax.form} form inside m/z {ax.first:.0f}-{ax.last:.0f}, continued at most "
+             f"{ax.cont_da:g} Da beyond at <= {ax.slope_cap:g} ppm/Da and then held" if ax.form else
+             f"by its hinge inside m/z {ax.first:.0f}-{ax.last:.0f}, held at its end values beyond (positions there "
+             "read extrapolated)")
+    ts = _apply_axis(ts, ax, info, where, log)
+    info["tof_axis"] = {"fitted": True, **ax.residual().as_dict(), "applied": ax.as_dict(),
+                        **({"carryover": rec["carryover"]} if rec.get("carryover") else {})}
+    return ts, info, table
+
+
+def _tof_error_model(cfg, ts, axis_info, ref_table, rp, log) -> dict | None:
+    """The TOF batch's mass-error model (assignment.tof_error), stamped on the cfg every per-file run copies
+    (PassConfig.tof_error: the gate, the scorer and the TOF grid read it) -- its record for
+    batch_summary['gate']['tof_error'], or None off a TOF-class batch (no key: byte for byte as before). k is measured
+    on the batch's time series (the axis-corrected m/z, the peak width from the batch's width model `rp`), s_ion is
+    the leave-one-out sigma of the applied axis's calibrants (the self-calibrants', else the reference ions' of
+    `ref_table`). Without either, or on a signal-to-noise column that does not track height, the record says why and
+    cfg.tof_error stays None."""
+    if getattr(cfg, "instrument_class", None) != "tof":
+        return None
+    from peaky.assignment import tof_error as TE
+    cfg.tof_error = None
+    k_rec, ok, rho = None, False, float("nan")
+    try:
+        if ts is not None and len(ts) and rp is not None and "signal_to_noise" in ts.columns:
+            ok, rho = TE.snr_tracks_height(ts)
+            k_rec = TE.estimate_k(ts, lambda m: rp.fwhm(m) / m * 1e6)
+    except Exception as exc:      # noqa: BLE001 -- a diagnostic never stops the batch: no model, as before
+        k_rec = {"k": None, "why": f"the k estimate failed ({type(exc).__name__}: {exc})"}
+    if k_rec is None:
+        k_rec = {"k": None, "why": ("no batch time series with a signal-to-noise column" if rp is not None
+                                    else "no peak-width model (the isolation test needs the line width)")}
+    # the cap keeps the gate's pattern band inside the TOF grid the scorer proposes from (tof_error.model_cap)
+    model, rec = TE.build(k_rec, axis_info, ref_table, snr_ok=ok, snr_rho=rho, z_accept=cfg.cal_z_accept,
+                          z_pattern=cfg.cal_z_pattern, grid_ppm=getattr(cfg, "tof_search_ppm", None))
+    cfg.tof_error = model
+    if model is None:
+        log(f"[tof-error] no S/N-aware TOF error model: {rec['why']} -- the gate judges every reading at its "
+            "calibrated sigma, as before")
+        return rec
+    c = rec["centroid"]
+    log(f"[tof-error] centroid k = {c['k']:.1f} ppm*sqrt(S/N) (bootstrap {c['k_lo']:.1f}-{c['k_hi']:.1f}) on "
+        f"{c['n_readings']} isolated repeat readings ({c['n_links']} links, {c['n_spectra']} spectra); s_ion = "
+        f"{model['s_ion']:.2f} ppm ({rec['s_ion_source']}, {rec['n_calibrants']} calibrants); cap "
+        f"{model['cap']:g} ppm -> gate sigma max(calibrated, min(cap, sqrt(s_ion^2 + g^2 + k^2/SNR))) at S/N >= "
+        f"{model['snr_min']:.1f}: " + ", ".join(f"{v:.2f} @S/N {s}" for s, v in rec["sigma_at_snr"].items()
+                                                if v is not None))
+    return rec
+
+
+def _axis_context(context, log, *, reagent_profile=None, adducts=None):
+    """The context profile the TOF self-calibration enumerates (batch.tofselfcal), or None (it then does not run):
+    the run profile a TOF file judges its formulas on -- the named built-in context with the run-level switches
+    `assign.run_context_profile` turns on for this reagent and these channels on a TOF-class axis (the strict C3-C4
+    small-acid band on a negative-mode run; never the NOx skeleton readings, which are Orbitrap-only). The
+    self-calibration runs only on a TOF batch, so the class is 'tof'; the trace-first flag changes no switch there.
+    The band's neutrals join the competitor set (tofselfcal._band_covers): a peak the run may read as a small acid
+    is not unique by its mass."""
+    from peaky.chem import contexts as _X
+    try:
+        if not context:
+            return None
+        if reagent_profile is None and adducts is None:
+            return _X.as_profile(context)
+        from peaky.assignment import assign as _A
+        return _A.run_context_profile(context, reagent_profile=reagent_profile, adducts=adducts,
+                                      instrument_class="tof", trace_sample=False)
+    except (KeyError, ValueError) as exc:
+        log(f"[tof-selfcal] context {context!r} not resolved ({exc}): no self-calibration")
+        return None
+
+
+def _axis_trend_owner(axis_info: dict | None) -> str | None:
+    """'tof_axis' when the batch APPLIED an m/z-dependent TOF axis (a hinge, a line, a self-calibrated form):
+    that axis owns the m/z-dependent centre, so no file fits masscal's ppm = a + b*1000/mz trend on top of it
+    (passes.calibrate) -- the two would correct one trend twice. None otherwise (Orbitrap, a constant, nothing
+    applied): byte for byte as before."""
+    info = axis_info or {}
+    applied = (info.get("tof_axis") or {}).get("applied")
+    if not info.get("applied") or not applied:
+        return None
+    from peaky.batch import tofaxis as TA
+    return "tof_axis" if TA.TofAxis.from_dict(applied).K > 0 else None
 
 
 def _documents_served(frame_record) -> bool:
@@ -2147,7 +3173,8 @@ def _frame_build_record(frame_record) -> dict:
     return rec
 
 
-def _measure_axis(ts, reagent, klass, *, hold, mode, polarity, reagent_elements, log, frame, frame_record):
+def _measure_axis(ts, reagent, klass, *, hold, mode, polarity, reagent_elements, log, frame, frame_record,
+                  context=None):
     from peaky.batch import massqc as MQ
     from peaky.chem import reference_ions as RI
 
@@ -2223,6 +3250,9 @@ def _measure_axis(ts, reagent, klass, *, hold, mode, polarity, reagent_elements,
     MQ.report(table, v, log=lambda s: log(s.replace("[mass-qc]", "[mass-axis]")))
     info.update(model="reference", instrument=klass, verdict=v.get("verdict"),
                 remedy=v.get("remedy"), qc=v)
+    if tof:
+        _fit_tof_axis(probe_ts, reagent, table, tol, info, log, context=context)
+        return _apply_tof_axis(ts, info, table, hold, log)
     fit = MQ.correction(v)
     if fit is None:
         log(f"[mass-axis] axis left as measured (verdict {v.get('verdict')})")
@@ -2231,10 +3261,6 @@ def _measure_axis(ts, reagent, klass, *, hold, mode, polarity, reagent_elements,
     grid = np.linspace(lo, hi, 200)
     peak = float(np.nanmax(np.abs(fit.predict(grid, extrapolate=True))))
     held = hold
-    if held is None and tof:
-        held = ("a TOF: measured, not applied (its calibrants are the anchor ions, clean "
-                "at TOF resolution over a narrow m/z span, and its offsets are mostly "
-                "ion-specific; see `peaky mass-qc`)")
     if held is None and peak > MQ.MAX_CORRECTION_PPM:
         held = (f"the correction reaches {peak:.1f} ppm, above {MQ.MAX_CORRECTION_PPM:g}: "
                 "a broken calibration to fix at the instrument, not a residual to model")
@@ -2278,6 +3304,16 @@ def _reparsed(frame: pd.DataFrame | None) -> pd.DataFrame | None:
         return None
     import io as _io
     return pd.read_csv(_io.StringIO(frame.to_csv(index=False)), low_memory=False)
+
+
+def _levels_mass_axis(axis_info: dict | None) -> dict:
+    """The mass-axis record the evidence levels read (`levels.context.tof_axis_of`): the batch's fitted TOF axis
+    (batch.tofaxis), else nothing -- without it a TOF batch's levels read NA. Without a TOF axis, the lock
+    model's record (levels.lockreach.SUMMARY_KEYS: the lock reach and edge carry the scorer used)."""
+    rec = (axis_info or {}).get("tof_axis")
+    if rec or not (axis_info or {}).get("wave"):
+        return {"tof_axis": dict(rec)} if rec and rec.get("fitted") else {}
+    return {k: copy.deepcopy(v) for k, v in axis_info.items() if k in _LR.SUMMARY_KEYS}
 
 
 def _ts_for_levels(ts: pd.DataFrame | None) -> pd.DataFrame | None:
@@ -2325,7 +3361,7 @@ def _run_dir_of(path: str) -> str | None:
     return runs[0] if len(runs) == 1 else None
 
 
-def _corroborate_partners(sources, *, log=print) -> tuple[dict, dict]:
+def _corroborate_partners(sources, *, log=print) -> tuple[dict, dict, object]:
     """The evidence scale's other-source partners from the --corroborate
     sources (D9): each Orbitrap-class RUN DIR levelled once by the scale with
     no partners of its own, `evidence.partners_from` taken under the run dir's
@@ -2333,10 +3369,14 @@ def _corroborate_partners(sources, *, log=print) -> tuple[dict, dict]:
     source gives none (its levels would be NA, or it carries no run context),
     nor does an Orbitrap run dir none of whose files is calibrated (no run
     window: its pairs carry no level), or whose reagent profile or context this
-    process does not know (`evidence.partner_source_problem`): logged and skipped. Returns (partners, {source label: n neutrals})."""
+    process does not know (`evidence.partner_source_problem`): logged and skipped. A TOF-class run dir is read as
+    the same instrument's other reagent channel on the same air (`levels.sameair.SameAir`: the first one; the
+    caller asserts the same air): the TOF test set registers its axis on it and reads its cross fact. Returns
+    (partners, {source label: n neutrals}, the same-air partner or None)."""
     from peaky.assignment import evidence as EV
     from peaky.assignment.levels import routes as _RT
-    parts, counts = [], {}
+    from peaky.assignment.levels import sameair as _SA
+    parts, counts, same_air = [], {}, None
     for src in sources or []:
         run = _run_dir_of(src)
         label = os.path.basename(os.path.expanduser(str(src).rstrip("/")))
@@ -2345,6 +3385,20 @@ def _corroborate_partners(sources, *, log=print) -> tuple[dict, dict]:
                 "no other-source partners")
             continue
         klass = EV.instrument(EV.source_resolution(run))[0]
+        if klass == "tof":
+            if same_air is not None:
+                log(f"[assign_batch] --corroborate {label}: a second TOF run dir -- only the first ({same_air.name}) "
+                    "is read as the same-air partner")
+                continue
+            try:
+                same_air = _SA.SameAir.from_run_dir(run)
+            except (OSError, ValueError, KeyError) as e:
+                log(f"[assign_batch] --corroborate {label}: TOF run dir unreadable as a same-air partner ({e})")
+                continue
+            log(f"[assign_batch] --corroborate {label}: TOF -- the same-air partner of a TOF batch "
+                f"({same_air.reagent}, {len(same_air.series)} series; levels "
+                f"{'read' if same_air.levels is not None else 'absent'}); no other-source partners")
+            continue
         if klass != "orbitrap":
             log(f"[assign_batch] --corroborate {label}: instrument class {klass or 'unknown'} -- its evidence "
                 "levels are NA, so it gives no other-source partners (the merge vote still reads it)")
@@ -2363,7 +3417,7 @@ def _corroborate_partners(sources, *, log=print) -> tuple[dict, dict]:
         parts.append(p)
         counts[os.path.basename(run)] = int(len(p))
         log(f"[assign_batch] --corroborate {label}: {len(p)} neutral(s) with an other-source partner")
-    return (_RT.merge_partners(*parts) if parts else {}), counts
+    return (_RT.merge_partners(*parts) if parts else {}), counts, same_air
 
 
 def _claims_summary(merged: pd.DataFrame, levels: pd.DataFrame) -> dict:
@@ -2424,6 +3478,272 @@ def _auto_reagent_table(reagent, peaks, ts_peaks):
         "batch's per-peak time series as ts_peaks=")
 
 
+#: The columns of the coverage rule's table a slice joins (`_rule_table`): what the rule's stages read.
+RULE_TABLE_COLS = ("sample_item_id", "sample_item_name", "datetime_utc", "peak_id", "mz", "height",
+                   "signal_to_noise")
+SLICE_COLS = ("parent_sample_item_id", "slice_t0", "slice_t1")
+
+
+def _slices_for_batch(client, roster, slice_above, slice_min, refresh, per_peak, log, candidates=None):
+    """(record, slice table) for THE COVERAGE RULE (batch/slices.py): the files of `roster`
+    longer than `slice_above` minutes read as `slice_min`-minute slices by io_mascope.fetch_slice_peaks.
+    (None, None) when slicing is off. `candidates` (plan -> (file ids, record); `_slice_candidates`)
+    narrows the long files to those where a slice could hold a unit the run's picks do not; its record
+    (`selection.slices.candidates`) and the read's ESTIMATE (files, peaks whose time series may need
+    computing, server time at slices.TIMESERIES_S_PER_PEAK; logged before any read) are recorded.
+    No cap: every candidate file is read. The record says what was planned and read, or why nothing
+    was (`skipped`: no file lengths on the roster, no per-peak table, a failed read -- logged as a
+    WARNING: the rule then reads the file averages only and does NOT hold, `rule.slices_incomplete`)."""
+    from peaky.batch import slices as SL
+    from peaky.io import io_mascope as IO
+    if not SL.enabled(slice_above, slice_min):
+        return None, None
+    rec = {**SL.config_record(slice_above, slice_min, refresh_cache=refresh), "n_files": 0, "n_files_long": 0,
+           "n_files_sliced": 0, "n_slices": 0, "n_slice_rows": 0, "skipped": None, "incomplete": False,
+           "candidates": None,
+           "estimate": None,
+           "limit": "only peaks of a file's averaged spectrum can be sliced (the server's per-peak time "
+                    "series); a compound below the picker in the average is in no slice"}
+    if roster is None or "sample_item_id" not in getattr(roster, "columns", []) or \
+            not {"t0", "t1"} <= set(roster.columns):
+        rec["skipped"] = "the roster carries no file lengths (t0 / t1)"
+        log(f"[slices] skipped: {rec['skipped']}")
+        return rec, None
+    if not per_peak:
+        rec["skipped"] = "no per-peak batch table for the rule to read the slices beside"
+        log(f"[slices] skipped: {rec['skipped']}")
+        return rec, None
+    files = roster.drop_duplicates("sample_item_id")
+    plan = SL.plan_slices(files, slice_above=slice_above, slice_min=slice_min)
+    long_files = sorted({str(x) for x in plan.loc[plan["sliced"].astype(bool), "parent_sample_item_id"]})
+    rec.update(n_files=int(len(files)), n_files_long=int(len(long_files)))
+    if not long_files:
+        log(f"[slices] no file of {len(files)} is longer than {float(slice_above):g} min: nothing sliced")
+        return rec, None
+    want = long_files
+    if candidates is not None:
+        want, crec = candidates(plan)
+        rec["candidates"] = crec
+        want = [w for w in long_files if w in {str(x) for x in want}]
+    rec["estimate"] = (crec.get("estimate") if candidates is not None and isinstance(crec, dict) else None)
+    if not want:
+        log(f"[slices] {len(long_files)} file(s) longer than {float(slice_above):g} min, none where a slice "
+            "could hold a unit the picks do not: nothing read")
+        return rec, None
+    plan = plan[plan["parent_sample_item_id"].astype(str).isin(want) | ~plan["sliced"].astype(bool)]
+    sliced = plan[plan["sliced"].astype(bool)]
+    rec.update(n_files_sliced=int(sliced["parent_sample_item_id"].nunique()), n_slices=int(len(sliced)))
+    est = rec.get("estimate") or {}
+    log(f"[slices] {rec['n_files_sliced']} of {len(long_files)} file(s) longer than {float(slice_above):g} min -> "
+        f"{rec['n_slices']} slice(s) of {float(slice_min):g} min, read beside the file averages"
+        + (f"; estimate: {est.get('n_peaks', '?')} peaks whose time series may need computing, "
+           f"{est.get('server_s_lo', 0) / 3600:.1f}-{est.get('server_s_hi', 0) / 3600:.1f} h of server time "
+           "(cached series cost nothing; no cap)" if est else ""))
+    try:
+        tab = IO.fetch_slice_peaks(client, plan, refresh=bool(refresh), log=log)
+    except Exception as e:                       # the rule falls back to the file averages, and says so
+        rec["skipped"] = f"slice read failed: {type(e).__name__}: {e}"
+        rec["incomplete"] = True
+        log(f"[slices] WARNING: {rec['skipped']}; the coverage rule reads the file averages only and does "
+            "not hold")
+        return rec, None
+    rec["n_slice_rows"] = int(len(tab))
+    rec["fetch"] = {str(k): {kk: vv for kk, vv in (v or {}).items() if kk != "timeseries"}
+                    for k, v in (tab.attrs.get("slicing") or {}).items()}
+    return rec, (tab if len(tab) else None)
+
+
+def _slice_candidates(plan, *, table, rule, sn, held, bright_sn, batch_verdict=None,
+                      sample_col: str = "sample_item_id", peak_id_col: str = "peak_id"):
+    """Which long files of `plan` (slices.plan_slices) could matter to THE COVERAGE RULE, and the read's
+    estimate: (file ids, record). A file matters when one of its peaks is on no unit HELD by the run's
+    picks (`held`, the rule's mask after the cover and the episode stage; a peak on a unit outside the
+    universe counts -- a slice can make it bright) and a slice could bring it to `bright_sn`:
+
+      * a file whose S/N column is the server's (its verdict, local_scoring.assess_snr with the batch's
+        `batch_verdict`): a slice's S/N is the file's scaled (slices.slice_sn) by h_slice / h_file x
+        sqrt(l / L), and h_slice <= h_file x L / l (the file average is the length-weighted mean of
+        its slices; heights are not negative), so S/N_slice <= S/N_file x sqrt(L / l_min) (l_min:
+        its shortest slice). Only peaks with S/N_file x sqrt(L / l_min) >= bright_sn count (a peak
+        without a file S/N has none in a slice either). Exact as long as the server's window S/N is
+        its file S/N (slices.SN_SAME_RTOL: measured bit-equal on 41,040 window reads);
+      * any other verdict (the counting S/N of a slice is read at the slice's own edge, which the
+        file table does not bound): every peak on a unit not held counts -- all such long files are
+        read.
+
+    The record: per file {n_peaks, n_not_held, n_could_brighten, verdict, sqrt_L_over_l}, the files
+    left out, and `estimate` {files, n_peaks (the files' peaks: each may need its time series computed
+    -- cached ones cost nothing), server_s_lo / server_s_hi / server_s_mid at
+    slices.TIMESERIES_S_PER_PEAK}."""
+    from peaky.batch import slices as SL
+    from peaky.io import local_scoring as LS
+    sl = plan[plan["sliced"].astype(bool)]
+    held_units = set(rule.universe.loc[np.asarray(held, dtype=bool), "unit"].tolist()) if len(rule.universe) else set()
+    sid_all = table[sample_col].astype(str).to_numpy()
+    units = np.asarray(rule.units)
+    snv = np.asarray(sn, dtype=float)
+    per, want = {}, []
+    for f, g in sl.groupby(sl["parent_sample_item_id"].astype(str), sort=True):
+        lens = [SL._effective_length(r) for r in g.to_dict("records")]
+        l_min = min((a for a, _ in lens if a > 0), default=0.0)
+        L = max((b for _, b in lens), default=0.0)
+        rows = np.flatnonzero(sid_all == f)
+        if not len(rows) or l_min <= 0 or L <= 0:
+            per[f] = {"n_peaks": int(len(rows)), "n_not_held": 0, "n_could_brighten": 0, "verdict": None,
+                      "sqrt_L_over_l": None, "why": "no rows or no length"}
+            continue
+        v = LS.assess_snr(table.iloc[rows], batch_verdict=batch_verdict)["source"]
+        not_held = ~np.isin(units[rows], list(held_units)) if held_units else np.ones(len(rows), dtype=bool)
+        k = float(np.sqrt(L / l_min))
+        if v == LS.SNR_SOURCE_SERVER:
+            could = not_held & (np.nan_to_num(snv[rows], nan=-np.inf) * k >= float(bright_sn))
+        else:
+            could = not_held
+        npk = (int(table.iloc[rows][peak_id_col].nunique()) if peak_id_col in table.columns else int(len(rows)))
+        per[f] = {"n_peaks": npk, "n_not_held": int(not_held.sum()), "n_could_brighten": int(could.sum()),
+                  "verdict": v, "sqrt_L_over_l": round(k, 3)}
+        if could.any():
+            want.append(f)
+    n_pk = int(sum(per[f]["n_peaks"] for f in want))
+    lo, hi = SL.TIMESERIES_S_PER_PEAK
+    est = {"files": int(len(want)), "n_peaks": n_pk, "server_s_lo": round(n_pk * lo, 1),
+           "server_s_hi": round(n_pk * hi, 1), "server_s_mid": round(n_pk * (lo + hi) / 2, 1),
+           "s_per_peak": [float(lo), float(hi)]}
+    rec = {"files": want, "left_out": sorted(set(per) - set(want)), "per_file": per, "estimate": est,
+           "bright_sn": float(bright_sn)}
+    return want, rec
+
+
+#: trace-first is outside the plan: its trace sample holds no spectrum, so under THE COVERAGE RULE every bright
+#: unit would be a residual target; it keeps the stage's former budget (files) when no cap is given
+TRACE_FIRST_RESIDUAL_K_MAX = 10
+
+
+def _residual_cap(residual_k_max, *, trace_first: bool):
+    """The residual stage's cap: the caller's `residual_k_max` (None: no cap); a trace-first
+    run without one keeps TRACE_FIRST_RESIDUAL_K_MAX (outside the plan: its trace sample holds no
+    spectrum, so under the coverage rule every bright unit would be a target)."""
+    if residual_k_max is None and trace_first:
+        return TRACE_FIRST_RESIDUAL_K_MAX
+    return residual_k_max
+
+
+def _s_per_spectrum_job(wall_s: float, n_jobs, n_samples: int) -> float:
+    """The measured wall per spectrum PER JOB of a per-file stage: `wall_s` x the jobs that ran
+    (min(n_jobs, n_samples), at least 1) / `n_samples` -- what THE COVERAGE RULE's estimate costs a
+    spectrum at (the estimate divides by the run's jobs again)."""
+    n = max(int(n_samples), 1)
+    return float(wall_s) * max(min(int(n_jobs or 1), n), 1) / n
+
+
+def _is_slice(sample_id, slice_tab) -> bool:
+    """Is `sample_id` one of the slices read for this run (a virtual sample)?"""
+    from peaky.batch import slices as SL
+    return SL.is_virtual_id(sample_id) and slice_tab is not None and \
+        bool((slice_tab["sample_item_id"].astype(str) == str(sample_id)).any())
+
+
+def _slice_assignment(client, vid, slice_tab, rule_sn, offset, log) -> dict:
+    """What `assign.run` needs to assign the slice `vid` from its own peak table: {peaks, scoring,
+    parent, t0, t1}. The table is the slice's rows of `slice_tab` with `signal_to_noise` = the
+    brightness the selection read (`rule_sn` rows `offset` on; the server's slice value kept as
+    `signal_to_noise_slice`), so the scorer judges the slice as the selection did (a column that is
+    the counting S/N of a fallback file tracks height and is read as it is). `scoring` is the parent
+    file's pattern_scoring snapshot (its measured width and offset; None, with a log line, when it
+    cannot be read: the class width then)."""
+    from peaky.batch import slices as SL
+    from peaky.io import io_mascope as IO
+    m = (slice_tab["sample_item_id"].astype(str) == str(vid)).to_numpy()
+    tab = slice_tab.loc[m].copy()
+    tab["signal_to_noise_slice"] = pd.to_numeric(tab.get("signal_to_noise"), errors="coerce")
+    tab["signal_to_noise"] = np.asarray(rule_sn, dtype=float)[offset + np.flatnonzero(m)]
+    # ... and the admission's brightness path reads the same number (sampling.ledger_brightness takes a
+    # carried column as it is): the slice is admitted as the selection judged it
+    from peaky.assignment.admission import BRIGHTNESS_COL
+    tab[BRIGHTNESS_COL] = tab["signal_to_noise"].to_numpy(dtype=float)
+    tab.attrs = {}
+    parent, t0, t1 = SL.parse_virtual_id(vid)
+    try:
+        scoring = IO.scoring_snapshot(client, parent)
+        IO._check_offline_scoring(scoring)             # numbers a stand-in can be judged at, or the class width
+    except Exception as e:           # the parent's record could not be read: the class width
+        scoring = None
+        log(f"[slices] {vid}: the parent's scoring could not be read ({type(e).__name__}); "
+            "scored at the instrument class's width")
+    return {"peaks": tab.reset_index(drop=True), "scoring": scoring, "parent": parent, "t0": t0, "t1": t1}
+
+
+def _rule_table(src: pd.DataFrame, slice_tab):
+    """THE COVERAGE RULE's table: `src` itself when nothing is sliced; else `src`'s rule columns
+    (RULE_TABLE_COLS) followed by the slice rows as virtual samples (SLICE_COLS name their file and
+    window; NaN on the file rows). The first len(src) rows are `src`'s, in order."""
+    if slice_tab is None or not len(slice_tab):
+        return src
+    cols = [c for c in RULE_TABLE_COLS if c in src.columns]
+    a = src[cols].reset_index(drop=True)
+    for c in SLICE_COLS:
+        a[c] = np.nan if c != "parent_sample_item_id" else None
+    b = slice_tab.reindex(columns=cols + list(SLICE_COLS)).reset_index(drop=True)
+    if "datetime_utc" in cols:
+        b["datetime_utc"] = pd.to_datetime(b["datetime_utc"], utc=True)
+        a["datetime_utc"] = pd.to_datetime(a["datetime_utc"], utc=True)
+    out = pd.concat([a, b], ignore_index=True)
+    out.attrs = {}
+    return out
+
+
+def _file_episode_stage(esel, selection: dict, stage_ids: dict, tab_dir: str) -> tuple[list, int]:
+    """File the episode stage's record (the batch's and the pool's alike): tables/episodes.csv,
+    selection['episodes'] (the episodes without their unit lists and per-sample counts) and
+    stage_ids['episodes']. Returns (the files whose episodic rows are flagged, the files added)."""
+    emeta = dict(esel.attrs.get("selection", {}))
+    flag_files = list(esel.attrs.get("flag_files") or [])
+    SS.episodes_table(emeta).to_csv(os.path.join(tab_dir, "episodes.csv"), index=False)
+    emeta["episodes"] = [{k: v for k, v in e.items() if k not in ("bins", "n_bright")}
+                         for e in emeta.get("episodes") or []]
+    selection["episodes"] = emeta
+    stage_ids["episodes"] = [str(s_) for s_ in esel["sample_item_id"]]
+    return flag_files, int(len(esel))
+
+
+def _hc0_read(series, units, sn, rp, prof, klass, min_sn, *, per_peak: bool, trace_first: bool,
+              log=print) -> tuple:
+    """S1 (batch/halclusters.py): the HC0 table of an Orbitrap batch read from its per-peak series over the
+    coverage rule's bright units (the reagent library's lines left out), installed as the worker state
+    (halclusters.set_table: the (b) dispatch list). Returns (the table without the reads no later stage needs,
+    batch_summary['halclusters']); (None, None) on a TOF or a trace-first batch, where nothing runs or is
+    written. An HC0 read that fails never fails the batch: the record names the error, no table."""
+    if trace_first or klass != "orbitrap":
+        return None, None
+    why = ("no per-peak series" if not per_peak or series is None or units is None
+           else "no width model" if rp is None
+           else "the series carries no signal_to_noise" if "signal_to_noise" not in series.columns else None)
+    if why is not None:
+        log(f"[halclusters] S1 skipped: {why}")
+        return None, {**_HC.summary(None), "skipped": why}
+    try:
+        lines = _HC.unit_lines(units, _HC.float_column(series, "mz"), _HC.float_column(series, "height"), sn, min_sn)
+        table = _HC.build_table(series, lines["unit_mz"].to_numpy(dtype=float), resolution=rp.as_dict(),
+                                charge=-1 if getattr(prof, "polarity", "+") == "-" else 1,
+                                reagent_mz=_HC.reagent_line_mz(prof), spacing=_HC.v4_spacing(prof))
+        if len(table.lines):
+            um = dict(zip(lines["unit_mz"].round(9), lines["unit"]))
+            table.lines["unit"] = [um.get(round(float(m_), 9), "") for m_ in table.lines["mz"]]
+        _HC.set_table(table)
+        rec = _HC.summary(table)
+        log(f"[halclusters] S1: {rec['lines']} line(s) of {len(lines)} bright unit(s); required "
+            + ", ".join(f"{k} {v}" for k, v in rec["required"].items())
+            + f"; {rec['sp2_lines']} SP2 line(s), {rec['v4_pairs']} V4 pair(s); targets before R4 "
+              f"{rec['targets_before_R4']}, dispatched {rec['dispatched']}")
+        return table.slim(), rec
+    except Exception as e:  # noqa: BLE001 -- the HC0 read never fails a batch
+        _HC.clear_table()
+        log(f"[halclusters] WARNING the HC0 read did not run: {type(e).__name__}: {e}")
+        return None, {**_HC.summary(None), "error": f"{type(e).__name__}: {e}"}
+
+
+@_clears_hc0_state
+@_clears_batch_snr_verdict
 def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         reagent: str = "auto", context: str | None = None,
         k_min: int = SS.K_MIN, k_max: int = SS.K_MAX, min_gain: float = SS.MIN_GAIN,
@@ -2431,19 +3751,25 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         out_dir: str, tol_ppm: float = DEFAULT_TOL_PPM,
         sample_ids: list | None = None, selection_meta: dict | None = None,
         residual: bool = SS.RESIDUAL_DEFAULT,
-        residual_min_x_edge: float = SS.RESIDUAL_MIN_X_EDGE,
+        bright_sn: float = SS.BRIGHT_SN,
         residual_min_cps: float | None = None,
-        residual_k_max: int = SS.RESIDUAL_K_MAX,
+        residual_k_max: int | None = SS.RESIDUAL_K_MAX,
         residual_frac_of_max: float = SS.RESIDUAL_FRAC_OF_MAX,
-        episodes: bool = SS.EPISODE_DEFAULT, episode_min_x_edge: float = SS.EPISODE_MIN_X_EDGE,
+        episodes: bool = SS.EPISODE_DEFAULT,
         k_episode_max: int | None = SS.K_EPISODE_MAX, episode_evidence: str = _EE.MODE,
+        episode_groups: dict | None = None, k_episode_group_max: int | None = SS.K_EPISODE_GROUP_MAX,
+        episode_scope: str = SS.POOL_EPISODE_SCOPE, episode_targeted: bool = True,
+        slice_above: float = _SLC.SLICE_ABOVE_MIN, slice_min: float = _SLC.SLICE_MIN,
+        refresh_slice_cache: bool = False, targeted: bool = TARGETED_DEFAULT,
         ts_peaks=None, amine_r_min: float = 0.6,
         n_jobs: int | None = None, rolling_centre: bool = False,
         trace_first: bool = False, resolving_power=None, trace_episodes: bool = False,
         corroborate=None, mass_axis: str = "auto", mass_axis_hold: str | None = None,
+        cross_set_strict: bool = False, cross_set_strict_scope: str | None = None,
         axis_fingerprints: str = "auto", axis_fingerprint_dir: str | None = None,
         isotopologue_rows: bool = True, lists=None,
-        log=print, **assign_kw) -> dict:
+        evidence_topup: bool = False, evidence_topup_tof: bool = False, topup_memory_reader="auto",
+        gate_area=None, trace_label_order: str = "files", log=print, **assign_kw) -> dict:
     """Assign the presence-cover subset of a batch and combine, keeping per-file
     ledgers. Provide EITHER `peaks` (a batch peak/sample table) OR `batch` (a
     batch id or name -- exact id > exact name > unique substring, an ambiguous
@@ -2461,27 +3787,77 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     ones (`ReagentProfile.side_channels`; the uronium profile's [M+NH4]+) unless
     `cfg.side_channels` is already set (a `--side-channels` choice, () = closed);
     batch_summary records the requested set and what the files opened.
-    Extra kwargs pass through to assign.run. Writes (see paths.RunPaths): merged_ledger.csv +
+    `trace_label_order` ('files' | 'vote'; timeseries.collapse_trace_labels): which label keeps a
+    trace where several merged rows land on one; batch_summary['traces']['trace_label_order'] is
+    the order that ran, batch_summary['trace_label_order'] the order asked for. Extra kwargs pass
+    through to assign.run. Writes (see paths.RunPaths): merged_ledger.csv +
     batch_summary.json at the run root, per_file/<sid>_ledger.csv, and
     tables/{selected_samples,jitter}.csv.
 
+    THE COVERAGE RULE (sampling.py module note): every unit (observable, else
+    6 ppm bin) that reaches S/N `bright_sn` (sampling.BRIGHT_SN, 5; the line scorer's S/N,
+    sampling.brightness) in any spectrum is HELD -- bright in an assigned spectrum -- or named
+    with the reason it is not. batch_summary['selection']['rule'] records the universe by class
+    (persistent / episode / single spectrum), what each stage holds, the not-held units with
+    their reasons (tables/rule_not_held.csv) and an estimate of the extra spectra and wall time
+    holding them would take.
+
     `residual` (default `sampling.RESIDUAL_DEFAULT`) runs the residual stage
-    after the cover's merge (module note): the universe bins in no assigned
-    file, unexplained by the stamp and reaching `residual_min_x_edge` x their
-    sample's noise edge somewhere (never below the run's own gate multiple;
-    `residual_min_cps` is an absolute floor instead) are covered by at most
-    `residual_k_max` more samples, each counting for a bin only where the bin
-    stands at >= `residual_frac_of_max` of its maximum and above that file's
-    admission gate. Those files go through the same per-file path, and the
-    merge + stamp are redone once over everything. Needs `ts_peaks`; the
-    pooled path (`sample_ids=`) gets the extra picks back as
-    `residual_samples` to append to its own selection table.
+    after the cover's merge (module note): the bright units held by no assigned
+    file (cover + episodes), unexplained by the stamp, not confirmed sidelobes
+    (and at or above `residual_min_cps` at their maximum when that absolute
+    floor is given) are each covered in a spectrum where they are bright -- at
+    S/N >= `bright_sn`, >= `residual_frac_of_max` of their maximum S/N, and
+    above that file's admission gate. `residual_k_max` (default None) is an
+    optional safety cap, flagged when it binds. Those files go through the
+    same per-file path, and the merge + stamp are redone once over everything.
+    Needs `ts_peaks`; the pooled path (`sample_ids=`) gets the extra picks
+    back as `residual_samples` to append to its own selection table.
+
+    `slice_above` / `slice_min` (minutes; batch/slices.py; defaults
+    60 / 30, 0 = off; needs the roster's file lengths `t0` / `t1`): a file of the roster
+    longer than `slice_above` is read as `slice_min` time slices
+    (io_mascope.fetch_slice_peaks; `refresh_slice_cache` discards its caches)
+    and the slices join the RULE's table as virtual samples BESIDE the file
+    average (never replacing it; the cover and the episode stage read the
+    averages only). A slice's brightness follows its file's S/N verdict
+    (sampling.brightness). A slice the residual stage selects is assigned
+    from its own peak table (assign.run(peaks=), scored at its file's
+    snapshot) and its per-file ledger rows carry `parent_sample_item_id`,
+    `slice_t0`, `slice_t1`; batch_summary['selection']['slices'] records the
+    plan and the fetch.
+
+    `targeted` (default TARGETED_DEFAULT, True; assignment/targeted.py): the extra
+    picks -- the episode stage's files, the residual stage's files and selected time slices --
+    are TARGETED runs (assign.run(target_windows=)): each searches only the units it newly
+    holds (sampling.pick_targets, in pick order; an episode file also its episode's units), with
+    their isotope envelopes and channel partners, every peak of the file still visible to the
+    scoring, isotope and competitor tests; the cover's files stay full runs. Their per-file
+    ledgers carry `targeted` (and 'unsearched' rows outside the search), the merged rows
+    `n_files_searched` / `n_files_targeted` (align's `searched`: a targeted file's silence about
+    an ion it never searched is no evidence against it), and
+    batch_summary['selection']['targeted'] records per pick its targets, windows, searched rows
+    and (in `wall`) its wall time. targeted=False assigns every pick in full. Cover path and
+    pooled path; trace-first assigns its residual picks in full.
+    `evidence_topup` (default False here; `peaky pool` on, `peaky batch` off: batch/topup.py
+    POOL_DEFAULT / BATCH_DEFAULT) runs THE EVIDENCE TOP-UP stage after the residual stage: every
+    merged line whose frozen level test (levels.context.NMIN_FILES testable files, on the committed
+    reading and on its engine-alternative competitors) is short of files is searched, targeted, in
+    the pool files where that line is brightest, in the order of its own stamped S/N, until the test
+    has its files or no file holds it; rounds until no short line has a file left. A targeted file
+    already run is re-run on its new targets only and spliced (its old scope rows stand). Off on a
+    trace-first run, without the residual stage, without a stamped series or a width model, and on a
+    TOF unless `evidence_topup_tof` (and the batch has a fitted axis): the record says why. Its top-up
+    runs are targeted even under targeted=False. `topup_memory_reader` ("auto" = the cgroup's) feeds
+    the crash guard (topup.MemoryGuard); None = no guard. Records: tables/evidence_topup.csv (with the
+    post-level audit), batch_summary['selection']['evidence_topup'], n_files_by_stage['topup'],
+    selected_samples role 'topup' with `topup_lines`, `topup_samples` / `topup_reruns` returned.
 
     `episodes` (default `sampling.EPISODE_DEFAULT`) runs the episode stage
     right after the cover (sampling.py, THE EPISODE STAGE, THE COVERAGE RULE):
-    every episodic bin peaking at >= `episode_min_x_edge` (5) x its sample's
-    noise edge gets its peak spectrum, and its episode its peak file and up to
-    two neighbours -- no budget (a coverage guarantee, not a cost bound);
+    every episodic unit peaking at S/N >= `bright_sn` gets its peak spectrum,
+    and its episode its peak file and up to two neighbours -- no budget (a
+    coverage guarantee, not a cost bound);
     `episode_evidence` (episode_evidence.MODES; default 'promote-only') is what an episodic
     reading in <= 3 files the vote made Assigned becomes when its episode's own evidence
     fails (docs/MERGE.md step 6g): under 'measured' it is Candidate only when a measurement
@@ -2491,7 +3867,17 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     batch_summary['selection']['episodes'] and tables/episodes.csv, and the rows
     of an episode's files on an episodic bin carry `episode = True` in the
     per-file ledgers (the column is written only when the batch has such a file).
-    Cover path only: the `sample_ids=` (pooled) and trace-first paths skip it.
+    Cover path only: the `sample_ids=` and trace-first paths skip it -- except the
+    POOLED episode stage: with `sample_ids=` (the pool's cover), `episodes` and
+    `episode_groups` = {sample id -> its group} the stage runs on the pool
+    (sampling.pool_episode_universe, `episode_scope` 'group' / 'pool' / 'both';
+    select_episode_samples with `k_episode_max` the pool's total cap and
+    `k_episode_group_max` the per-group cap); its picks are assigned, targeted and
+    flagged as a batch's episode picks and handed back as `episode_samples` (role
+    'episode') for the caller's selection table. `episode_groups=None` (the default)
+    leaves the `sample_ids=` path as it was. `episode_targeted=False` assigns the
+    episode picks in full (no target spans) on either path; True (the default) is
+    the batch's targeted run.
 
     `corroborate`: run dirs / ledger CSVs (or a ready set of neutral formulas)
     whose neutrals corroborate this run -- the other reagent channel, or the
@@ -2502,6 +3888,37 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     source levelled once with no partners), which never unlocks an evidence
     level but, as a route, can anchor the series exclusion that lifts a pair out
     of 5a.
+    `cross_set_strict` (--cross-set-strict, off by default) only NARROWS the
+    default cross set: a TOF-class `corroborate` run dir counts a neutral only
+    when the default rule holds it AND it has a fact of its own on a merged
+    row the run holds Assigned (never one at the merged level 5b): an in-band
+    line of an element the neutral carries that is the neutral's -- the
+    neutral holds more than half of the ion's atoms of it, or the line
+    substitutes more of its atoms than the reagent adduct supplies (the
+    reagent's own halogen line on an adduct never is one) -- or a
+    curated-list identity of the merged row (a reflist: / registry: entry of
+    its context column, the pair not refuted at 5b; a
+    per-file private level never counts, and the curated identity never adds a
+    neutral the default rule lacks); the run's own vote is unchanged.
+    `cross_set_strict_scope` (--cross-set-strict-scope; None = "row"; valid only
+    with the switch): "row" -- the merged row that carries the line must itself
+    be Assigned; "neutral" -- the line may sit on any pair of a neutral held
+    Assigned on some adduct. When on, batch_summary['evidence_levels']['cross_set_strict']
+    records the scope, the members (neutral, partner adduct, partner tier, fact;
+    `n_members` records per source, `n_member_neutrals` distinct neutrals),
+    the neutrals the default set holds and the final strict set leaves out
+    (`dropped`, `n_dropped` / `n_dropped_neutrals`: source, neutral, partner
+    adduct(s), reason; a neutral another source keeps is never listed), the
+    sources it could not class (`unclassed_sources`: no width model, an
+    Orbitrap class, no per-file ledger with a role column; with the rule that
+    read each and the neutrals it gave), those neutrals by name
+    (`members_not_judged`, `n_not_judged_neutrals`) and the list roles each
+    judged source was read with (`list_roles_used`: the partner's recorded
+    roles or the roles in force). Refused without any `corroborate` source,
+    and -- at the start, before any work -- when a TOF-class `corroborate`
+    run dir has a merged ledger that is missing, empty or lacks a column the
+    rule reads, or a damaged list-roles record
+    (`evidence.cross_strict_source_problem`).
     The evidence level of the merged ledger is computed on the POOLED per-file
     ledgers (cover + residual files as one source, every file-count minimum 3;
     `evidence.level_batch`) and stamped on the merged ledger by
@@ -2574,8 +3991,29 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     from peaky.assignment import assign as A
     from peaky.assignment import evidence as EV
     from peaky.batch import timeseries as _TSN
+    if trace_label_order not in _TSN.TRACE_LABEL_ORDERS:
+        raise ValueError(f"trace_label_order {trace_label_order!r}: one of {_TSN.TRACE_LABEL_ORDERS}")
     from peaky.io import io_mascope as IO
 
+    _HC.check_switches()                       # a bad halogen-cluster switch value stops here, before any work
+    from peaky.assignment.levels import universe as _UV
+    _UV.check_env_options()                    # a refused $PEAKY_LEVEL_OPTIONS stops here, before any work
+    if cross_set_strict and (corroborate is None or not len(corroborate)):
+        # the switch reads --corroborate sources only: without one it would decide nothing, so it is refused
+        raise ValueError("cross_set_strict needs --corroborate sources: with none the switch decides nothing "
+                         "(peaky pool takes no --corroborate)")
+    if cross_set_strict_scope is not None and not cross_set_strict:
+        raise ValueError("cross_set_strict_scope is valid only with cross_set_strict (--cross-set-strict)")
+    if cross_set_strict_scope is not None and cross_set_strict_scope not in EV.CROSS_STRICT_SCOPES:
+        raise ValueError(f"cross_set_strict_scope must be one of {EV.CROSS_STRICT_SCOPES}, "
+                         f"got {cross_set_strict_scope!r}")
+    strict_scope = cross_set_strict_scope or EV.CROSS_STRICT_SCOPE_DEFAULT
+    if cross_set_strict and not isinstance(corroborate, (set, frozenset)):
+        # a TOF partner whose merged ledger or list-roles record cannot be read is refused here, before any work
+        for _src in corroborate:
+            _problem = EV.cross_strict_source_problem(_src)
+            if _problem:
+                raise ValueError(_problem)
     if mass_axis not in MASS_AXIS_MODES:      # before any server call or folder
         raise ValueError(f"mass_axis must be one of {MASS_AXIS_MODES}, got {mass_axis!r}")
     if axis_fingerprints not in AXIS_FINGERPRINT_MODES:
@@ -2586,6 +4024,12 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # targets claim (selection, the amine gate, sidelobe flagging and the
     # _batch_ts.parquet this writes). No-op on an already-collapsed frame.
     ts_peaks = _TSN.collapse_peak_matches(ts_peaks, log=log)
+    # every stage reads the series WITHOUT its attrs (a loader's run record; see
+    # `_series_without_attrs`): a shallow copy, the caller's frame untouched. They go
+    # back only where they reach bytes (`_series_with_attrs`, below). A per-peak
+    # `peaks` (the pooled path hands the series in as both) is read the same way.
+    ts_peaks, ts_attrs = _series_without_attrs(ts_peaks)
+    peaks = _series_without_attrs(peaks)[0]
     out_dir = os.path.expanduser(out_dir)
     TAB = PT.run_paths(out_dir).ensure().tables    # .csv tables -> tables/
     pfdir = os.path.join(out_dir, "per_file")
@@ -2626,9 +4070,11 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     assign_kw["cfg"] = cfg
     selection = dict(selection_meta or {})
     sel = None                 # our own cover table (None on the sample_ids= path)
+    _sel_table = None          # ... as written with the residual picks (the evidence top-up appends to it)
     episode_univ = None        # the episode stage's universe (sampling.episode_universe), when it ran
     episode_flag_files: list = []   # the files whose episodic rows carry `episode = True`
     n_episode_files = None     # files the episode stage added (None: the stage did not run)
+    pool_episode_sel = None    # the pooled episode stage's picks (episode_groups=), handed back as `episode_samples`
     trace_sample = None
     # The peak-width model, resolved ONCE for the batch (chem.resolution) and
     # handed to every per-file run: it sizes trace-first's dedup cell and, on
@@ -2647,6 +4093,21 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # Orbitrap-class, and carried to every file by the cfg (workers included)
     cfg.instrument_class = _axis_class(_instrument_of(rp)[0], _roster_class(peaks))
     log(f"[assign_batch] instrument class: {cfg.instrument_class or 'unknown (class-gated stages off)'}")
+    if gate_area is not None:
+        # P: the pool's area store follows cfg.instrument_class (above): the width model's measured class, a TOF
+        # roster winning over it, the roster the fallback when no width model is measured. An Orbitrap class keeps
+        # the store and its deferred fingerprint is taken now (seal). Any other class -- or no series to align it
+        # with (ts_peaks None: only a direct caller; the pooled pipeline always hands the series with the store) --
+        # releases it here, before any merge: no fingerprint, no gate frame, no gate; the run is the run without a
+        # store.
+        if cfg.instrument_class == "orbitrap" and ts_peaks is not None:
+            gate_area.seal()
+        else:
+            gate_area.release()
+            why = ("no time series to align it with (ts_peaks=None)" if cfg.instrument_class == "orbitrap" else
+                   f"batch class {cfg.instrument_class or 'unknown'} (the pool gate reads an Orbitrap-class batch only)")
+            log(f"[isotopologue] pool area store released: {why}")
+            gate_area = None
     # The batch's m/z axis (see the docstring's `mass_axis`), measured and, on an
     # axis error, corrected HERE -- before the cover is picked and before any
     # file's peak table is read, so every stage sees one axis.
@@ -2654,7 +4115,15 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     axis_ids = ([str(s) for s in ts_peaks["sample_item_id"].unique()]
                 if ts_peaks is not None and "sample_item_id" in ts_peaks.columns else [])
     IO.clear_axis_correction(axis_ids)     # this run's samples only (a thread may run another)
+    # no stale batch S/N verdict judges this run's files (one is registered below when the batch has
+    # one); the ids of whichever table the brightness reads -- the time series, else a per-peak `peaks`
+    _snr_tab = ts_peaks if ts_peaks is not None else peaks
+    IO.clear_batch_snr_verdict(sorted({str(s) for s in _snr_tab["sample_item_id"].unique()})
+                               if _snr_tab is not None and "sample_item_id" in getattr(_snr_tab, "columns", [])
+                               else [])
     axis_args = None          # (sample ids, wave record) for the spawned workers
+    batch_snr_args = None     # (sample ids, the batch's banded S/N verdict) for the spawned workers
+    tof_axis_table = None     # batch.tofaxis' probe table (a TOF): the same-air registration refits on it
     if mass_axis == "off":
         axis_info = {"applied": False, "verdict": None, "skipped": "--mass-axis off"}
     elif trace_first:
@@ -2681,9 +4150,31 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
             ts_peaks, prof.name, axis_klass,
             hold=hold, mode=mass_axis, polarity=prof.polarity,
             reagent_elements=axis_reagent_elements(prof.adducts), log=log,
-            frame=frame, frame_record=frame_record)
+            frame=frame, frame_record=frame_record,
+            context=_axis_context(context, log, reagent_profile=assign_kw.get("reagent_profile") or prof.name,
+                                  adducts=assign_kw.get("adducts") or list(prof.adducts)))
+        _TA.attach_extrap(axis_info)          # a fitted TOF axis records its measured extrapolation term E(d)
         if axis_table is not None:
             axis_table.to_csv(os.path.join(TAB, "mass_axis.csv"), index=False)
+        tof_axis_table = axis_info.pop("_tof_axis_table", None)
+        if tof_axis_table is not None and len(tof_axis_table):
+            tof_axis_table.to_csv(os.path.join(TAB, "tof_axis.csv"), index=False)
+        selfcal_table = axis_info.pop("_tof_selfcal_table", None)
+        if selfcal_table is not None and len(selfcal_table):
+            selfcal_table.to_csv(os.path.join(TAB, "tof_selfcal.csv"), index=False)
+        cfg.axis_trend_owner = _axis_trend_owner(axis_info)
+        if cfg.axis_trend_owner:
+            log(f"[mass-axis] the applied {cfg.axis_trend_owner} carries the m/z-dependent centre: no file fits a "
+                "mass trend of its own on top of it (passes.calibrate)")
+        carry = (axis_info.get("tof_axis") or {}).get("carryover")
+        if carry and carry.get("readings"):
+            # the other reagent's clusters the probe located in THIS batch's spectra: every file's pass 0 commits
+            # them on their channel, which no organic pass opens (PassConfig.carried_*)
+            cfg.carried_channels = (str(carry["adduct"]),)
+            cfg.carried_readings = tuple(tuple(str(x) for x in r) for r in carry["readings"])
+            log(f"[tof-axis] pass 0 reads {carry['adduct']} for the "
+                f"{len(cfg.carried_readings)} located {carry['reagent']} cluster(s): "
+                + ", ".join(r[0] for r in cfg.carried_readings))
         locks_table = axis_info.pop("_locks_table", None)
         if locks_table is not None and len(locks_table):
             locks_table.to_csv(os.path.join(TAB, "mass_axis_locks.csv"), index=False)
@@ -2694,6 +4185,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
             axis_args = (axis_ids, axis_info["wave"])
             IO.set_axis_correction(*axis_args)
     axis_info = {"mode": mass_axis, **axis_info}
+    tof_error_rec = _tof_error_model(cfg, ts_peaks, axis_info, tof_axis_table, rp, log)
     if trace_first:
         # TRACE-FIRST: no files are selected -- the batch's persistent ions are
         # built as traces, centred, gated and handed to the engine as ONE
@@ -2716,6 +4208,38 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
             f"seeds + {selection['n_satellites']} satellite positions) from {selection['n_spectra']} "
             f"spectra -> one synthetic sample")
         log("[phase] assign")
+    # The width model the SELECTION groups its universe by (cover, episode and residual
+    # stages; sampling module note, OBSERVABLES): the measured one when it passes the
+    # plausibility guard, else None -- the tol_ppm bins, flagged. The per-file runs keep `rp`.
+    rp_sel, width_rec = _selection_width_model(
+        rp, ts_peaks if ts_peaks is not None else peaks, cfg.instrument_class, log, tol_ppm=tol_ppm)
+    # THE COVERAGE RULE's table (sampling module note): the batch's per-peak table -- every row's
+    # brightness (the line scorer's S/N) and its unit, once. Long files' slices join it later, once
+    # the cover and the episode stage have picked and only when the residual stage will run
+    # (`_slices_for_batch`, after the gate is resolved below): the cover and the episodes read the
+    # file averages only.
+    _bsrc = ts_peaks if ts_peaks is not None else peaks
+    _per_peak = _bsrc is not None and SS.is_per_peak(_bsrc) and "sample_item_id" in _bsrc.columns
+    selection_slices = None
+    slice_tab = None
+    virtual_tables: dict = {}      # a selected slice -> its assign.run kwargs (_slice_assignment)
+    # the sample ids each selection stage added, in order (THE COVERAGE RULE's record)
+    stage_ids: dict = {"cover": [str(s_) for s_ in sample_ids]} if sample_ids is not None else {}
+    s_per_spectrum_job = None      # the cover's measured wall per spectrum per job (the rule's estimate)
+    rule_src, rule_sn, _brec, units_src, rule_units = None, None, None, None, None
+    if _per_peak:
+        rule_src = _bsrc
+        _rsn, _brec = SS.brightness(_bsrc)
+        rule_sn = _rsn.to_numpy(dtype=float)
+        units_src = rule_units = SS.unit_ids(_bsrc, tol_ppm=tol_ppm, resolution=rp_sel)
+        del _rsn
+    # S1, the HC0 read (batch/halclusters.py): the whole-cluster halogen / S / Si read of every bright
+    # unit of an Orbitrap batch, its nulls, the routes and the (b) dispatch list -- the worker state
+    # the per-file runs read (halclusters.set_table) and batch_summary['halclusters']. Never on a TOF
+    # or a trace-first batch; no server call; one read whatever --jobs
+    _HC.clear_table()
+    hc_table, hc_summary = _hc0_read(_bsrc, units_src, rule_sn, rp, prof, cfg.instrument_class, bright_sn,
+                                     per_peak=_per_peak, trace_first=trace_sample is not None, log=log)
     if sample_ids is None:
         # greedy presence set-cover over the batch's m/z bins. Needs the per-PEAK
         # table: the pipeline passes it as ts_peaks; `peaks` may already be one.
@@ -2728,30 +4252,33 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
             raise ValueError("sample selection needs the per-peak batch table "
                              "(mz + height per peak): pass ts_peaks= (the batch "
                              "time series) or a per-peak peaks=")
+        # the universe's unit: OBSERVABLES when the batch's peak-width model was
+        # measured above and passes the plausibility guard (sampling module note,
+        # OBSERVABLES), else the tol_ppm bins
         sel = SS.select_cover_samples(src, k_min=k_min, k_max=k_max,
                                       min_gain=min_gain, min_prevalence=min_prevalence,
-                                      tol_ppm=tol_ppm)      # = the merge's tolerance
+                                      tol_ppm=tol_ppm,      # = the merge's tolerance
+                                      resolution=rp_sel,
+                                      units=units_src if src is _bsrc else None)
         selection = dict(sel.attrs.get("selection", {}))
         sample_ids = sel["sample_item_id"].tolist()
+        stage_ids = {"cover": [str(s_) for s_ in sample_ids]}
         log(f"[assign_batch] {SS.describe(selection)}")
         _warn = SS.k_max_warning(selection)
         if _warn:
             log(f"[assign_batch] WARNING: {_warn}")
         if episodes:
             # THE EPISODE STAGE (sampling.py): THE COVERAGE RULE -- every episodic
-            # bin peaking at >= episode_min_x_edge x its sample's edge gets its peak
-            # spectrum (and its episode's, + neighbours); no budget, outside the
-            # cover's stop rule; k_episode_max is an optional safety cap
-            episode_univ = SS.episode_universe(src, tol_ppm=tol_ppm, min_x_edge=episode_min_x_edge)
+            # unit peaking at S/N >= bright_sn gets its peak spectrum (and its
+            # episode's, + neighbours); no budget, outside the cover's stop rule;
+            # k_episode_max is an optional safety cap. The file averages only.
+            _same = src is _bsrc and rule_sn is not None
+            episode_univ = SS.episode_universe(src, tol_ppm=tol_ppm, min_sn=bright_sn, resolution=rp_sel,
+                                               brightness=rule_sn[:len(src)] if _same else None,
+                                               units=units_src if _same else None)
             esel = SS.select_episode_samples(src, episode_univ, assigned=sample_ids,
                                              k_max=k_episode_max)
-            emeta = dict(esel.attrs.get("selection", {}))
-            episode_flag_files = list(esel.attrs.get("flag_files") or [])
-            SS.episodes_table(emeta).to_csv(os.path.join(TAB, "episodes.csv"), index=False)
-            emeta["episodes"] = [{k: v for k, v in e.items() if k not in ("bins", "n_bright")}
-                                 for e in emeta.get("episodes") or []]
-            selection["episodes"] = emeta
-            n_episode_files = int(len(esel))
+            episode_flag_files, n_episode_files = _file_episode_stage(esel, selection, stage_ids, TAB)
             if len(esel):
                 esel = esel.copy()
                 esel.attrs = {}
@@ -2763,12 +4290,59 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                 sel = pd.concat([sel, esel], ignore_index=True)
                 sel.attrs = _sel_attrs
                 sample_ids = sample_ids + esel["sample_item_id"].tolist()
-            log(f"[assign_batch] {SS.describe_episodes(emeta)}")
-            _warn = SS.episode_budget_warning(emeta)
+            log(f"[assign_batch] {SS.describe_episodes(selection['episodes'])}")
+            _warn = SS.episode_budget_warning(selection["episodes"])
             if _warn:
                 log(f"[assign_batch] WARNING: {_warn}")
         sel.to_csv(os.path.join(TAB, "selected_samples.csv"), index=False)
         log("[phase] assign")     # cover picked; everything past here is the run
+    elif episodes and episode_groups is not None and trace_sample is None and _per_peak:
+        # THE POOLED EPISODE STAGE (sampling module note): the pool's cover came in as sample_ids;
+        # each group's episodes (its own universe, as its batch's) and the pool's own, picked by the
+        # batch's rounds with a per-group and a total cap. The picks are this run's episode files,
+        # assigned, targeted and flagged as a batch's are; the caller lists them (`episode_samples`)
+        log("[phase] select")
+        episode_univ = SS.pool_episode_universe(_bsrc, groups=episode_groups, scope=episode_scope,
+                                                tol_ppm=tol_ppm, min_sn=bright_sn, resolution=rp_sel,
+                                                brightness=rule_sn, units=units_src)
+        esel = SS.select_episode_samples(_bsrc, episode_univ, assigned=sample_ids, k_max=k_episode_max,
+                                         group_of=episode_groups, k_group_max=k_episode_group_max)
+        episode_flag_files, n_episode_files = _file_episode_stage(esel, selection, stage_ids, TAB)
+        if len(esel):
+            esel = esel.copy()
+            esel.attrs = {}
+            esel["pick"] = np.arange(len(sample_ids) + 1, len(sample_ids) + 1 + len(esel))
+            esel["episode"] = esel["episode"].astype("Int64")
+            sample_ids = list(sample_ids) + esel["sample_item_id"].tolist()
+            pool_episode_sel = esel
+        log(f"[assign_batch] pooled {SS.describe_episodes(selection['episodes'])}")
+        _warn = SS.episode_budget_warning(selection["episodes"])
+        if _warn:
+            log(f"[assign_batch] WARNING: {_warn}")
+        log("[phase] assign")
+    # the S/N the line scorer would judge each row at (sampling module note, BRIGHTNESS):
+    # recorded on EVERY path -- the cover, trace-first, a pooled run's or a caller's own
+    # sample ids -- whenever the batch's per-peak table is here (computed above, once)
+    if _brec is not None:
+        selection["brightness"] = _brec
+        # the scorer judges a file that cannot judge its own S/N column by the same batch
+        # verdict the brightness read (local_scoring module note, TOO FEW BANDS)
+        if (_brec.get("batch_verdict") or {}).get("source") is not None:
+            batch_snr_args = ([str(s_) for s_ in pd.unique(_bsrc["sample_item_id"])], _brec["batch_verdict"])
+            _register_batch_snr(*batch_snr_args)     # cleared when run exits, by any route
+        log(f"[assign_batch] brightness: {_brec['source']} S/N "
+            f"({_brec['samples_by_source']} samples), {_brec['n_bright']:,} of "
+            f"{_brec['n_rows']:,} rows at >= {SS.BRIGHT_SN:g}"
+            + (f"; {_brec['note']}" if _brec.get("note") else ""))
+    # the guard's record, and the unit each selection stage counted in (honest per stage: a
+    # pooled run's cover is picked on bins before any model exists, its residual stage here)
+    selection["width_model"] = width_rec
+    if rp is not None and not width_rec["trusted"]:
+        selection["width_model_untrusted"] = width_rec["reason"]
+    selection["units"] = {"cover": (selection.get("unit") or "given")
+                          if selection.get("method") != "trace-first" else "trace",
+                          **({"episodes": (selection.get("episodes") or {}).get("unit")}
+                             if "episodes" in selection else {})}
     log(f"[assign_batch] {prof.label} context={context!r}: "
         f"{len(sample_ids)} selected files -> {pfdir}")
 
@@ -2792,11 +4366,31 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # the Orbitrap-class run dirs among the sources also give the evidence
     # scale's other-source partners (below, at the pooled level). The paths are
     # recorded so the run says what corroborated it.
+    cross_members: list = []
+    cross_unclassed: list = []
+    cross_dropped: list = []
+    cross_not_judged: list = []
+    cross_roles: list = []
     if isinstance(corroborate, (set, frozenset)):
         cross_sources, cross = [], {str(x) for x in corroborate}
+        if cross_set_strict:
+            # a ready neutral set (a direct caller) carries no source to class
+            cross_unclassed.append({"source": "<neutral set>", "reason": EV.CROSS_STRICT_UNCLASSED["no_width_model"],
+                                    "reason_code": "no_width_model", "read_by": "default rule",
+                                    "n_neutrals": len(cross)})
+            cross_not_judged.extend({"source": "<neutral set>", "neutral": n, "read_by": "default rule",
+                                     "reason_code": "no_width_model"} for n in sorted(cross))
     else:
         cross_sources = [str(x) for x in (corroborate or [])]
-        cross = EV.vote_cross_neutrals(cross_sources)
+        if cross_set_strict:
+            # --cross-set-strict (only narrows the default set): a TOF partner run counts a neutral the default
+            # rule holds only with a line of its own heavy element or
+            # a curated-list identity of its merged row, on a merged row held Assigned (evidence.vote_cross_neutrals)
+            cross = EV.vote_cross_neutrals(cross_sources, strict=True, members=cross_members,
+                                           unclassed=cross_unclassed, scope=strict_scope, dropped=cross_dropped,
+                                           not_judged=cross_not_judged, roles_used=cross_roles)
+        else:
+            cross = EV.vote_cross_neutrals(cross_sources)
     # the batch's width model -> every per-file `resolvability` stage (never re-measured per file)
     # and the per-file evidence stage's instrument class
     assign_kw["resolving_power"] = rp
@@ -2818,7 +4412,9 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # the pass is fully functional with ts_peaks=None (single-sample runs, or
     # batches whose mass range excludes the reagent ions).
     if ts_peaks is not None:
-        assign_kw.setdefault("ts_peaks", ts_peaks)
+        # with its attrs: the per-file run's replay key digests them (assign.run drops
+        # them on its first line), and the -j transfer parquet is written from this frame
+        assign_kw.setdefault("ts_peaks", _series_with_attrs(ts_peaks, ts_attrs))
     # Admission gate, persistence path: the batch's per-bin occurrence table
     # (fraction of spectra in which each m/z bin holds a peak), computed ONCE
     # from the batch time series and handed to every per-sample run. A peak
@@ -2900,6 +4496,76 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
             x_edge_source = (f"the package default {x_edge:g}x -- 'auto' had nothing to derive "
                              f"from ({_why})")
         log(f"[gate] height cutoff = {x_edge:g}x the sample's noise edge (from {x_edge_source})")
+    # ---- THE COVERAGE RULE's universe, admission and slices (sampling module note) -------------
+    # The per-file runs admit by the batch's bright bar (admission.admit_labels: height OR
+    # brightness OR persistence); the rule reads the SAME function per row, so a unit is held only
+    # where its file's run would search it. Built here, after the gate is resolved and before any
+    # file is assigned (the per-file ledgers carry its `single_spectrum` tag).
+    if getattr(_cfg, "admit_bright_sn", None) is not None:
+        _cfg.admit_bright_sn = float(bright_sn)     # the batch's bright bar (PassConfig(admit_bright_sn=None): off)
+    rule, rule_admit = None, None
+    slices_incomplete = None
+    if _per_peak:
+        _gate_x = float(_cfg.height_cutoff_x_edge_resolved)
+        _gate_abs = _cfg.height_cutoff_cps
+
+        def _admit_rows(tab, sn):
+            gate = SS.file_gate_cps(tab, x_edge=_gate_x, gate_cps=_gate_abs)
+            return SS.admissible_rows(tab, brightness=sn, gate=gate, bright_sn=_cfg.admit_bright_sn,
+                                      occurrence_table=_occ, occurrence_threshold=_thr) != ADM.ADMIT_NONE
+
+        rule_admit = _admit_rows(rule_src, rule_sn)
+        rule = SS.bright_rule(rule_src, brightness=rule_sn, min_sn=bright_sn, tol_ppm=tol_ppm, resolution=rp_sel,
+                              units=rule_units, admissible=rule_admit)
+        # long files' slices (batch/slices.py): only when the residual stage will run, after
+        # the cover and the episode stage, and only the files where a slice could hold a unit their
+        # picks do not (`_slice_candidates`)
+        if residual and ts_peaks is not None and _SLC.enabled(slice_above, slice_min):
+            _picked = [str(s_) for s_ in (sample_ids or [])]
+            selection_slices, slice_tab = _slices_for_batch(
+                client, peaks, slice_above, slice_min, refresh_slice_cache, _per_peak, log,
+                candidates=functools.partial(_slice_candidates, table=rule_src, rule=rule, sn=rule_sn,
+                                             held=rule.held(_picked), bright_sn=float(bright_sn),
+                                             batch_verdict=(_brec or {}).get("batch_verdict")))
+            if selection_slices is not None and selection_slices.get("incomplete"):
+                slices_incomplete = selection_slices["skipped"]
+            if slice_tab is not None:
+                rule_src = _rule_table(_bsrc, slice_tab)
+                _rsn, _brec = SS.brightness(rule_src)
+                rule_sn = _rsn.to_numpy(dtype=float)
+                del _rsn
+                rule_units = SS.unit_ids(rule_src, tol_ppm=tol_ppm, resolution=rp_sel)
+                rule_admit = _admit_rows(rule_src, rule_sn)
+                rule = SS.bright_rule(rule_src, brightness=rule_sn, min_sn=bright_sn, tol_ppm=tol_ppm,
+                                      resolution=rp_sel, units=rule_units, admissible=rule_admit)
+                selection["brightness"] = _brec
+        log(f"[assign_batch] coverage rule: {rule.meta['n_universe']} units bright (S/N >= {float(bright_sn):g}) "
+            f"in {rule.meta['n_spectra']} files"
+            + (f" (+{rule.meta['n_virtual_samples']} time slices)" if rule.meta["n_virtual_samples"] else "")
+            + f"; {int(rule_admit.sum()):,} of {len(rule_admit):,} rows admissible")
+    if selection_slices is not None:
+        selection["slices"] = selection_slices
+    # the units the rule classes single-spectrum: their rows are tagged in every per-file ledger
+    single_peaks = SS.single_spectrum_peaks(rule_src, rule) if rule is not None else {}
+    # TARGETED ASSIGNMENT (assignment/targeted.py): each extra pick's target spans -- the units
+    # it newly holds under THE COVERAGE RULE (sampling.pick_targets, in pick order) -- handed to its
+    # per-file run; an episode file also searches its episode's units (the episode evidence reads a
+    # second episode file's reading of the same ion). Cover files: none (full runs).
+    targeting = bool(targeted) and rule is not None and trace_sample is None
+    target_spans: dict = {}        # sid -> (n, 2) [lo, hi] m/z of its targets
+    target_units: dict = {}        # sid -> (stage, n target units)
+    # `episode_targeted=False` (pool only, --episode-full-search): the episode picks run in full, as cover files
+    if targeting and episode_targeted and stage_ids.get("episodes"):
+        _ep_t = SS.pick_targets(rule, stage_ids["episodes"], before=stage_ids.get("cover", []))
+        _ep_spans = (episode_univ.attrs.get("episodic_spans") or {}) if episode_univ is not None else {}
+        for _sid in stage_ids["episodes"]:
+            _t = _ep_t.get(str(_sid))
+            _a = _TGT._target_array(_t)                             # [lo, hi, lo limit, hi limit]
+            _e = _TGT._target_array(list(_ep_spans.get(str(_sid), ()) or ()))
+            if len(_a) + len(_e):          # a pick with nothing to search stays a full run
+                target_spans[str(_sid)] = np.r_[_a, _e]
+                target_units[str(_sid)] = ("episodes", int(len(_a)), int(len(_e)))
+
     # context-unlock the reference peaklists (contaminants always; chemistry-
     # specific lists when the batch OR DATASET name -- the chemistry often lives
     # only in the latter -- matches) -> selection prior + rescue.
@@ -2915,6 +4581,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         log(f"[assign_batch] reference lists active: {RL.active_versions(reflists_active)} "
             f"(context {sorted(_tags) or 'contaminants-only'})")
     per_file, offsets, per_stats = {}, {}, []
+    merge_ledgers: dict = {}   # sid -> what the batch reads of it (targeted.merge_view; a full file: itself)
     full_ledgers: dict = {}    # sid -> its full ledger as written: the merged-ledger
                                # isotopologue gate's decision is recorded there after
                                # the merge (iso_checks.reconcile_per_file)
@@ -2936,7 +4603,9 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     n_jobs = _resolve_jobs(n_jobs, len(sample_ids))
     ts_path_written: list = []  # the raw-TS parquet the worker pool loads: written once
 
-    residual_scope: list = []      # [sorted residual-bin m/z] once the residual stage runs
+    searched_windows: dict = {}    # sid -> its search windows (a targeted file) or None (a full file)
+    pick_wall: dict = {}           # sid -> the wall time of its per-file run (s)
+    residual_scope: list = []      # [(m/z lo, m/z hi) of the residual units] once the residual stage runs
     scope_counts: dict = {}        # sid -> (kept, total) M0 rows under the trace-first scope
     # the batch-pooled tier calibration (assignment/calpool.py): decided ONCE, the
     # first time a per-file stage returns a file its own core could not calibrate,
@@ -2956,7 +4625,10 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         and days (calfile.choose; lending across reagents only with
         `tier_calibration_lent`; a lent window only when the mass-accuracy transfer
         check passes on `need_ledgers`, the uncalibrated files' own core scatter,
-        calfile.receiving_scatter); the reason it lends nothing is logged once."""
+        calfile.receiving_scatter, or the json carries the forced same-reagent
+        lend, `--tier-calibration-force`: its refusal is then recorded as
+        overridden and the flatness warning logged); the reason it lends nothing
+        is logged once."""
         if file_state["decided"]:
             return file_state["pool"]
         file_state["decided"] = True
@@ -2972,11 +4644,22 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         src_, why_ = _CF.choose(_cal_record, reagent=prof.name, polarity=prof.polarity,
                                 instrument_class=cfg.instrument_class, scan_range=facts["scan_range"],
                                 days=facts["days"], lent_ok=bool(getattr(cfg, "tier_calibration_lent", False)),
-                                recv=recv, detail=det)
+                                recv=recv, detail=det,
+                                **({"force": True, "receiver_pairs": _CF.assigned_pairs(need_ledgers)}
+                                   if _cal_record.get("_force") else {}))
         file_state.update(**{"as": src_, "reason": why_, "facts": facts, "transfer": det or None})
         if src_ is None:
             log(f"[calpool] WARNING: the calibration file is not lent: {why_}")
             return None
+        if det.get("overridden"):
+            # the forced same-reagent lend: the refusal stays in the record, the flatness is a warning only
+            file_state["forced"] = True
+            file_state["flatness"] = _CF.flatness(need_ledgers, sigma=float(_cal_record["width"]["sigma"]),
+                                                  carry=axis_info.get("edge_carry"))
+            log(f"[calpool] WARNING: FORCED ({_CF.FORCE_FLAG}): the transfer check refused and is overridden: "
+                f"{det.get('verdict')}")
+            for line_ in _CF.flatness_text(file_state["flatness"]):
+                log(f"[calpool] {line_}")
         file_state["pool"] = _CF.as_pool(_cal_record, src_, abs_floor_mda=_TP._abs_floor(cfg))
         w_ = _cal_record["width"]
         log(f"[calpool] the calibration file {str(_cal_record.get('_sha256'))[:12]} is read as {src_}: "
@@ -3015,35 +4698,46 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # columns were merged on (see the call): carried as a private column,
         # never written
         own_class = led.pop(_OWN_VOTE_CLASS) if _OWN_VOTE_CLASS in led.columns else None
+        if sid in virtual_tables:
+            # a time slice of a long file (THE COVERAGE RULE): its rows name the file and the window
+            led["parent_sample_item_id"] = virtual_tables[sid]["parent"]
+            led["slice_t0"] = int(virtual_tables[sid]["t0"])
+            led["slice_t1"] = int(virtual_tables[sid]["t1"])
         if episode_flag_files:
             # the episode stage's row flag (sampling.episode_row_flags): on every
             # per-file ledger of a batch with an episode file, True on the rows of
             # an episode's files whose peak is on an episodic bin
             led["episode"] = SS.episode_row_flags(led, sid, episode_univ, episode_flag_files,
                                                   tol_ppm=tol_ppm)
+        if single_peaks:
+            # THE COVERAGE RULE's class on the row (sampling.single_spectrum_row_flags): True on the rows
+            # of a unit bright in one file only (the merge carries it, the unidentified table reads it)
+            led["single_spectrum"] = SS.single_spectrum_row_flags(led, sid, single_peaks)
         led.to_csv(os.path.join(pfdir, f"{sid}_ledger.csv"), index=False)
         full_ledgers[sid] = led
-        level_frames[sid] = EV.trim(led)
-        alias_ties[sid] = _LT.alias_only_ties(led)
+        # a TARGETED file speaks for the batch only on its target units (targeted.merge_view, THE MERGE
+        # SCOPE); a full file's view is its ledger itself
+        mv = merge_ledgers[sid] = _TGT.merge_view(led)
+        level_frames[sid] = EV.trim(mv)
+        alias_ties[sid] = _LT.alias_only_ties(mv)
         plaus_audit.extend(plaus)
-        protected_neutrals.update(_protected_neutrals(led))
-        known_pool.extend(known_evidence(led, src=sid))
-        m0 = _m0(led)
+        protected_neutrals.update(_protected_neutrals(mv))
+        known_pool.extend(known_evidence(mv, src=sid))
+        m0 = _m0(mv)
         # the reading's vote class (private to the vote: the decision it has
         # always read, over this file's facts, the --corroborate cross set, the
         # batch's width model and the reagent halogen the file's own run read --
         # the declared channels' (C43), carried back in its stats) -- joined by
         # row before any subset below
+        # (over the FULL ledger on purpose: a scope row's class is read on the file's own facts as its run
+        # returned them, closest to its full run's; only scope rows keep a class, m0 being the view's)
         vc = own_class if own_class is not None else _vote_class(led, stats)
         m0[VOTE_CLASS] = pd.to_numeric(vc.reindex(m0.index), errors="coerce").fillna(0).astype(int)
         if stage == STAGE_RESIDUAL and trace_sample is not None and residual_scope:
-            bmz = residual_scope[0]
-            pmz = pd.to_numeric(m0["mz"], errors="coerce").to_numpy(dtype=float)
-            j = np.searchsorted(bmz, pmz)
-            jl = np.clip(j - 1, 0, len(bmz) - 1)
-            jr = np.clip(j, 0, len(bmz) - 1)
-            d = np.minimum(np.abs(bmz[jl] - pmz), np.abs(bmz[jr] - pmz))
-            keep = np.isfinite(pmz) & (d <= np.maximum(pmz * tol_ppm * 1e-6, TR.MZ_FLOOR_DA))
+            # a row is in scope when it is ON a residual unit (its m/z inside the unit's
+            # span over the batch, +- the bin tolerance), not within tol_ppm of the
+            # unit's centroid: an observable is up to one FWHM wide
+            keep = _residual_scope_keep(m0["mz"], residual_scope[0], tol_ppm)
             scope_counts[sid] = (int(keep.sum()), int(len(m0)))
             log(f"[assign_batch]   {sid}: trace-first scope keeps {int(keep.sum())} of "
                 f"{len(m0)} M0 rows (those on a residual bin)")
@@ -3051,7 +4745,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         per_file[sid] = m0
         stages[sid] = stage
         from peaky.batch import timeseries as _TSI
-        identified_aux.append(_TSI.identified_rows(led))
+        identified_aux.append(_TSI.identified_rows(mv))
         try:
             offsets[sid] = IO.estimate_offset(IO.fetch_peaks(client, sid, use_cache=True))
         except Exception:
@@ -3077,7 +4771,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         per_stats.append(st)
         log(f"[assign_batch]   {sid}: offset={offsets[sid]}")
 
-    def _pool_tiers(runs: list) -> None:
+    def _pool_tiers(runs: list, record: bool = True) -> None:
         """The batch-pooled tier calibration over one per-file stage's results
         (`runs`: dicts of sid, ledger, plaus, stats, pool_inputs, in sample_ids
         order), before they are folded: every file whose own core did not
@@ -3091,18 +4785,20 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         uncalibrated file the pool is never built. Every run's `pool_inputs`
         (the tier-time ledger copy) is released here, before the fold."""
         try:
-            _pool_tiers_apply(runs)
+            _pool_tiers_apply(runs, record)
         finally:
             for r in runs:
                 r["pool_inputs"] = None
 
-    def _pool_tiers_apply(runs: list) -> None:
+    def _pool_tiers_apply(runs: list, record: bool = True) -> None:
         from peaky.assignment import calpool as _CP
         from peaky.assignment import ledger as _L
         from peaky.assignment import tiers as _TP
         from peaky.chem import reagents as _RGP
         for r in runs:
-            pool_ledgers[r["sid"]] = r["ledger"]
+            if not record and r["sid"] in pool_ledgers:
+                continue    # an evidence top-up re-run: the file's full ledger and own calibration stay recorded
+            pool_ledgers[r["sid"]] = r["ledger"]   # full, not merge_view: the pooled core is the mass axis, not a reading
             _own = (r["stats"] or {}).get("degeneracy_cal")
             if _own is not None:
                 pool_cals[r["sid"]] = (float(_own["mu"]), float(_own["sigma"]))
@@ -3160,11 +4856,14 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                 # the per-file isotope guard ran on the pooled / lent re-level (calpool.apply_pool step 5)
                 st_["isotope_guard"] = res_p["isotope_guard"]
 
-    def _assign_files(ids: list, stage: str, n_jobs: int) -> None:
+    def _assign_files(ids: list, stage: str, n_jobs: int, *, fold: bool = True):
         """Assign `ids` -- the TAIL of `sample_ids`, which already holds them, so
         the (i/N) progress lines count on through the run whichever stage is on --
         serially or across a process pool, and fold each into the accumulators
-        in id order (`_apply`). The cover stage and the residual stage share it."""
+        in id order (`_apply`). The cover stage and the residual stage share it.
+        The evidence top-up's re-runs (`fold=False`, ids already assigned) get the stage's
+        results back unfolded (after the pooled calibration); their (i/N) lines repeat the last
+        counts (the samples bar stays full)."""
         offset = len(sample_ids) - len(ids)
         # C46: the batch's typical detection edge (the median of its files' own),
         # the footing of the tier pass's counting-detector floor. Set once, from
@@ -3174,11 +4873,15 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # snapshot, no class) never sees the floor: its heights sit on another
         # footing (PassConfig.audit_floor_cps).
         if getattr(cfg, "noise_edge_batch_cps", None) is None:
-            cfg.noise_edge_batch_cps = batch_noise_edge(client, ids)
+            cfg.noise_edge_batch_cps = batch_noise_edge(client, ids, log=log)
             log(f"[assign_batch] batch detection edge (median of {len(ids)} files' own): "
                 f"{cfg.noise_edge_batch_cps if cfg.noise_edge_batch_cps is None else round(cfg.noise_edge_batch_cps, 4)} cps")
         runs: list = []      # the stage's results, folded (_apply) after the pooled calibration
-        if n_jobs <= 1:
+        all_ids, ids = list(ids), [s_ for s_ in ids if s_ not in virtual_tables]
+        n_jobs = min(n_jobs, max(len(ids), 1))
+        if not ids:
+            pass
+        elif n_jobs <= 1:
             for i, sid in enumerate(ids, offset + 1):
                 log(f"[assign_batch] ({i}/{len(sample_ids)}) assigning {sid} ...")
                 # Per-file cfg COPY -- the same isolation the worker pool gets in
@@ -3187,12 +4890,22 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                 # LEAVES A PREVIOUS FIT IN PLACE when this file's backbone is
                 # smaller than cal_min_n -- so one shared object would gate file
                 # N+1's mass z-scores on file N's calibration.
-                kw = dict(assign_kw, cfg=copy.deepcopy(cfg))
-                res = A.run(sid, context=context, log=log, reflists_active=reflists_active,
-                            keep_pool_inputs=_keep_pool_inputs(), **kw)
+                def _attempt(sid=sid):
+                    # built afresh on every attempt: a failed attempt may have mutated its cfg copy
+                    kw = dict(assign_kw, cfg=copy.deepcopy(cfg))
+                    if sid in target_spans:
+                        kw["target_windows"] = target_spans[sid]      # a targeted run (targeted.py)
+                    return A.run(sid, context=context, log=log, reflists_active=reflists_active,
+                                 keep_pool_inputs=_keep_pool_inputs(), **kw)
+                _t0 = time.time()
+                res = _NW.run_file_with_one_retry(_attempt, sid, log=log,
+                                                  reset=IO.sample_state_restorer(sid))
                 runs.append({"sid": sid, "ledger": res["ledger"], "plaus": res.get("plausibility_audit") or [],
                              "stats": dict(res.get("stats", {})), "scoring": res.get("pattern_scoring"),
-                             "pool_inputs": res.pop("pool_inputs", None)})
+                             "pool_inputs": res.pop("pool_inputs", None), "wall_s": round(time.time() - _t0, 1),
+                             "search_windows": res.get("search_windows")})
+                del res
+                _release_heap()     # the file's freed working set back to the system (no object changes)
                 # same line the parallel branch logs per completed future: it is what
                 # advances a progress reader's samples bar (peaky/progress.py)
                 log(f"[assign_batch] ({i}/{len(sample_ids)}) done {sid}")
@@ -3220,9 +4933,9 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                     max_workers=n_jobs, mp_context=_mp.get_context("spawn"),
                     initializer=_worker_init,
                     initargs=(context, reflists_active, base_kw, ts_path,
-                              P.registry_extras(), axis_args)) as ex:
+                              P.registry_extras(), axis_args, batch_snr_args, _HC.state())) as ex:
                 keep = _keep_pool_inputs()
-                futs = {ex.submit(_assign_one, sid, keep): sid for sid in ids}
+                futs = {ex.submit(_assign_one, sid, keep, target_spans.get(sid)): sid for sid in ids}
                 for done, fut in enumerate(as_completed(futs), offset + 1):
                     out = fut.result()
                     results[out["sid"]] = out
@@ -3235,22 +4948,59 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                     log(ln)
                 runs.append({"sid": sid, "ledger": out["ledger"], "plaus": out["plausibility_audit"],
                              "stats": out["stats"], "scoring": out.get("pattern_scoring"),
-                             "pool_inputs": out.pop("pool_inputs", None)})
+                             "pool_inputs": out.pop("pool_inputs", None), "wall_s": out.get("wall_s"),
+                             "search_windows": out.get("search_windows")})
+        # time slices (THE COVERAGE RULE): assigned here, serially, from their own peak table
+        # (assign.run(peaks=): an offline sample, scored at the parent file's snapshot)
+        for sid in [s_ for s_ in all_ids if s_ in virtual_tables]:
+            vt = virtual_tables[sid]
+            i = offset + 1 + all_ids.index(sid)
+            log(f"[assign_batch] ({i}/{len(sample_ids)}) assigning {sid} (time slice of {vt['parent']}, "
+                f"{len(vt['peaks'])} peaks) ...")
+            def _attempt(sid=sid, vt=vt):
+                kw = dict(assign_kw, cfg=copy.deepcopy(cfg))
+                if sid in target_spans:
+                    kw["target_windows"] = target_spans[sid]          # a targeted run (targeted.py)
+                return A.run(sid, context=context, log=log, reflists_active=reflists_active,
+                             keep_pool_inputs=_keep_pool_inputs(), peaks=vt["peaks"], scoring=vt["scoring"], **kw)
+            _t0 = time.time()
+            res = _NW.run_file_with_one_retry(_attempt, sid, log=log, reset=IO.sample_state_restorer(sid))
+            runs.append({"sid": sid, "ledger": res["ledger"], "plaus": res.get("plausibility_audit") or [],
+                         "stats": dict(res.get("stats", {})), "scoring": res.get("pattern_scoring"),
+                         "pool_inputs": res.pop("pool_inputs", None), "wall_s": round(time.time() - _t0, 1),
+                         "search_windows": res.get("search_windows")})
+            log(f"[assign_batch] ({i}/{len(sample_ids)}) done {sid}")
+        runs.sort(key=lambda r: all_ids.index(r["sid"]))
         # the batch-pooled tier calibration for the files that could not calibrate
         # alone (calpool), then the fold, in sample_ids order either path
-        _pool_tiers(runs)
+        _pool_tiers(runs, record=fold)
+        if not fold:
+            return runs
         for r in runs:
+            # what each file searched (align's `searched`: None = the whole file) and its wall time --
+            # a targeted run's wall leaves its stats (wall-clock, kept apart from the reproducible record)
+            searched_windows[r["sid"]] = _TGT.scope_intervals(r["ledger"], fallback=r.get("search_windows"))
+            pick_wall[r["sid"]] = r.get("wall_s")
+            if isinstance((r["stats"] or {}).get("targeted"), dict):
+                r["stats"]["targeted"] = {k: v for k, v in r["stats"]["targeted"].items() if k != "wall_s"}
             _apply(r["sid"], r["ledger"], r["plaus"], r["stats"], stage, r["scoring"])
 
     if trace_sample is not None:
         from peaky.batch import tracefirst as TFT
-        kw = dict(assign_kw, cfg=copy.deepcopy(cfg), occurrence=trace_sample.occurrence)
-        kw["cfg"].trace_sample = True      # batch-mean heights: no same-spectrum stages
-        TFT.engine_settings(kw["cfg"], trace_sample, log=log)
-        log(f"[assign_batch] (1/1) assigning {trace_sample.sample_id} (offline, "
-            f"{len(trace_sample.peaks)} trace peaks) ...")
-        res = A.run(trace_sample.sample_id, context=context, log=log,
-                    reflists_active=reflists_active, peaks=trace_sample.peaks, **kw)
+        _said = []
+
+        def _trace_attempt():
+            kw = dict(assign_kw, cfg=copy.deepcopy(cfg), occurrence=trace_sample.occurrence)
+            kw["cfg"].trace_sample = True      # batch-mean heights: no same-spectrum stages
+            TFT.engine_settings(kw["cfg"], trace_sample, log=log if not _said else (lambda *a: None))
+            if not _said:
+                log(f"[assign_batch] (1/1) assigning {trace_sample.sample_id} (offline, "
+                    f"{len(trace_sample.peaks)} trace peaks) ...")
+                _said.append(True)
+            return A.run(trace_sample.sample_id, context=context, log=log,
+                         reflists_active=reflists_active, peaks=trace_sample.peaks, **kw)
+        res = _NW.run_file_with_one_retry(_trace_attempt, trace_sample.sample_id, log=log,
+                                          reset=IO.sample_state_restorer(trace_sample.sample_id))
         # The vote class is read off the ledger the engine returned, BEFORE the
         # trace columns are merged on: the trace table carries its own
         # `resolvability` / `sep_hwhm`, so after the merge the ledger's columns
@@ -3269,6 +5019,9 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     else:
         _t_cover = time.time()
         _assign_files(list(sample_ids), STAGE_COVER, n_jobs)
+        if sample_ids:
+            # the measured wall per spectrum per job: what THE COVERAGE RULE's estimate costs extra spectra at
+            s_per_spectrum_job = _s_per_spectrum_job(time.time() - _t_cover, n_jobs, len(sample_ids))
         if n_episode_files and isinstance(selection.get("episodes"), dict):
             # information only (no gate): the share of the cover pool's wall the
             # episode files took, the files being alike on average
@@ -3280,16 +5033,21 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     from peaky.assignment import plausibility as PL
     from peaky.batch import timeseries as _TS
     from peaky.batch import reagent_water as _RW
+    from peaky.batch import source_ions as _SI
     _rgk = _RG.reagent_for_adducts(list(prof.adducts or []))
 
     scale = None   # the batch's traces.MassScale, measured at the first merge
     rwater = None  # the reagent-water ladder (batch.reagent_water), measured at the first merge
+    srcions = None  # the source ions + reagent rows' isotope lines (batch.source_ions), with it
 
     # the formulas a curated list stands behind (the pass-0 registry for the
     # batch's polarity / context and the active reference lists): one exempt set
     # for both merged-ledger removal gates, the isotopologue gate and the
     # element-signature removal (passes.curated_formulas)
-    curated = _EE.curated_exempt(context, reflists_active)
+    curated = _batch_curated(context, reflists_active, cfg)
+    # the vote's TOF class rules (align: a replicated heavy line, the reagent
+    # halogen's line pooled) -- the batch's resolved class, as every batch check
+    _vote_tof, _vote_halogen = _vote_class_rules(rp, cfg.instrument_class, prof.adducts)
 
     def _merge() -> dict:
         """align() over EVERY per-file ledger so far, then the merged-level
@@ -3308,7 +5066,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         time series), so that path is the flat-window run exactly; on an Orbitrap
         (0.2-0.3 ppm scatter) both sit on the tolerance floor and nothing moves
         either; a TOF (3-4 ppm) merges at up to 2x the tolerance."""
-        nonlocal scale, rwater
+        nonlocal scale, rwater, srcions
         # the vote-drop recorder (unidentified.DropLog): the merged rows the gates below
         # remove after the vote -- this call's own record, returned with it (the last call is the run's)
         drop_log = _UN.DropLog()
@@ -3321,7 +5079,10 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                      else TR.MassScale(tol_ppm=float(tol_ppm), n_seeds=int(len(seeds))))
             log(f"[scale] {scale.describe()}")
         merged, jitter = align(per_file, tol_ppm=scale.merge_ppm, offsets=offsets,
-                               stages=stages if residual else None)
+                               stages=stages if residual else None, resolution=rp_sel,
+                               searched=searched_windows if any(w is not None for w in searched_windows.values())
+                               else None,
+                               tof=_vote_tof, halogen=_vote_halogen)
         # A persistent ion's cluster with a plume solvent (episode_evidence.read_solvent_clusters;
         # only in a batch with episode files): a merged row at a persistent Assigned ion + the
         # solvent's neutral mass, confined to the spectra where the solvent's own ion is bright, is
@@ -3354,7 +5115,21 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         if rwater is None:
             # the rung test follows the width model: decoys at fixed Da offsets on an
             # Orbitrap, scaled to the line width (gaps allowed, M+1 carbon test) on a TOF
-            rwater = _RW.measure(ts_peaks, prof, tol_ppm=scale.stamp_ppm, log=log, resolution=rp)
+            # a batch carrying the nitrate reagent over (cfg.carried_channels) measures the carried reagent's
+            # water ladder too, and its dimer core as a reagent row (batch.source_ions.CARRIED_WATER_CORES)
+            _carried = "[M+NO3]-" in tuple(getattr(cfg, "carried_channels", ()) or ())
+            _wprof = prof
+            if _carried:
+                import types as _types
+                _wprof = _types.SimpleNamespace(
+                    polarity=getattr(prof, "polarity", "-"),
+                    water_cores=tuple(dict.fromkeys(tuple(getattr(prof, "water_cores", ()) or ())
+                                                    + _SI.CARRIED_WATER_CORES)))
+            rwater = _RW.measure(ts_peaks, _wprof, tol_ppm=scale.stamp_ppm, log=log, resolution=rp)
+            # the source ions the batch shows (O2-., CO3-., HCO3- ...; the carried nitrate's dimer) and the
+            # isotope lines of every reagent row: stamp rows below, nothing removed from the merged ledger
+            srcions = _SI.measure(ts_peaks, prof, tol_ppm=scale.stamp_ppm, resolution=rp, carried=_carried,
+                                  reagent_rows=rwater["rungs"], log=log)
         # after the TOF test a row leaves only when a file carrying its winning reading
         # (jitter) lies in a segment where its rung passed (segment_of; None otherwise)
         _m_before = merged
@@ -3374,11 +5149,12 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                                                    tol_ppm=rwater["tol_ppm"],
                                                    segment_sizes=rwater["segment_sizes"],
                                                    rung_test=rwater.get("rung_test"))
+        merge_gates["source_ions"] = srcions["summary"]
         # Known species, decided ONCE for the batch by the evidence every file
         # pooled (the pass-0 commits and the leads it left on refused claims):
         # what the vote's curated exemption used to do, by evidence instead of
         # by rank, and written on the row either way.
-        merge_gates["known"] = lock_known_species(merged, known_pool, tol_ppm=scale.merge_ppm, log=log)
+        merge_gates["known"] = _lock_known(merged, known_pool, cfg, tol_ppm=scale.merge_ppm, log=log)
         if prof.polarity == "+":
             from peaky.assignment import cleanup
             # Hydrocarbon on an N-cluster channel -> [M+H]+ of the N-heterocycle,
@@ -3421,7 +5197,8 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                                              rolling=rolling_centre, times_by_code=_hours,
                                              log=log)
             tracks = trace_info.pop("tracks", None)
-            trace_info.update(_TS.collapse_trace_labels(merged, tol_ppm=scale.merge_ppm, log=log))
+            trace_info.update(_TS.collapse_trace_labels(merged, tol_ppm=scale.merge_ppm, log=log,
+                                                         label_order=trace_label_order))
             trace_info.update(stamp_tol_ppm=float(stamp_tol),
                               sigma_ppm=round(float(scale.sigma_ppm), 3) if scale.measured else None)
             log(f"[traces] stamping window +-{stamp_tol:g} ppm from the batch's mass scale "
@@ -3445,6 +5222,10 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                     f"({trace_info['stamp_tol_per_trace']['min_ppm']:.2f}-"
                     f"{trace_info['stamp_tol_per_trace']['max_ppm']:.2f}); "
                     f"{len(tracks or {})} rows stamp along a rolling track")
+        if trace_label_order != "vote":
+            # only the 'vote' trace-label order reads the winner's vote keys: the default ledger stays as it was
+            merged = merged.drop(columns=[c for c in _TS.VOTE_ORDER_COLUMNS
+                                          if c.startswith("win_") and c in merged.columns])
         # The isotopologue rows (iso_checks.satellite_rows; Orbitrap-class batches
         # with peak areas): a merged row whose line is another merged ion's (or a
         # reagent ion's) isotopologue at the expected area ratio across the batch
@@ -3453,15 +5234,35 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # satellite and the residual stage does not target it. Stateless: the
         # second merge (cover + residual) re-strips a row a residual file re-adds.
         iso_rows = _IC._sat_empty()
+        # P (the pool isotopologue gate): with the pool's area store the gate reads a frame of the
+        # series around its reads (stored areas, the lean reader) -- only when the store is aligned
+        # with the series. When it strips, every stamp a selection stage reads is of the PRE-strip
+        # ledger (`_m_sel`, with the low-file hold applied as the run without the gate applies it), so
+        # P changes no selection; one post-strip stamp follows the last selection stage
+        _m_sel = None
         if isotopologue_rows:
             _rg = None
             if identified_aux:
                 _ia = pd.concat(identified_aux, ignore_index=True)
                 _rg = _ia[_ia["role"].astype(str) == "reagent"] if "role" in _ia.columns else None
             _m_before = merged
-            merged, iso_rows, merge_gates["isotopologue"] = _IC.satellite_rows(
-                merged, ts_peaks, resolution=rp, mass_scale=scale, klass=cfg.instrument_class, prof=prof,
-                reagents=_rg, per_file=level_frames, exempt=curated, log=log)
+            _gts, _gsids = ts_peaks, None
+            if gate_area is not None:
+                _gts, _gsids = _pool_gate_frame(merged, _rg)
+            if gate_area is not None and _gts is None:
+                merge_gates["isotopologue"] = {"ran": False, "n_stripped": 0, "n_mixed": 0, "n_exempt": 0,
+                                               "skipped": _IC.POOL_STORE_NOT_ALIGNED}
+                log(f"[isotopologue] skipped: {_IC.POOL_STORE_NOT_ALIGNED}")
+            else:
+                merged, iso_rows, merge_gates["isotopologue"] = _IC.satellite_rows(
+                    merged, _gts, resolution=rp, mass_scale=scale, klass=cfg.instrument_class, prof=prof,
+                    reagents=_rg, per_file=level_frames, exempt=curated, lean=gate_area is not None,
+                    sids=_gsids, log=log)
+                if gate_area is not None:
+                    merge_gates["isotopologue"]["area_source"] = "pool area store"
+                    if merge_gates["isotopologue"].get("n_stripped"):
+                        _m_sel = _m_before.copy()
+            _gts = _gsids = None
             drop_log.note(_m_before, merged, "isotopologue strip")
         else:
             merge_gates["isotopologue"] = {"ran": False, "n_stripped": 0, "n_mixed": 0, "n_exempt": 0,
@@ -3473,12 +5274,18 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         _sig = {str(st_.get("sample_id")): (st_.get("degeneracy_cal") or {}).get("sigma")
                 for st_ in per_stats if isinstance(st_.get("degeneracy_cal"), dict)}
         sb_rows, merge_gates["sideband"] = _SB.hold_low_file_promotions(
-            merged, full_ledgers, ts_peaks, tol_ppm=scale.merge_ppm, sigma_ppm=_sig,
+            merged, merge_ledgers, ts_peaks, tol_ppm=scale.merge_ppm, sigma_ppm=_sig,
             orbitrap=(cfg.instrument_class == "orbitrap"), log=log)
+        if _m_sel is not None:
+            # the selection's view: the pre-strip ledger held as the run without the gate holds it (the
+            # hold reads each row on its own; its records are the post-strip call's above)
+            _SB.hold_low_file_promotions(_m_sel, merge_ledgers, ts_peaks, tol_ppm=scale.merge_ppm, sigma_ppm=_sig,
+                                         orbitrap=(cfg.instrument_class == "orbitrap"), log=lambda *a, **k: None)
         out = {"merged": merged, "jitter": jitter, "merge_gates": merge_gates,
                "trace_info": trace_info, "stamp_tol": stamp_tol, "ts_annot": None,
                "predicted_rows": {}, "predicted_tracks": None,
                "reagent_water": _RW.table(rwater["rungs"], rw_stripped),
+               "source_ions": srcions["found"],
                "isotopologue": iso_rows, "sideband": sb_rows, "drop_log": drop_log,
                "solvent_clusters": sc_table}
         # Stamp the batch time-series peaks with their assigned formula/channel.
@@ -3494,6 +5301,10 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                     if identified_aux else None)
             # ... plus the batch's passing reagent-water rungs (reagent rows)
             _rw_rows = _RW.stamp_rows(rwater["rungs"])
+            # ... and the source ions / reagent isotope lines (batch.source_ions)
+            _si_rows = _SI.stamp_rows(srcions["found"])
+            if len(_si_rows):
+                _rw_rows = _si_rows if not len(_rw_rows) else pd.concat([_rw_rows, _si_rows], ignore_index=True)
             if len(_rw_rows):
                 _aux = _rw_rows if _aux is None else pd.concat([_aux, _rw_rows], ignore_index=True)
             # ... plus the PREDICTED diagnostic isotope satellites (13C / 81Br /
@@ -3509,113 +5320,226 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
             # batch. The per-file ledgers and their coverage figures are untouched.
             # A track explained this way carries an ion_formula, so the residual
             # stage (which reads the cover's stamp) no longer targets it.
-            out.update(_stamp_series(merged, _aux, stamp_tol, tracks))
+            out.update(_stamp_series(_m_sel if _m_sel is not None else merged, _aux, stamp_tol, tracks))
             # kept so the re-stamp after the batch checks (a merged-row removal, a
             # per-file rewrite; below) can stamp with the same inputs: the rungs
             # apart, so the per-file rows can be re-read from rewritten ledgers
             out["stamp_inputs"] = (_aux, tracks, _rw_rows)
+        if _m_sel is not None:
+            out["merged_pre_gate"] = _m_sel       # what the top-up planner reads (stamp rule)
         return out
+
+    _gate_al = {"id": None, "ok": False}     # P: the store's alignment with the series, checked once per frame
+
+    def _pool_gate_frame(m, rg) -> tuple:
+        """(gate frame, the series' spectra) for the pool's isotopologue gate, or (None, None) when the
+        area store is not aligned with the series (length or fingerprint)."""
+        if _gate_al["id"] != id(ts_peaks):
+            _gate_al.update(id=id(ts_peaks), ok=bool(gate_area.aligned(ts_peaks)))
+        if not _gate_al["ok"]:
+            return None, None
+        return _IC.gate_frame(ts_peaks, gate_area, _IC.gate_read_targets(m, rg), _IC.gate_window_ppm(scale))
+
+    _r3_guard = {"on": False}   # non-analyte rules: the off-track guard, only on the stamps AFTER the residual stage
+    # P's post-strip stamps (after the last selection stage): the lines the pool gate stripped, each an
+    # observed iso_child of its parent (iso_checks.stripped_aux_rows of the current isotopologue table)
+    _post_strip = {"on": False, "table": None}
 
     def _stamp_series(merged, aux, stamp_tol, tracks) -> dict:
         """The whole-batch stamp of `merged` (+ the identified non-analyte rows
         `aux`): {ts_annot, predicted_rows, predicted_tracks}."""
-        _stamp = _TS.stamping_frame(merged, aux, tol_ppm=stamp_tol)
+        _stamp = _TS.stamping_frame(merged, aux, tol_ppm=stamp_tol,
+                                    stripped=(_IC.stripped_aux_rows(_post_strip["table"]) if _post_strip["on"]
+                                              else None))
         _stats: dict = {}
-        ts = _TS.annotate_peaks(ts_peaks, _stamp, tol_ppm=stamp_tol, stats=_stats, tracks=tracks)
+        # non-analyte rules: the off-track guard on an Orbitrap-class batch (timeseries._consensus_offsets),
+        # switched on at '# ---- write the run' so the stamp residual selection reads is untouched
+        _ot = ({"resolution": rp, "sigma_ppm": getattr(scale, "sigma_ppm", None)}
+               if _r3_guard["on"] and rp is not None and _IC.batch_class(rp, cfg.instrument_class) == "orbitrap"
+               else None)
+        if _ot is not None and tracks:
+            log("[r3] WARNING the off-track stamp guard is OFF for this batch: --rolling-centre stamps along "
+                "rolling tracks, which the guard does not judge")
+        ts = _TS.annotate_peaks(ts_peaks, _stamp, tol_ppm=stamp_tol, stats=_stats, tracks=tracks, offtrack=_ot)
         return {"ts_annot": ts, "predicted_rows": dict(_stamp.attrs.get("predicted_satellites") or {}),
-                "predicted_tracks": _stats.get("predicted_tracks")}
+                "predicted_tracks": _stats.get("predicted_tracks"), "offtrack": _stats.get("offtrack"),
+                "offtrack_state": ("off: rolling tracks" if (_ot is not None and tracks) else
+                                   "on" if _ot is not None else "off")}
 
     res_m = _merge()
 
     # ---- the residual stage (module note) ---------------------------------------
     residual_meta: dict = {}
     rsel = None
+    rule_rec, rule_line = None, None    # THE COVERAGE RULE's record and its log line (`_record_rule`)
+
+    def _record_rule() -> tuple:
+        """THE COVERAGE RULE's record (sampling module note): batch_summary['selection']['rule'],
+        tables/rule_not_held.csv and tables/rule_units.csv, from the selection alone (the stages'
+        ids, the residual stage's universe and picks, the targets, the cover's measured wall).
+        Returns (the record, its log line); the caller files the record and logs the line where
+        the run always did, so a record taken before the residual files run reads the same."""
+        _stages = dict(stage_ids)
+        if residual and rsel is not None:
+            _stages["residual"] = rsel["sample_item_id"].tolist()
+        _caps = {k: v for k, v in (("episodes", {"k_max": (selection.get("episodes") or {}).get("k_max"),
+                                                 "stop_reason": (selection.get("episodes") or {}).get("stop_reason")}
+                                    if "episodes" in selection else None),
+                                   ("residual", {"k_max": residual_meta.get("k_max"),
+                                                 "stop_reason": residual_meta.get("stop_reason")}
+                                    if residual_meta else None)) if v is not None}
+        rec, tab = SS.coverage_rule_record(rule, _stages, residual_bins=rule_bins, residual_sel=rsel,
+                                           residual_reason=rule_reason, caps=_caps,
+                                           s_per_spectrum_job=s_per_spectrum_job, n_jobs=n_jobs,
+                                           slices_incomplete=slices_incomplete)
+        if selection.get("method") == "trace-first":
+            rec["note"] = ("trace-first: the trace sample is no spectrum, so it holds nothing here; the "
+                           "residual stage keeps its former cap (outside the plan)")
+        tab.to_csv(os.path.join(TAB, "rule_not_held.csv"), index=False)
+        # the whole universe with its holders (sampling.rule_units_table; the unassigned record's join key)
+        SS.rule_units_table(rule, _stages, tab, peaks=rule_src, target_spans=target_spans, resolution=rp_sel,
+                            trace_first=selection.get("method") == "trace-first").to_csv(
+            os.path.join(TAB, "rule_units.csv"), index=False)
+        return rec, SS.describe_rule(rec)
+
     n_cover = len(sample_ids)
+    # THE COVERAGE RULE's universe was built before the files were assigned (`rule`: the file
+    # averages and, when read, the slices; held = bright AND admissible in one row)
+    rule_bins, rule_reason = None, None
     if residual:
         log("[phase] residual")
         if ts_peaks is None:
             residual_meta = {"n_bins_residual": 0, "k": 0, "coverage_of_residual": 0.0,
                              "stop_reason": SS.STOP_EMPTY, "sample_ids": [],
                              "skipped": "no batch time series to read the residual from"}
+            rule_reason = SS.REASON_NO_SERIES
             log("[residual] skipped: no batch time series to read the residual from")
         else:
             _annot = res_m["ts_annot"]
             stamped = _annot["ion_formula"].notna().to_numpy() if _annot is not None else None
-            # THE FLOOR. Edge-relative by default, and never below the run's own
-            # gate multiple: a bin that no file would admit is not worth a file.
-            # An absolute --residual-min-cps replaces the multiple; an absolute
-            # gate (cfg.height_cutoff_cps) is a floor as well.
+            _annot = None       # the cover's stamp is read here only: not held to the end of the run
+            if stamped is not None and len(rule_src) > len(stamped):
+                # the slices' rows carry no stamp of their own: a unit is explained by its file rows'
+                stamped = np.r_[stamped, np.zeros(len(rule_src) - len(stamped), dtype=bool)]
+            # THE FLOOR is the rule's: S/N >= bright_sn somewhere (sampling.brightness). An absolute
+            # --residual-min-cps, and an absolute admission gate (cfg.height_cutoff_cps), are floors on
+            # a target's maximum as well; the run's gate multiple is applied per file below.
             gate_x = float(_cfg.height_cutoff_x_edge_resolved)
             gate_cps = _cfg.height_cutoff_cps
-            if residual_min_cps is not None:
-                min_x, min_cps = None, float(residual_min_cps)
-                floor_src = f"an absolute floor of {min_cps:g} cps (residual_min_cps)"
-            else:
-                min_x, min_cps = float(residual_min_x_edge), None
-                floor_src = f"{min_x:g}x the sample's noise edge (residual_min_x_edge)"
-                if gate_cps is None and gate_x > min_x:
-                    min_x = gate_x
-                    floor_src = (f"{min_x:g}x the sample's noise edge -- raised from "
-                                 f"{float(residual_min_x_edge):g}x to the run's admission gate")
+            min_cps = None if residual_min_cps is None else float(residual_min_cps)
+            floor_src = f"S/N >= {float(bright_sn):g} somewhere (the coverage rule)"
+            if min_cps is not None:
+                floor_src += f"; an absolute floor of {min_cps:g} cps (residual_min_cps)"
             if gate_cps is not None:
                 min_cps = max(float(gate_cps), min_cps if min_cps is not None else 0.0)
                 floor_src += f"; the absolute admission gate of {float(gate_cps):g} cps"
-            bins = SS.residual_universe(ts_peaks, assigned=sample_ids, stamped=stamped,
-                                        min_x_edge=min_x, min_cps=min_cps,
-                                        min_prevalence=min_prevalence, tol_ppm=tol_ppm)
+            k_cap = _residual_cap(residual_k_max, trace_first=trace_sample is not None)
+            if k_cap is not None and residual_k_max is None:
+                log(f"[residual] trace-first: the residual stage keeps its former cap of {k_cap} files")
+            bins = SS.residual_universe(rule_src, assigned=sample_ids, stamped=stamped, rule=rule,
+                                        min_cps=min_cps, tol_ppm=tol_ppm, resolution=rp_sel)
+            rule_bins = bins
             umeta = dict(bins.attrs.get("residual", {}))
-            if "bin_mz" in bins.columns:
-                residual_scope[:] = [np.sort(pd.to_numeric(bins["bin_mz"], errors="coerce")
-                                             .dropna().to_numpy(dtype=float))]
-            # a sample counts for a bin only where its OWN gate would admit it:
-            # the multiple x that sample's edge, or the absolute gate everywhere
-            edge = pd.Series(bins.attrs.get("edge_cps") or {}, dtype=float)
-            min_height = (pd.Series(float(gate_cps), index=edge.index) if gate_cps is not None
-                          else edge * gate_x)
-            rsel = SS.select_residual_cover(ts_peaks, bins, frac_of_max=residual_frac_of_max,
-                                            k_max=residual_k_max, min_height=min_height,
-                                            tol_ppm=tol_ppm)
+            if {"mz_lo", "mz_hi"} <= set(bins.columns):
+                residual_scope[:] = [tuple(pd.to_numeric(bins[c], errors="coerce").to_numpy(dtype=float)
+                                           for c in ("mz_lo", "mz_hi", "mz_lo_lim", "mz_hi_lim")
+                                           if c in bins.columns)]
+            # a sample counts for a target only through a row its OWN run admits (rule.admit:
+            # admission.admit_labels -- height gate OR brightness OR persistence) that is bright and
+            # tall in the same row. A slice cannot be assigned without the local scorer
+            # (assign.run(peaks=)): such slices are never picked, and what only they hold is named
+            # (REASON_SLICE_LOCAL)
+            _excl = ({s_: SS.REASON_SLICE_LOCAL for s_ in pd.unique(slice_tab["sample_item_id"].astype(str))}
+                     if slice_tab is not None and not IO._local_scoring_enabled() else None)
+            if _excl:
+                log(f"[residual] {len(_excl)} time slice(s) cannot be assigned without the local scorer "
+                    "(PEAKY_LOCAL_SCORING=0): never picked; units bright only there are named "
+                    f"{SS.REASON_SLICE_LOCAL!r}")
+            rsel = SS.select_residual_cover(rule_src, bins, rule=rule, frac_of_max=residual_frac_of_max,
+                                            k_max=k_cap, exclude=_excl, tol_ppm=tol_ppm, resolution=rp_sel)
             smeta = dict(rsel.attrs.get("selection", {}))
             log(f"[assign_batch] {SS.describe_residual(smeta, umeta)}")
+            _warn = SS.residual_cap_warning(smeta)
+            if _warn:
+                log(f"[assign_batch] WARNING: {_warn}")
             residual_ids = rsel["sample_item_id"].tolist()
             residual_meta = {
+                "unit": umeta.get("unit", SS.UNIT_BIN),
                 "n_bins_residual": int(umeta.get("n_residual", 0)),
                 "n_universe": int(umeta.get("n_universe", 0)),
+                "n_held": int(umeta.get("n_held", 0)),
                 "n_uncovered": int(umeta.get("n_uncovered", 0)),
+                "n_present_only": int(umeta.get("n_present_only", 0)),
                 "n_explained": int(umeta.get("n_explained", 0)),
                 "n_below_floor": int(umeta.get("n_below_floor", 0)),
                 "n_sidelobe": int(umeta.get("n_sidelobe", 0)),
                 "n_suspect": int(umeta.get("n_suspect", 0)),
-                "floor": {"min_x_edge": min_x, "min_cps": min_cps,
+                "by_class": dict(umeta.get("by_class") or {}),
+                "floor": {"min_sn": float(bright_sn), "min_cps": min_cps,
                           "edge_median_cps": umeta.get("edge_median_cps"),
                           "source": floor_src},
                 "frac_of_max": float(residual_frac_of_max),
-                "k": int(smeta.get("k", 0)), "k_max": int(residual_k_max),
+                "k": int(smeta.get("k", 0)), "k_max": k_cap,
                 "coverage_of_residual": float(smeta.get("achieved_coverage", 0.0)),
                 "stop_reason": smeta.get("stop_reason", SS.STOP_EMPTY),
                 "next_gain": float(smeta.get("next_gain", 0.0)),
+                "n_unassignable": int(smeta.get("n_unassignable", 0)),
+                "n_blocked": int(smeta.get("n_blocked", 0)),
+                "skipped_slices": ({k: v for k, v in sorted(_excl.items())} if _excl else {}),
+                "n_left_by_cap": int(smeta.get("n_left_by_cap", 0)),
+                "n_single_spectrum_only_picks": int(smeta.get("n_single_spectrum_only_picks", 0)),
                 "sample_ids": residual_ids,
+                "virtual_sample_ids": [s_ for s_ in residual_ids if slice_tab is not None
+                                       and _is_slice(s_, slice_tab)],
             }
-            # the targeted bins, each with the pick that carries it (empty = none
+            # the targeted units, each with the pick that carries it (empty = none
             # did), then the confirmed sidelobes the stage dropped (tier 'sidelobe')
             cb = rsel.attrs.get("covered_by", {})
             rb = bins.copy()
-            rb["covered_by"] = [cb.get(int(b_), "") for b_ in rb["bin"]] if len(rb) else []
+            _key = "observable" if "observable" in rb.columns else "bin"   # covered_by's key
+            rb["covered_by"] = [cb.get(int(b_), "") for b_ in rb[_key]] if len(rb) else []
             _sl = bins.attrs.get("sidelobes") or []
             if _sl:
                 rb = pd.concat([rb, pd.DataFrame(_sl).assign(covered_by="")],
                                ignore_index=True)
             rb.to_csv(os.path.join(TAB, "residual_bins.csv"), index=False)
             if residual_ids:
+                # the cover's stamp was last read by the selection above; the merge below re-stamps
+                res_m["ts_annot"] = None
                 if sel is not None:
                     # our own cover table gains the picks, numbered on from the cover
                     extra = rsel.copy()
                     extra["pick"] = np.arange(len(sel) + 1, len(sel) + 1 + len(extra))
-                    pd.concat([sel, extra], ignore_index=True).to_csv(
-                        os.path.join(TAB, "selected_samples.csv"), index=False)
+                    _sel_table = pd.concat([sel, extra], ignore_index=True)
+                    _sel_table.to_csv(os.path.join(TAB, "selected_samples.csv"), index=False)
+                # each residual pick searches the units it newly holds (targeted.py; sampling.pick_targets)
+                if targeting:
+                    # ... and the targets the residual cover took it for (covered_by: where a target stands
+                    # tall; an earlier pick may hold it dimmer)
+                    _also: dict = {}
+                    for _u, _s in (rsel.attrs.get("covered_by") or {}).items():
+                        _also.setdefault(str(_s), []).append(int(_u))
+                    for _sid, _t in SS.pick_targets(rule, residual_ids, before=list(sample_ids),
+                                                    also=_also).items():
+                        if len(_t):
+                            target_spans[_sid] = _TGT._target_array(_t)   # spans + unit limits
+                            target_units[_sid] = ("residual", int(len(_t)), 0)
+                # a selected slice is assigned from its own peak table (_assign_files)
+                for s_ in residual_meta["virtual_sample_ids"]:
+                    virtual_tables[s_] = _slice_assignment(client, s_, slice_tab, rule_sn, len(rule_src) - len(slice_tab),
+                                                           log)
+                # THE COVERAGE RULE's record reads the selection only, final here: taken before the
+                # residual files run, so the selection state (the rule, its table, its per-row arrays)
+                # is not held through them, the second merge and the batch checks
+                if rule is not None:
+                    rule_rec, rule_line = _record_rule()
+                rule = rule_src = rule_sn = rule_units = units_src = rule_admit = None
+                bins = rule_bins = stamped = None
+                _release_heap()
                 log("[phase] assign")
                 log(f"[assign_batch] residual stage: {len(residual_ids)} more file(s) "
-                    f"-> {pfdir}")
+                    + (f"({len(virtual_tables)} time slice(s)) " if virtual_tables else "")
+                    + f"-> {pfdir}")
                 sample_ids = list(sample_ids) + residual_ids
                 _assign_files(residual_ids, STAGE_RESIDUAL, min(n_jobs, len(residual_ids)))
                 if scope_counts:
@@ -3626,11 +5550,508 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                     log(f"[assign_batch] trace-first scope: residual files contribute "
                         f"{residual_meta['trace_first_scope']['rows_kept']} of "
                         f"{residual_meta['trace_first_scope']['rows_total']} M0 rows (on residual bins)")
+                res_m["ts_annot"] = None  # the cover's stamp is not held while the next one is built
                 res_m = _merge()          # ONE align over cover + residual files
+    else:
+        rule_reason = SS.REASON_RESIDUAL_OFF
+
+    # ---- THE COVERAGE RULE's record (sampling module note) -------------------------
+    # taken here unless the residual stage took it before its files ran; filed and logged here either way
+    if rule is not None and rule_rec is None:
+        rule_rec, rule_line = _record_rule()
+    if rule_rec is not None:
+        selection["rule"] = rule_rec
+        log(f"[assign_batch] {rule_line}")
+    def _topup_skip_reason():
+        """Why the evidence top-up does not run here (None = it runs): the levels' own class
+        resolution decides (an Orbitrap, or a TOF with a fitted axis -- and on a TOF only when asked)."""
+        if trace_sample is not None:
+            return "trace-first"
+        if not residual:
+            return "residual stage off"
+        if res_m.get("ts_annot") is None:
+            return "no stamped series"
+        klass = EV.instrument(rp)[0]
+        if klass is None:
+            return "no width model (the levels do not assess the batch)"
+        if klass == "tof":
+            if not evidence_topup_tof:
+                return "tof"
+            from peaky.assignment.levels import context as _CXT
+            if _CXT.tof_axis_of({"resolution": rp.as_dict(), "mass_axis": _levels_mass_axis(axis_info)}) is None:
+                return "tof without a fitted axis (the levels do not assess the batch)"
+        return None
+
+    def _topup_rerun_fold(r, new_rows, info_out, k_round) -> set:
+        """Fold one re-run file back (batch/topup.py, RE-RUNS): its old ledger with the re-run's
+        new-target scope rows spliced in; the accumulators `_apply` filled are updated in place
+        (the old rows' contributions stay; the taken rows' are added). Returns the taken peak ids."""
+        from peaky.batch import timeseries as _TSI
+        sid = r["sid"]
+        old = full_ledgers[sid]
+        old_mv = merge_ledgers[sid]
+        led, info = _TU.splice_rerun(old, r["ledger"])
+        taken = set(info.pop("taken_ids"))
+        if episode_flag_files:
+            led["episode"] = SS.episode_row_flags(led, sid, episode_univ, episode_flag_files, tol_ppm=tol_ppm)
+        if single_peaks:
+            led["single_spectrum"] = SS.single_spectrum_row_flags(led, sid, single_peaks)
+        led.to_csv(os.path.join(pfdir, f"{sid}_ledger.csv"), index=False)
+        full_ledgers[sid] = led
+        mv = merge_ledgers[sid] = _TGT.merge_view(led)
+        level_frames[sid] = EV.trim(mv)
+        alias_ties[sid] = _LT.alias_only_ties(mv)
+        is_new = mv["peak_id"].astype(str).isin(taken).to_numpy()
+        mz_new = set(pd.to_numeric(mv.loc[is_new, "mz"], errors="coerce").tolist())
+        plaus_audit.extend(e for e in (r["plaus"] or []) if isinstance(e, dict) and e.get("mz") in mz_new)
+        protected_neutrals.update(_protected_neutrals(mv))
+        known_pool[:] = [e for e in known_pool if e.get("src") != sid]
+        known_pool.extend(known_evidence(mv, src=sid))
+        m0 = _m0(mv)
+        _old_m0 = per_file.get(sid)
+        vc_old = (dict(zip(old_mv.loc[_old_m0.index, "peak_id"].astype(str), _old_m0[VOTE_CLASS]))
+                  if _old_m0 is not None and VOTE_CLASS in _old_m0.columns else {})
+        vc_new = _vote_class(r["ledger"], r["stats"])
+        vc_new = dict(zip(r["ledger"]["peak_id"].astype(str), pd.to_numeric(vc_new, errors="coerce").fillna(0)))
+        pid_m0 = mv.loc[m0.index, "peak_id"].astype(str)
+        m0[VOTE_CLASS] = [int(vc_new.get(p_, 0)) if p_ in taken else int(vc_old.get(p_, 0)) for p_ in pid_m0]
+        per_file[sid] = m0
+        identified_aux.append(_TSI.identified_rows(mv[is_new]))
+        searched_windows[sid] = _TGT.scope_intervals(led)
+        pick_wall[sid] = round(float(pick_wall.get(sid) or 0.0) + float(r.get("wall_s") or 0.0), 1)
+        # one record per re-run, appended (a file re-run in two passes keeps both splices)
+        for st_ in per_stats:
+            if str(st_.get("sample_id")) == sid:
+                st_.setdefault("topup_rerun", []).append({"round": int(k_round), "n_targets": int(len(new_rows)), **info})
+        info_out.setdefault(sid, []).append({"round": int(k_round), **info})
+        return taken
+
+    def _evidence_topup():
+        """THE EVIDENCE TOP-UP STAGE (batch/topup.py; module note there). Returns (the summary record,
+        the per-pair table rows (the post-level audit fills them), the new picks' selection rows,
+        {re-run sid: its pairs}, the new sample ids)."""
+        nonlocal res_m, sample_ids
+        rec = _tu_state["rec"]
+        rec.update({"enabled": True, "mode": "proxy", **_TU.constants(), "version": _TU.__version__})
+        why = _topup_skip_reason()
+        if why is not None:
+            rec.update(skipped=why, stop_reason=f"skipped: {why}")
+            log(f"[assign_batch] evidence top-up: skipped ({why})")
+            return rec, None, None, {}, []
+        _t0 = time.time()
+        ax = None
+        if EV.instrument(rp)[0] == "tof":
+            from peaky.assignment.levels import context as _CXT
+            ax = _CXT.tof_axis_of({"resolution": rp.as_dict(), "mass_axis": _levels_mass_axis(axis_info)})
+        from peaky.chem import contexts as _XT
+        _tu_flags = _XT.profile_flags(A.run_context_profile(
+            context, reagent_profile=assign_kw.get("reagent_profile") or prof.name,
+            adducts=assign_kw.get("adducts") or list(prof.adducts),
+            instrument_class=cfg.instrument_class, trace_sample=False))
+        _ctx_warned: list = []
+
+        def _level_context(ledgers, facts):
+            """The levels' own run context on the current merge views (levels.context.build_run_context
+            + efficiency; the summary keys the levels read, as far as they exist before the levels):
+            competitors, element efficiency, position window and spaces as the levels will read them."""
+            lsum = {"reagent": prof.name, "label": prof.label, "context": context, "context_flags": _tu_flags,
+                    "reflists_active": [list(x) for x in RL.active_versions(reflists_active)],
+                    "resolution": rp.as_dict() if rp is not None else None, "per_file": copy.deepcopy(per_stats),
+                    "mass_axis": _levels_mass_axis(axis_info), "reagent_halogen": EV.channel_halogen(prof.adducts)}
+            try:
+                c_ = _CX.build_run_context(lsum, ledgers, _CX.run_windows(lsum, ledgers))
+                if c_.tof_axis is None and not np.isfinite(c_.run_window[1]):
+                    return _TU.NOT_ASSESSED     # no file calibrated: the levels level nothing here
+                c_.eff = {k_: v_[0] for k_, v_ in _CX.efficiency(c_, facts, ledgers, _TU.nmin()).items()}
+                return c_
+            except Exception as e:  # noqa: BLE001 -- the stage then counts on its own lines, and says so
+                if not _ctx_warned:
+                    log(f"[assign_batch] WARNING evidence top-up: the level context could not be built "
+                        f"({type(e).__name__}: {e}); counting on the readings' own lines and the engine's "
+                        "alternatives instead")
+                    _ctx_warned.append(True)
+                return None
+
+        planner = _TU.Planner(rp=rp, tof_axis=ax, purity=getattr(prof, "purity", None),
+                              x_edge=float(cfg.height_cutoff_x_edge_resolved), gate_cps=cfg.height_cutoff_cps,
+                              context_of=_level_context)
+        reader = _TU.cgroup_memory_basis if topup_memory_reader == "auto" else topup_memory_reader
+        guard = _TU.MemoryGuard(reader)
+        tried: set = set()
+        picks_by_pair: dict = {}
+        first_short: dict = {}      # pairkey -> its record at the first plan where it was short
+        round_short: dict = {}      # ... and that round
+        round_of: dict = {}
+        rounds: list = []
+        round_wall: list = []
+        first = last = None
+        guard_left: set = set()
+        stalled: dict = {}          # pairkey -> STOP_NO_PROGRESS / STOP_CAP: lines no later round feeds
+        stop_reason = "done"
+        reruns_of: dict = {}
+        lines_of: dict = {}
+        rerun_info: dict = {}
+        new_ids = _tu_state["new_ids"]
+
+        def _gates_now() -> dict:
+            return {str(st_["sample_id"]): float(st_.get("height_gate_cps") or st_.get("noise_edge_cps") or 0.0)
+                    for st_ in per_stats}
+
+        def _guard(at: str, n_new: int, n_rerun: int, n_unread: int = 0):
+            """One crash-guard check (topup.MemoryGuard); None without a limit. The stamp's bytes are read,
+            never bound: a reference held here would keep this round's stamp alive through the re-merge
+            that builds the next one."""
+            if guard.reader is None:
+                return None
+            held, lev = _TU.measure_per_file(full_ledgers, merge_ledgers, level_frames, per_file,
+                                             list(merge_ledgers), filearr_of=lambda s_: planner.ctx.files[s_])
+            ser_b = sum(int(res_m["ts_annot"][c_].memory_usage(deep=True, index=False)) for c_ in _CX.TS_COLUMNS
+                        if c_ in res_m["ts_annot"].columns)
+            return guard.check(n_new=n_new, n_rerun=n_rerun, n_read=len(merge_ledgers), per_file_held=held,
+                               per_file_levels=lev, series_bytes=ser_b, at=at,
+                               extra_bytes=min(_TU.FILEARR_CACHE, max(0, n_unread)) * lev)
+
+        def _guard_trip(g, k, what: str, left: set) -> None:
+            nonlocal stop_reason
+            guard_left.update(left)
+            stop_reason = _TU.STOP_GUARD
+            log(f"[assign_batch] WARNING: evidence top-up stopped by the memory guard before {what} of round {k}: "
+                f"projected {g['projected_bytes'] / 1e9:.2f} GB on {g.get('memory_basis', 'current')} memory "
+                f"(levels part {g['levels_part_bytes'] / 1e9:.2f} GB, "
+                f"added {g['added_bytes'] / 1e9:.2f} GB) > {g['frac']:.2f} x {g['limit_bytes'] / 1e9:.2f} GB; "
+                f"{len(left)} line(s) left short: " + ", ".join(sorted(left)[:10])
+                + (" ..." if len(left) > 10 else ""))
+
+        def _run_files(files: dict, k: int) -> tuple:
+            """Run one pass's files: the new ones assigned and folded, the re-runs run on their new targets
+            only and spliced (_topup_rerun_fold); the planner reads their new views from here on."""
+            nonlocal sample_ids
+            new = [s_ for s_, f_ in files.items() if f_["kind"] == _TU.KIND_NEW]
+            reruns = [s_ for s_, f_ in files.items() if f_["kind"] == _TU.KIND_RERUN]
+            for s_, f_ in files.items():
+                lines_of.setdefault(s_, []).extend(f_["pairs"])
+            if new:
+                for s_ in new:
+                    target_spans[s_] = files[s_]["rows"]
+                    target_units[s_] = (_TU.TOPUP_STAGE, int(len(files[s_]["rows"])), 0)
+                sample_ids = list(sample_ids) + new
+                new_ids.extend(new)
+                log("[phase] assign")
+                _tu_state["dirty"] = True
+                _assign_files(new, STAGE_RESIDUAL, min(n_jobs, len(new)))
+                for st_ in per_stats:
+                    if str(st_.get("sample_id")) in new:
+                        st_["stage"] = _TU.TOPUP_STAGE
+            if reruns:
+                old_rows = {s_: target_spans.get(s_) for s_ in reruns}
+                for s_ in reruns:
+                    target_spans[s_] = files[s_]["rows"]      # the re-run searches its new targets only
+                runs = _assign_files(reruns, STAGE_RESIDUAL, min(n_jobs, len(reruns)), fold=False)
+                for r_ in runs:
+                    s_ = r_["sid"]
+                    _tu_state["dirty"] = True
+                    _topup_rerun_fold(r_, files[s_]["rows"], rerun_info, k)
+                    o_ = old_rows.get(s_)
+                    target_spans[s_] = files[s_]["rows"] if o_ is None else np.r_[o_, files[s_]["rows"]]
+                    reruns_of.setdefault(s_, []).extend(files[s_]["pairs"])
+                del runs
+            planner.refresh(new + reruns, _gates_now())
+            return new, reruns
+
+        k = 0
+        try:
+            while True:
+                k += 1
+                _tr0 = time.time()
+                planner.update(series=res_m["ts_annot"], ledgers=merge_ledgers, read_gates=_gates_now())
+                # the crash guard BEFORE the plan: the plan builds the levels' run context (its part
+                # of the levels term) and holds up to FILEARR_CACHE unread files' peak arrays
+                g0 = _guard("plan", 0, 0, planner.n_series_files() - len(merge_ledgers))
+                if g0 is not None and g0["tripped"]:
+                    _guard_trip(g0, k, "the plan",
+                                {pk_ for pk_, r0 in (last or {}).items()
+                                 if r0["before"]["short"] and r0["picks"] and pk_ not in stalled})
+                    rounds.append({"round": k, "guard": {"plan": {kk: v for kk, v in g0.items() if kk != "tripped"},
+                                                         "stop": "plan"}})
+                    break
+                full_run = {s_ for s_, led_ in full_ledgers.items() if _TGT.MERGE_COL not in led_.columns}
+                scopes = {s_: w_ for s_, w_ in searched_windows.items() if w_ is not None}
+                # the pre-strip ledger when the pool's isotopologue gate stripped (the stamp rule: P changes no pick)
+                plan = planner.plan(res_m.get("merged_pre_gate", res_m["merged"]), full_run=full_run, scopes=scopes,
+                                    tried=tried, stalled=stalled)
+                if plan.get("not_assessed"):
+                    stop_reason = "skipped: no run window"
+                    log("[assign_batch] evidence top-up: skipped (no file calibrated: the levels level no pair of "
+                        "this source)")
+                    break
+                if first is None:
+                    first = plan["pairs"]
+                last = plan["pairs"]
+                for pk_, r0 in plan["pairs"].items():
+                    if r0["before"]["short"] and pk_ not in first_short:
+                        first_short[pk_], round_short[pk_] = r0, k
+                for pk_ in first_short:
+                    if pk_ not in round_of and k > round_short[pk_]:
+                        now = last.get(pk_)
+                        if now is None or not now["before"]["short"]:
+                            round_of[pk_] = k - 1
+                files = plan["files"]
+                if not files:
+                    if plan.get("n_stalled"):
+                        # only stalled lines are left short: the backstop is named when it stalled any of them
+                        stop_reason = _TU.STOP_CAP if _TU.STOP_CAP in stalled.values() else _TU.STOP_NO_PROGRESS
+                    break
+                if k > _TU.MAX_ROUNDS:
+                    # the loop backstop: the lines this plan would feed are left as they are
+                    stop_reason = _TU.STOP_CAP
+                    left_ = {pk_ for pk_, r0 in plan["pairs"].items() if r0["picks"]}
+                    stalled.update({pk_: _TU.STOP_CAP for pk_ in left_})
+                    log(f"[assign_batch] evidence top-up: stopped by the loop backstop before round {k} "
+                        f"(topup.MAX_ROUNDS = {_TU.MAX_ROUNDS}); {len(left_)} line(s) left short")
+                    break
+                n_new = sum(1 for f_ in files.values() if f_["kind"] == _TU.KIND_NEW)
+                g = _guard("files", n_new, len(files) - n_new)
+                n_reads = sum(len(r0["picks"]) for r0 in plan["pairs"].values())
+                if g is not None and g["tripped"]:
+                    _guard_trip(g, k, "the files", {pk_ for pk_, r0 in plan["pairs"].items() if r0["picks"]})
+                    rounds.append({"round": k, "guard": {"plan": None if g0 is None else
+                                                         {kk: v for kk, v in g0.items() if kk != "tripped"},
+                                                         "files": {kk: v for kk, v in g.items() if kk != "tripped"},
+                                                         "stop": "files"}})
+                    break
+                log(f"[assign_batch] evidence top-up round {k}: {plan['n_short_with_candidate']} of {plan['n_short']} "
+                    f"short lines have a pool file ({plan['n_short'] - plan['n_short_with_candidate']} have none) -> "
+                    f"{n_new} new + {len(files) - n_new} re-run file(s), {n_reads} line reads")
+                rnd = {"round": k, "n_short": plan["n_short"], "n_short_with_candidate": plan["n_short_with_candidate"],
+                       "n_new": n_new, "n_rerun": len(files) - n_new, "n_line_reads": n_reads,
+                       "n_followups": 0, "n_failed_reads": 0, "followup_stop": None, "short_trace": [],
+                       "guard": None if g is None else {"plan": None if g0 is None else
+                                                        {kk: v for kk, v in g0.items() if kk != "tripped"},
+                                                        "files": {kk: v for kk, v in g.items() if kk != "tripped"},
+                                                        "followups": [], "stop": None}}
+                rounds.append(rnd)
+                picked = {}
+                for pk_, r0 in plan["pairs"].items():
+                    for s_, kind_, sn_ in r0["picks"]:
+                        tried.add((pk_, s_))
+                        picks_by_pair.setdefault(pk_, []).append((s_, kind_, sn_, k))
+                        picked.setdefault(pk_, []).append(s_)
+                _run_files(files, k)
+                # THE IN-ROUND FOLLOW-UP: a pick that did not read its line (or read it untestable)
+                # leaves the pair short; its next candidates run now, on this round's context, before the one
+                # re-merge -- not one round (a re-merge, a re-stamp, a context build) per failed read.
+                # THE NO-PROGRESS STOP (topup module note): follow-up j+1 runs only when follow-up j's reads
+                # shrank the round's short set; the first always runs (the retry of the plan's failed reads)
+                short_round = set(picked)
+                n_short_planned = None      # the short count when the last follow-up was planned
+                while picked:
+                    chk = planner.read_check(picked)
+                    rnd["n_failed_reads"] += sum(len(v[1]) for v in chk.values())
+                    scopes = {s_: w_ for s_, w_ in searched_windows.items() if w_ is not None}
+                    fu = planner.follow_up({pk_: v[0] for pk_, v in chk.items()}, full_run=full_run, scopes=scopes,
+                                           tried=tried)
+                    short_round = _TU.short_after(short_round, chk, fu["short"])
+                    rnd["short_trace"].append(len(short_round))
+                    if not fu["files"]:
+                        break
+                    why_ = _TU.follow_up_stop(len(short_round), n_short_planned, rnd["n_followups"])
+                    if why_ == _TU.STOP_NO_PROGRESS:
+                        rnd["followup_stop"] = _TU.STOP_NO_PROGRESS
+                        stalled.update({pk_: _TU.STOP_NO_PROGRESS for pk_ in fu["picks"]})
+                        log(f"[assign_batch] evidence top-up round {k}: follow-up {rnd['n_followups']} did not "
+                            f"shrink the short set ({n_short_planned} -> {len(short_round)} line(s)); no further "
+                            f"follow-up, {len(fu['picks'])} line(s) stall: " + ", ".join(sorted(fu["picks"])[:10])
+                            + (" ..." if len(fu["picks"]) > 10 else ""))
+                        break
+                    if why_ == _TU.STOP_CAP:
+                        rnd["followup_stop"] = _TU.STOP_CAP
+                        stalled.update({pk_: _TU.STOP_CAP for pk_ in fu["picks"]})
+                        log(f"[assign_batch] evidence top-up round {k}: stopped by the loop backstop after "
+                            f"{rnd['n_followups']} follow-up(s) (topup.MAX_FOLLOWUPS); {len(fu['picks'])} line(s) "
+                            f"left short")
+                        break
+                    n_new_f = sum(1 for f_ in fu["files"].values() if f_["kind"] == _TU.KIND_NEW)
+                    gf = _guard("files", n_new_f, len(fu["files"]) - n_new_f)
+                    if gf is not None:
+                        # every guard reading of the round, follow-ups included, and where it stopped the
+                        # round (so the readings of both gate arms can be compared)
+                        if rnd["guard"] is None:
+                            rnd["guard"] = {"plan": None, "files": None, "followups": [], "stop": None}
+                        rnd["guard"]["followups"].append({kk: v for kk, v in gf.items() if kk != "tripped"})
+                    if gf is not None and gf["tripped"]:
+                        _guard_trip(gf, k, f"follow-up {rnd['n_followups'] + 1}", set(fu["picks"]))
+                        rnd["guard"]["stop"] = f"follow-up {rnd['n_followups'] + 1}"
+                        rnd["followup_stop"] = _TU.STOP_GUARD
+                        break
+                    n_short_planned = len(short_round)
+                    rnd["n_followups"] += 1
+                    rnd["n_new"] += n_new_f
+                    rnd["n_rerun"] += len(fu["files"]) - n_new_f
+                    rnd["n_line_reads"] += sum(len(v) for v in fu["picks"].values())
+                    picked = {}
+                    for pk_, pp in fu["picks"].items():
+                        for s_, kind_, sn_ in pp:
+                            tried.add((pk_, s_))
+                            picks_by_pair.setdefault(pk_, []).append((s_, kind_, sn_, k))
+                            picked.setdefault(pk_, []).append(s_)
+                    log(f"[assign_batch] evidence top-up round {k} follow-up {rnd['n_followups']}: "
+                        f"{len(fu['picks'])} line(s) still short on the files run -> {n_new_f} new + "
+                        f"{len(fu['files']) - n_new_f} re-run file(s)")
+                    _run_files(fu["files"], k)
+                planner.release()
+                res_m["ts_annot"] = None
+                res_m = _merge()
+                _tu_state["dirty"] = False
+                round_wall.append(round(time.time() - _tr0, 1))
+                if stop_reason == _TU.STOP_GUARD:
+                    break
+        except Exception as e:  # noqa: BLE001 -- never fails a finished batch (as the non-analyte rules): the merge as it stands
+            stop_reason = "error"
+            rec["error"] = f"{type(e).__name__}: {e}"
+            log(f"[assign_batch] WARNING: evidence top-up stopped by an error in round {k} "
+                f"({type(e).__name__}: {e}); the run goes on with the files folded so far")
+            planner.release()
+            if _tu_state["dirty"] or res_m.get("ts_annot") is None:
+                res_m["ts_annot"] = None
+                res_m = _merge()
+                _tu_state["dirty"] = False
+        planner.release()
+        for pk_, r0 in first_short.items():
+            if pk_ not in round_of:
+                # still short: the round after its last pick (its candidates ran out there), its own round without any
+                round_of[pk_] = max((p_[3] for p_ in picks_by_pair.get(pk_, [])), default=round_short[pk_] - 1) + 1
+        rows = _TU.table_rows(first_short, last or {}, picks_by_pair, round_of, guard_left, round_short, stalled)
+        stops = pd.Series([r_["stop"] for r_ in rows], dtype=object).value_counts().to_dict() if rows else {}
+        n_short0 = sum(1 for r0 in (first or {}).values() if r0["before"]["short"])
+        n_with0 = (rounds[0].get("n_short_with_candidate", 0) if rounds else 0)
+        rec["mode"] = "level context" if planner.level_context else "proxy"
+        if planner.n_pairs_proxy:
+            rec["n_pairs_own_lines"] = int(planner.n_pairs_proxy)
+        _eff = getattr(planner.ctx, "eff", None)
+        rec.update({
+            "n_pairs": len(first or {}), "n_short": n_short0, "n_short_with_candidate": n_with0,
+            "n_short_ever": len(first_short),
+            "n_reached": int(stops.get(_TU.STOP_REACHED, 0)), "n_exhausted": int(stops.get(_TU.STOP_EXHAUSTED, 0)),
+            "n_unmerged": int(stops.get(_TU.STOP_UNMERGED, 0)), "n_memory_guard": int(stops.get(_TU.STOP_GUARD, 0)),
+            "n_no_progress": int(stops.get(_TU.STOP_NO_PROGRESS, 0)), "n_cap": int(stops.get(_TU.STOP_CAP, 0)),
+            "n_unnamed": int(stops.get(_TU.STOP_UNNAMED, 0)),
+            "n_files_new": len(new_ids), "n_files_rerun": len(reruns_of),
+            "n_line_reads": int(sum(len(v) for v in picks_by_pair.values())),
+            "n_failed_reads": int(sum(r_.get("n_failed_reads", 0) for r_ in rounds)),
+            # the element efficiency the last plan counted with (the levels' measured one in 'level context')
+            "eff_counted": ({str(e_): round(float(v_), 4) for e_, v_ in sorted(_eff.items())}
+                            if isinstance(_eff, dict) and type(_eff) is not _TU._Eff else {"*": _TU.EFF}),
+            "rounds": rounds, "stop_reason": stop_reason, "guard": guard.last,
+            "targeted": "forced" if not targeting else "as the run",
+            "sample_ids": list(new_ids), "rerun_sample_ids": sorted(reruns_of),
+            "reruns": {s_: v for s_, v in sorted(rerun_info.items())},
+            "lines_by_file": {s_: sorted(set(v)) for s_, v in sorted(lines_of.items())},
+            # wall-clock (kept apart from the reproducible record): the stage and each round, plan to re-merge
+            "wall": {"round_s": list(round_wall)},
+            "assign_wall_s": round(time.time() - _t0, 1)})
+        log(f"[assign_batch] evidence top-up: {rec['n_reached']} line(s) reached {rec['nmin']} testable files, "
+            f"{rec['n_exhausted']} exhausted, {rec['n_unmerged']} left the merge, {rec['n_memory_guard']} held by "
+            f"the memory guard, {rec['n_no_progress']} stalled (no progress), {rec['n_cap']} at the loop backstop, {rec['n_unnamed']} unnamed; {len(new_ids)} new + {len(reruns_of)} re-run file(s) over {len(rounds)} round(s), "
+            f"{rec['n_failed_reads']} pick(s) that did not read their line; stop={stop_reason}")
+        tsel = None
+        if new_ids:
+            # the new picks' sample rows as the other stages' (n_peaks, tic, datetime_utc: sampling.sample_table on
+            # their stamped rows; datetime_utc is what a pick-independence check reads)
+            tsel = pd.DataFrame({"sample_item_id": list(new_ids)})
+            ser_ = res_m.get("ts_annot")
+            if ser_ is not None and len(ser_):
+                cols_ = [c_ for c_ in ("sample_item_id", "datetime_utc", "height") if c_ in ser_.columns]
+                sub_ = ser_.loc[ser_["sample_item_id"].isin(new_ids).to_numpy(dtype=bool), cols_]
+                sub_ = sub_.assign(sample_item_id=sub_["sample_item_id"].astype(str).to_numpy())
+                if len(sub_):
+                    tab_ = SS.sample_table(sub_).set_index("sample_item_id")
+                    for c_ in ("n_peaks", "tic", "datetime_utc"):
+                        if c_ in tab_.columns:
+                            tsel[c_] = tab_[c_].reindex(tsel["sample_item_id"]).to_numpy()
+                sub_ = tab_ = None
+            ser_ = None
+            tsel["role"] = _TU.TOPUP_ROLE
+            tsel["n_topup_lines"] = [len(set(lines_of[s_])) for s_ in new_ids]
+            tsel["topup_lines"] = [";".join(sorted(set(lines_of[s_]))) for s_ in new_ids]
+        reruns_lines = {s_: ";".join(sorted(set(v))) for s_, v in reruns_of.items()}
+        if sel is not None and (new_ids or reruns_lines):
+            # our own selection table (the cover path) gains the picks, numbered on, and the re-run rows their lines
+            base = (_sel_table if _sel_table is not None else sel).copy()
+            base["topup_lines"] = [reruns_lines.get(str(s_), np.nan) for s_ in base["sample_item_id"]]
+            if tsel is not None:
+                extra = tsel.copy()
+                extra["pick"] = np.arange(len(base) + 1, len(base) + 1 + len(extra))
+                base = pd.concat([base, extra], ignore_index=True)
+            base.to_csv(os.path.join(TAB, "selected_samples.csv"), index=False)
+        return rec, rows, tsel, reruns_lines, list(new_ids)
+
+    # ---- THE EVIDENCE TOP-UP STAGE (batch/topup.py) ---------------------------------
+    # each merged line gets the files its level test needs: a line whose frozen test is short of
+    # files is searched in the pool files where it is brightest, in the order of its own signal,
+    # until the test has its files or no file holds it; rounds until no short line has a file left.
+    # Off (the default for direct callers): nothing here runs and nothing is written.
+    topup_rec, topup_rows, topup_sel, topup_reruns, topup_new = None, None, None, {}, []
+    # the stage's state the error path reads (`new_ids`: files already in sample_ids; `dirty`: files folded since
+    # the last merge)
+    _tu_state = {"rec": {}, "new_ids": [], "dirty": False}
+    if evidence_topup:
+        try:
+            topup_rec, topup_rows, topup_sel, topup_reruns, topup_new = _evidence_topup()
+        except Exception as e:  # noqa: BLE001 -- never fails a finished batch (the loop has its own)
+            log(f"[assign_batch] WARNING: evidence top-up failed ({type(e).__name__}: {e}); the run goes on "
+                "without its records")
+            if _tu_state["dirty"] or res_m.get("ts_annot") is None:
+                res_m["ts_annot"] = None
+                res_m = _merge()
+            topup_rec = {**_tu_state["rec"], "enabled": True, "stop_reason": "error",
+                         "error": f"{type(e).__name__}: {e}", "sample_ids": list(_tu_state["new_ids"])}
+            topup_new = list(_tu_state["new_ids"])
+        selection["evidence_topup"] = topup_rec
+    # TARGETED ASSIGNMENT's record (assignment/targeted.py): per extra pick its stage, its targets (units it
+    # newly holds; an episode file also its episode's units), the search windows and the rows it searched;
+    # `wall` = the measured per-file wall time of every file (cover and pick), wall-clock like elapsed_s
+    selection["targeted"] = _targeted_record(targeted, targeting, target_units, per_stats, pick_wall,
+                                             stage_ids, n_jobs)
+
+    # ---- P's post-strip stamp (the stamp rule) -------------------------------------
+    # every stamp the selection stages read was of the pre-strip ledger; from here on (non-analyte rules, the
+    # batch checks, the levels, the records, _batch_ts.parquet) the stamp is the post-strip ledger's,
+    # each stripped line an observed iso_child of its parent
+    if res_m.get("merged_pre_gate") is not None:
+        _post_strip.update(on=True, table=res_m.get("isotopologue"))
+        res_m.pop("merged_pre_gate")
+        if res_m.get("stamp_inputs") is not None:
+            _aux_p, _tracks_p, _rw_p = res_m["stamp_inputs"]
+            res_m["ts_annot"] = None      # the pre-strip stamp is not held while the post-strip one is built
+            res_m.update(_stamp_series(res_m["merged"], _aux_p, res_m["stamp_tol"], _tracks_p))
+            _aux_p = _tracks_p = _rw_p = None
+            log(f"[isotopologue] post-strip stamp: {len(_IC.stripped_aux_rows(_post_strip['table']))} stripped "
+                "line(s) stamped as their parents' iso_child")
+    if gate_area is not None:
+        # P's area store lives from the pool loader to the last _merge() (spec §3.1): no merge follows, so its
+        # areas go now, for this run and for the caller alike (both hold this one GateArea)
+        gate_area.release()
 
     # ---- write the run ------------------------------------------------------------
+    # the selection state is read by the selection, the per-file runs and the residual
+    # stage only (all done): not held through the batch checks, the levels and the writes
+    rule = rule_src = rule_sn = rule_units = units_src = rule_admit = _bsrc = None
+    _idx = _hours = _occ = None
+    assign_kw.pop("occurrence", None)
+    # non-analyte rules (batch/r3.py after_merge): batch-level merged-ledger rules, once, after the
+    # residual stage's merge (a by-product reading withdrawn on its PASS; re-stamped)
+    try:
+        from peaky.batch import r3 as _R3
+        _r3_guard["on"] = True
+        res_m = _R3.after_merge(res_m, _stamp_series, TAB, profile=prof.name, resolution=rp,
+                                sigma_ppm=getattr(scale, "sigma_ppm", None),
+                                orbitrap=rp is not None and _IC.batch_class(rp, cfg.instrument_class) == "orbitrap",
+                                labelled=_R3.wp5_profile(prof.adducts), log=log)
+    except Exception as e:  # noqa: BLE001 -- the non-analyte step never fails a finished batch
+        log(f"[assign_batch] WARNING the post-merge merged-ledger step did not run: {type(e).__name__}: {e}")
     merged, jitter, merge_gates = res_m["merged"], res_m["jitter"], res_m["merge_gates"]
     trace_info, stamp_tol, ts_annot = res_m["trace_info"], res_m["stamp_tol"], res_m["ts_annot"]
+    res_m["ts_annot"] = None    # one reference to the stamp (the local), so a re-stamp can free it
     summary_plaus = {}
     # one audit row per touched peak (per-file O/C-monster + carbon-cluster demotes);
     # always written for a stable artifact set.
@@ -3677,7 +6098,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # gate that removed it (unidentified.vote_drops) -- read before the per-file rewrite
     # below turns the stripped readings' rows into iso_child / unexplained rows
     try:
-        vote_drop_table = _UN.vote_drops(full_ledgers, per_file, merged, drop_log,
+        vote_drop_table = _UN.vote_drops(merge_ledgers, per_file, merged, drop_log,
                                          tol_ppm=float(getattr(scale, "merge_ppm", tol_ppm)), offsets=offsets,
                                          jitter=jitter)
     except Exception as e:  # noqa: BLE001 -- a diagnostic table never fails a finished batch
@@ -3688,6 +6109,8 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # verdict 'parent removed', no SAT veto) ...
     res_m["isotopologue"], _n_orph = _IC.parent_removed(res_m.get("isotopologue"),
                                                         merge_gates["element_signature"].get("pairs"), log=log)
+    if _post_strip["on"]:
+        _post_strip["table"] = res_m["isotopologue"]     # a line whose parent left is no iso_child of it
     if isinstance(merge_gates.get("isotopologue"), dict):
         merge_gates["isotopologue"]["n_parent_removed"] = _n_orph
     # rule K's refutation on the merged tier (label_twins.demote_vetoed): a refutation that
@@ -3724,16 +6147,22 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     for sid in sorted(_rewritten):
         _led = full_ledgers[sid]
         _led.to_csv(os.path.join(pfdir, f"{sid}_ledger.csv"), index=False)
-        level_frames[sid] = EV.trim(_led)
+        merge_ledgers[sid] = _TGT.merge_view(_led)
+        level_frames[sid] = EV.trim(merge_ledgers[sid])
         for st_ in per_stats:
             if str(st_.get("sample_id")) == str(sid):
                 _recount_roles(st_, _led, _rw_summ["files"].get(sid), signature=_sg_summ["files"].get(sid))
+    # the full per-file ledgers are read by the merged-ledger gates' rewrite above only (each rewritten one is
+    # saved and re-viewed into merge_ledgers / level_frames), the pooled tier calibration's copy of them by the
+    # per-file stages' folds (all done): neither is held through the levels and the non-analyte rules
+    full_ledgers = pool_ledgers = _led = None
+    _release_heap()
     # why the batch's unexplained lines are unexplained (blocked.py): the per-file
     # ledgers as the merged-ledger gates left them, pooled by m/z at the merge's
     # window (offset-corrected, as align does) -- a diagnostic table, read by nothing
     from peaky.assignment import blocked as _BL
     try:
-        _BL.batch_table(full_ledgers, tol_ppm=getattr(scale, "merge_ppm", DEFAULT_TOL_PPM),
+        _BL.batch_table(merge_ledgers, tol_ppm=getattr(scale, "merge_ppm", DEFAULT_TOL_PPM),
                         offsets=offsets).to_csv(os.path.join(TAB, "unexplained_blocked.csv"), index=False)
     except Exception as e:  # noqa: BLE001 -- a diagnostic table never fails a finished batch
         log(f"[assign_batch] WARNING tables/unexplained_blocked.csv not written: {type(e).__name__}: {e}")
@@ -3742,7 +6171,19 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # the NOx-skeleton tier cap, said on the merged row: how many of the files that
     # commit the reading capped it (tiers.merged_skeleton_notes; the tier is the vote's)
     from peaky.assignment import tiers as _TI
-    merged, nox_skeleton_merged = _TI.merged_skeleton_notes(merged, full_ledgers)
+    merged, nox_skeleton_merged = _TI.merged_skeleton_notes(merged, merge_ledgers)
+    # S3b (batch/halclusters.py): HC1 row evidence on the ledger every merged-row removal has left, the
+    # own-set row recount and the hc0-level/3 interface (run_key null until S6; run_token set) + records
+    hc_written = None
+    if hc_table is not None:
+        try:
+            hc_written = _HC.write_in_run(out_dir, hc_table, merged, sample_ids=sample_ids,
+                                          gate=res_m.get("isotopologue"), log=log)
+            hc_summary["interface"] = {"written": True, "g6": hc_written["sidecar"].get("g6"),
+                                       "row_null_basis": hc_written["sidecar"].get("row_null_basis")}
+        except Exception as e:  # noqa: BLE001 -- the HC0 writer never fails a finished batch
+            log(f"[halclusters] WARNING the HC0 interface was not written: {type(e).__name__}: {e}")
+            hc_summary["interface"] = {"written": False, "error": f"{type(e).__name__}: {e}"}
     # ... plus the merged-ledger isotopologue gate's strips (iso_checks.veto_rows,
     # check 'SAT'): the pooled pair of a line the merged ledger gave to its parent is
     # refuted the same way, so evidence_levels.csv agrees with the merged ledger
@@ -3750,6 +6191,10 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     if len(_sat_veto):
         iso_table = (pd.concat([iso_table, _sat_veto], ignore_index=True) if len(iso_table)
                      else _sat_veto)
+    # ... and the non-analyte withdrawals (r3_withdrawals.csv, check 'WD'): another trace's isotope line
+    _wd_veto = _IC.withdrawal_veto_rows(TAB)
+    if len(_wd_veto):
+        iso_table = pd.concat([iso_table, _wd_veto], ignore_index=True) if len(iso_table) else _wd_veto
     iso_table.to_csv(os.path.join(TAB, "iso_checks.csv"), index=False)
     # ... and the batch series is RE-STAMPED from the merged ledger without them
     # (the first stamp named them: _batch_ts.parquet, the levels' series and the
@@ -3762,12 +6207,13 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         _aux_s, _tracks_s, _rw_s = res_m["stamp_inputs"]
         if _rewritten:
             from peaky.batch import timeseries as _TSI
-            _parts = [_TSI.identified_rows(_l) for _l in full_ledgers.values()]
+            _parts = [_TSI.identified_rows(_l) for _l in merge_ledgers.values()]
             if _rw_s is not None and len(_rw_s):
                 _parts.append(_rw_s)
             _aux_s = pd.concat(_parts, ignore_index=True) if _parts else None
+        ts_annot = None         # the old stamp is not held while the new one is built
         res_m.update(_stamp_series(merged, _aux_s, stamp_tol, _tracks_s))
-        ts_annot = res_m["ts_annot"]
+        ts_annot, res_m["ts_annot"] = res_m["ts_annot"], None
         if merge_gates["element_signature"]["removed"]:
             merge_gates["element_signature"]["restamped"] = True
         if _rewritten and isinstance(merge_gates.get("isotopologue"), dict) and _rw_summ["files"]:
@@ -3800,10 +6246,14 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # own run recorded other switches (a trace-first batch's residual files run
     # without the trace flag) is named in the log -- the record is the batch's
     from peaky.chem import contexts as _X
-    context_flags = _X.profile_flags(A.run_context_profile(
+    _run_prof = A.run_context_profile(
         context, reagent_profile=assign_kw.get("reagent_profile") or prof.name,
         adducts=assign_kw.get("adducts") or list(prof.adducts),
-        instrument_class=cfg.instrument_class, trace_sample=trace_sample is not None))
+        instrument_class=cfg.instrument_class, trace_sample=trace_sample is not None)
+    context_flags = _X.profile_flags(_run_prof)
+    # whether the context's element budget binds every proposer (a property of the
+    # context: ContextProfile.hard_element_budget), recorded beside its switches
+    hard_element_budget = bool(getattr(_run_prof, "hard_element_budget", False))
     _off = sorted(str(s_.get("sample_id")) for s_ in per_stats
                   if "context_flags" in s_ and s_["context_flags"] != context_flags)
     # what a reader of batch_summary.json must know about the run's own record
@@ -3829,26 +6279,60 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         "reflists_context": rl_context,
         "resolution": rp.as_dict() if rp is not None else None,
         "per_file": copy.deepcopy(per_stats), "amine_r_min": float(amine_r_min),
+        # the TOF test set reads the batch's fitted axis (docs/EVIDENCE_LEVELS.md section 1.3)
+        "mass_axis": _levels_mass_axis(axis_info),
         # the pair facts' reagent halogen: the profile's declared channels (C43)
         "reagent_halogen": EV.channel_halogen(prof.adducts),
     }
-    level_ledgers = {sid: pd.read_csv(os.path.join(pfdir, f"{sid}_ledger.csv"), low_memory=False)
+    level_ledgers = {sid: _TGT.merge_view(pd.read_csv(os.path.join(pfdir, f"{sid}_ledger.csv"), low_memory=False))
                      for sid in sorted(level_frames)}
     run_inputs = EV.RunInputs(
         summary=level_summary, merged=_reparsed(merged), ts=_ts_for_levels(ts_annot),
         iso_checks=iso_table, label_twins=twins_table, neutral_pairs=pairs_table,
         protected=set(protected_neutrals), activation=rl_record)
-    partners, partner_counts = _corroborate_partners(cross_sources, log=log)
-    levels = EV.level_batch(level_ledgers, run_inputs=run_inputs, partners=partners or None)
+    partners, partner_counts, same_air = _corroborate_partners(cross_sources, log=log)
+    # S5: the levels read the run's own in-run HC0 table (S3b wrote it, run_key null until S6)
+    hc0_in_run = None
+    if hc_written is not None:
+        from peaky.assignment.levels import hc0 as _HC0L
+        try:
+            hc0_in_run = _HC0L.load_in_run(TAB, _HC.run_token(out_dir))
+        except Exception as e:  # noqa: BLE001 -- a table the levels may not read opens nothing
+            log(f"[halclusters] WARNING the levels do not read the in-run HC0 table: {type(e).__name__}: {e}")
+    levels = EV.level_batch(level_ledgers, run_inputs=run_inputs, partners=partners or None, same_air=same_air,
+                            axis_table=tof_axis_table, hc0=hc0_in_run)
+    hc0_in_run = None
+    run_inputs = None           # the levels' copy of the series is not held to the end of the run
+    same_air_record = (level_summary.get("mass_axis") or {}).get("tof_axis", {}).get("registered")
     merged = EV.stamp_merged(merged, levels)
-    EV.for_output(levels).to_csv(os.path.join(TAB, "evidence_levels.csv"), index=False)
+    _lv_out = EV.for_output(levels)
+    # tables/evidence_levels.csv is written twice: here, as the levels made it (no merged_tier), so a
+    # run that fails in a later step still leaves the table; and again beside the merged ledger, after
+    # the last step that can change a tier, with the final merged tier (final_levels_table) -- the
+    # file of a finished run is the second. The merged tiers at the levels, for that count:
+    _lv_out.to_csv(os.path.join(TAB, "evidence_levels.csv"), index=False)
+    _lv_table, _tiers_at_levels = _lv_out, _tier_map(merged)
+    if topup_rows is not None:
+        # the evidence top-up's post-level audit: the level each line it served actually got
+        _tu_tab = _TU.audit_table(topup_rows, _lv_out)
+        _tu_tab.to_csv(os.path.join(TAB, "evidence_topup.csv"), index=False)
+        topup_rec["level_after"] = _TU.audit_counts(_tu_tab)
+        _tu_tab = None
+    _lv_out = None
     # the isotope-contradiction guard on the merged ledger (isoguard.guard_merged): an
     # Assigned row whose POOLED pair the levels' own isotope facts contradict (13C count,
     # an absent own 34S / 37Cl line, a 34S / 37Cl line it cannot explain) gets the note, and in
     # the 'demote' mode is Candidate ('note', the default, keeps the tier). The per-file guard
     # (stage isotope_guard) already noted / held the files' rows before the vote; this reads the
     # facts of every file together
-    merge_gates["isotope_guard"] = _merged_isotope_guard(merged, levels, full_ledgers, cfg, log=log)
+    merge_gates["isotope_guard"] = _merged_isotope_guard(merged, levels, merge_ledgers, cfg, log=log)
+    # S4: the HC2 envelope record (records only; tables/envelope_record.csv)
+    if hc_written is not None:
+        try:
+            _HC.write_envelope(TAB, _HC.envelope_record(hc_table, hc_written["ev"], hc_written["row_detail"]))
+        except Exception as e:  # noqa: BLE001 -- a records table never fails a finished batch
+            log(f"[halclusters] WARNING tables/envelope_record.csv not written: {type(e).__name__}: {e}")
+    hc_written = None
     # the episode evidence (episode_evidence.judge; only in a batch with episode files): an episodic
     # reading in <= 3 files is judged on its episode's own spectra -- Assigned from that episode only
     # when its mass, its isotope lines, its alias rivals, no hold and a second fact all say so
@@ -3859,7 +6343,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
                 for st_ in per_stats if isinstance(st_.get("degeneracy_cal"), dict)}
         _edg = {str(st_.get("sample_id")): st_.get("noise_edge_cps") for st_ in per_stats}
         ee_table, merge_gates["episode_evidence"] = _EE.judge(
-            merged, full_ledgers, ts_annot if ts_annot is not None else ts_peaks, windows=_win, edges=_edg,
+            merged, merge_ledgers, ts_annot if ts_annot is not None else ts_peaks, windows=_win, edges=_edg,
             adducts=list(prof.adducts or []), labelled=any("^N" in str(a) for a in (prof.adducts or [])),
             levels=levels, tol_ppm=float(getattr(scale, "merge_ppm", tol_ppm)), exempt=frozenset(curated or ()),
             orbitrap=(cfg.instrument_class == "orbitrap"), mode=episode_evidence,
@@ -3880,7 +6364,20 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # the --corroborate sources: what fed the vote's cross set, and the
         # other-source partners each Orbitrap-class run dir gave
         "n_corroborate": int(len(cross)), "cross_source": cross_sources,
+        # --cross-set-strict (recorded only when on): the switch, every member a strict partner gave (records per
+        # source, and the distinct neutrals), the neutrals sources it did not judge gave, by name
+        **({"cross_set_strict": {"on": True, "scope": strict_scope, "n_members": len(cross_members),
+                                  "n_member_neutrals": len({m["neutral"] for m in cross_members}),
+                                  "members": cross_members, "n_dropped": len(cross_dropped),
+                                  "n_dropped_neutrals": len({d["neutral"] for d in cross_dropped}),
+                                  "dropped": cross_dropped, "unclassed_sources": cross_unclassed,
+                                  "n_not_judged_neutrals": len({d["neutral"] for d in cross_not_judged}),
+                                  "members_not_judged": cross_not_judged, "list_roles_used": cross_roles}}
+           if cross_set_strict else {}),
         "partners": partner_counts,
+        # a TOF's same-air partner (a TOF-class --corroborate run dir): the axis registration it gave the levels
+        "same_air": ({"partner": same_air.name, "reagent": same_air.reagent, "registered": same_air_record}
+                     if same_air is not None and klass == "tof" else None),
         "amine_r_min": float(amine_r_min),
         "neutral_pairs": _NP.summary(pairs_table, _pair),
         "label_twins": _LT.summary(twins_table, prof),
@@ -3889,7 +6386,8 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     log(f"[assign_batch] evidence levels (peaky {EV.SCALE_RELEASE}) over {len(level_ledgers)} pooled "
         f"file(s), instrument class {klass or 'unknown'}: {ev_summary['pooled']} "
         f"({ev_summary['n_pairs']} neutral/adduct pairs); {ev_summary['n_unstamped']} merged row(s) "
-        f"without a pooled pair -> tables/evidence_levels.csv")
+        f"without a pooled pair -> tables/evidence_levels.csv (written again with merged_tier beside the "
+        f"merged ledger)")
     # an Orbitrap-class batch none of whose files calibrated the degeneracy window
     # (a sparse peak table: too few isotope-backed core rows) has no level at all --
     # said once for the run, in the summary, the console and the report, not only
@@ -3940,28 +6438,64 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         klass=_MO.instrument_class(resolution=rp, instrument_types=[(s_ or {}).get("instrument_type")
                                                                     for s_ in scorings.values()]),
         threshold=_MO.flag_mz(_cfg), halogen=level_summary["reagent_halogen"], resolution=rp, log=log)
+    level_ledgers = level_frames = None     # the levels' inputs: read up to the flag above, not through the non-analyte rules
+    _release_heap()
     # the bright lines no batch output explains (unidentified.build): every per-file row
     # bright in its file that ends unexplained, an isotope child / artifact whose parent
     # the merged ledger does not hold Assigned, or an M0 row the vote dropped -- binned by
     # m/z, with why; written for every run (header only when none)
     try:
-        unident = _UN.build(full_ledgers, per_stats, merged, drops=vote_drop_table, ts=ts_annot,
+        unident = _UN.build(merge_ledgers, per_stats, merged, drops=vote_drop_table, ts=ts_annot,
                             tol_ppm=float(getattr(scale, "merge_ppm", tol_ppm)), offsets=offsets,
                             axis_info=axis_info, resolution=rp)
     except Exception as e:  # noqa: BLE001 -- a diagnostic table never fails a finished batch
         log(f"[assign_batch] WARNING tables/unidentified.csv not built: {type(e).__name__}: {e}")
         unident = _UN.empty_table()
+    merge_ledgers = None        # the merge's per-file views: unidentified.build is their last reader
+    _release_heap()
     unident_path = _UN.write(unident, TAB)
     vote_drop_table.to_csv(os.path.join(TAB, "vote_drops.csv"), index=False)
     unident_summary = _UN.summary(unident, vote_drop_table)
     log(f"[assign_batch] unidentified bright lines: {unident_summary['rows']} "
         f"({unident_summary['by_why']}); vote drops {unident_summary['vote_drops']} -> "
         f"tables/{os.path.basename(unident_path)}, tables/vote_drops.csv")
+    # non-analyte rules (batch/r3.py): the non-analyte lines of the final stamp (new origin columns on
+    # unknown peaks only), the stamped-series budget, the unassigned traces and the ratio
+    # test's calibration -- no ledger row, role, ion formula or tier changes
+    try:
+        from peaky.batch import r3 as _R3
+        ts_annot = _R3.finish(TAB, ts_annot, rp, prof.name, sigma_ppm=getattr(scale, "sigma_ppm", None), log=log,
+                              orbitrap=rp is not None and _IC.batch_class(rp, cfg.instrument_class) == "orbitrap")
+        if res_m.get("offtrack") is not None:
+            res_m["offtrack"].to_csv(os.path.join(TAB, "stamp_offtrack.csv"), index=False)
+    except Exception as e:  # noqa: BLE001 -- a diagnostic table never fails a finished batch
+        log(f"[assign_batch] WARNING the post-merge tables were not written: {type(e).__name__}: {e}")
+    from peaky.assignment.levels import axis as _AX    # tables/axis_bound.csv; the F2 note on a TOF batch's rows
+    merged, axis_bound = _AX.batch_outputs(merged, levels, level_summary, axis_info, ts_annot, TAB, log=log)
+    # the final merged rows that share an identity (the merge window cut one ion in two, or a re-read
+    # landed on another row's identity): marked, never joined -- after every step that relabels or
+    # removes a merged row, before the tables are written
+    merged, merge_gates["dup_identity"] = mark_dup_identities(merged, resolution=rp, log=log)
+    # the final merged tier beside the pooled tier in the evidence table (merged_tier), and every tier
+    # changed after the last stamp on the stamped series -- the tier label only, row by row; no level
+    # and no other stamp column changes
+    _lv_table, tier_refresh = final_levels_table(_lv_table, _tiers_at_levels, merged)
+    _lv_table.to_csv(os.path.join(TAB, "evidence_levels.csv"), index=False)
+    _lv_table = _tiers_at_levels = None
+    tier_refresh.update(n_stamped_peaks_retiered=0, n_identities_same_stamp_position=0)
+    if ts_annot is not None:
+        tier_refresh["n_stamped_peaks_retiered"] = refresh_stamped_tiers(ts_annot, merged, stats=tier_refresh)
+    merge_gates["tier_refresh"] = tier_refresh
+    log(f"[assign_batch] tables/evidence_levels.csv rewritten with the final merged tier (merged_tier): "
+        f"{tier_refresh['n_pairs_tier_changed']} pair(s) whose merged tier changed after the levels, "
+        f"{tier_refresh.get('n_stamped_peaks_retiered', 0)} stamped peak(s) re-tiered")
     merged.to_csv(os.path.join(out_dir, "merged_ledger.csv"), index=False)
     jitter.to_csv(os.path.join(TAB, "jitter.csv"), index=False)
     # the reagent-water rungs and the merged readings they displaced (always written:
     # a stable artifact set; header only when the profile declares no water cores)
     res_m["reagent_water"].to_csv(os.path.join(TAB, "reagent_water.csv"), index=False)
+    if res_m.get("source_ions") is not None and len(res_m["source_ions"]):
+        res_m["source_ions"].to_csv(os.path.join(TAB, "source_ions.csv"), index=False)
     # the isotopologue rows the merged ledger gave to their parent, and the mixed /
     # exempt lines it only noted (always written: header only when none)
     res_m["isotopologue"].to_csv(os.path.join(TAB, "isotopologue_rows.csv"), index=False)
@@ -3974,7 +6508,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # the FINAL per_file/_batch_ts.parquet (in parallel mode this overwrites the raw
     # worker-transfer copy)
     if ts_annot is not None:
-        ts_annot.to_parquet(os.path.join(pfdir, "_batch_ts.parquet"))
+        _series_with_attrs(ts_annot, ts_attrs).to_parquet(os.path.join(pfdir, "_batch_ts.parquet"))
         _n_ass = int(ts_annot["neutral_formula"].notna().sum())
         _n_ion = int(ts_annot["ion_formula"].notna().sum())
         log(f"[assign_batch] _batch_ts.parquet: {len(ts_annot)} peaks, {_n_ass} "
@@ -4042,6 +6576,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # the record of the second stage, beside the cover's (`selection` is our
         # own dict: a caller's selection_meta was copied above)
         selection["residual"] = residual_meta
+        selection.setdefault("units", {})["residual"] = residual_meta.get("unit")
     # the side channels the files OPENED (each file's stats carries its own list),
     # unioned in file order, and how many files opened each
     side_opened: list = []
@@ -4051,6 +6586,12 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
             if a not in side_opened:
                 side_opened.append(a)
             side_files[a] = side_files.get(a, 0) + 1
+    if any(x.get("acid_clusters") for x in per_stats):
+        _acr = [x["acid_clusters"] for x in per_stats if x.get("acid_clusters")]
+        log(f"[assign_batch] acid-cluster side channel {_acr[0]['channel']}: gate open in "
+            f"{sum(1 for r in _acr if r.get('open'))} of {len(_acr)} files, acted in "
+            f"{sum(1 for r in _acr if r.get('acted'))}; {sum(int(r.get('committed') or 0) for r in _acr)} "
+            f"committed, {sum(int(r.get('relabelled') or 0) for r in _acr)} relabelled")
     if side_opened:
         log(f"[assign_batch] side channels opened: "
             + ", ".join(f"{a} ({side_files[a]} of {len(per_stats)} files)" for a in side_opened))
@@ -4068,6 +6609,9 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         "reagent": prof.name, "label": prof.label, "context": context,
         # the context profile's run-level switches ({} = the named context as is)
         "context_flags": context_flags,
+        # the context's element budget binds every proposer (passes 4 / 6 / 7 and the
+        # element-evidence backstop; ContextProfile.hard_element_budget)
+        "hard_element_budget": hard_element_budget,
         # what the run's record cannot say on its own (a list of {'what',
         # 'message', ...}; [] when nothing): a trace-first batch's files that ran
         # with other context switches than `context_flags`
@@ -4090,6 +6634,11 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         "side_channels_files": side_files,
         "side_channels_requested": list(cfg.side_channels or ()),
         "side_channels_source": side_source,
+        # the acid-cluster side channel (assignment/acid_clusters.py): opened per file
+        # on the file's own evidence (per_file[].acid_clusters: obs, decoys, siblings,
+        # spec, open, acted, what it committed / relabelled); this is the run's pool.
+        # null = not requested. An acting file also lists it in side_channels above
+        "acid_clusters": _AC.run_summary(per_stats, cfg.side_channels, side_source, merged),
         # the reagent halogen of the profile's declared channels (C43): what the
         # pooled pair facts read, and what a post-hoc re-level of this run reads
         "reagent_halogen": level_summary["reagent_halogen"],
@@ -4100,9 +6649,11 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # the batch-derived brightness floor (empty when the multiple was pinned
         # by a flag / cfg / profile, or could not be derived): the transient share
         # per grid multiple and the one chosen
-        "gate": gate_info,
+        "gate": {**gate_info, **({"tof_error": tof_error_rec} if tof_error_rec is not None else {})},
         # the trace reconciliation of the merged ledger (empty without a TS)
         "traces": trace_info,
+        # the trace-label order asked for (run's trace_label_order; traces.trace_label_order is the one that ran)
+        "trace_label_order": trace_label_order,
         "n_files": len(sample_ids), "sample_ids": sample_ids,
         # the gate actually used, and where the multiple came from (a
         # profile-supplied value reads differently from the package default);
@@ -4134,7 +6685,10 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         "resolution": rp.as_dict() if rp is not None else None,
         "resolvability": _sum_counts(x.get("resolvability") for x in per_stats),
         "merged_tiers": merged["tier"].value_counts().to_dict() if len(merged) else {},
-        "n_in_all_files": int((merged["n_files"] == len(sample_ids)).sum()) if len(merged) else 0,
+        # "in all files" = in every file that SEARCHED the ion: a targeted file never searched the others
+        # (align's n_files_searched); a run without targeted files divides by the batch's files as before
+        "n_in_all_files": (int((merged["n_files"] == (merged["n_files_searched"] if "n_files_searched" in merged.columns
+                                                      else len(sample_ids))).sum()) if len(merged) else 0),
         "n_single_file": int((merged["n_files"] == 1).sum()) if len(merged) else 0,
         "formula_disagreements": int((~merged["formula_agree"]).sum()) if len(merged) else 0,
         # ... of which clusters where the files named DIFFERENT IONS (the rest are
@@ -4154,6 +6708,7 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # count (a later drop to 0 shows), `unidentified` by why + the vote-drop counts
         "unidentified_bright": int(unident_summary["rows"]),
         "unidentified": unident_summary,
+        "unassigned_record": _UR.status(TAB),     # tables/unassigned_record.json (ran / counts / error)
         "plausibility": summary_plaus,
         "plausibility_audit_rows": n_audit,
         # the evidence levels (docs/EVIDENCE_LEVELS.md): pooled = one count per
@@ -4166,6 +6721,8 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         "claims": claims_summary,
         # why the scale assessed nothing on this run (no file calibrated), else null
         "levels_not_assessed_reason": levels_na_reason,
+        # the mass axis's bound per m/z (levels.axis; tables/axis_bound.csv)
+        "axis_bound": axis_bound,
         # where each file's tier calibration came from (its own core, the batch's
         # pooled core, none): the batch's weakest in one word, the files per
         # source, and the pooled core itself (assignment/calpool.py; null when
@@ -4191,6 +6748,8 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # whether it ran, the m/z threshold of its two reasons, and the Assigned /
         # flagged counts below and at or above it (tier and level unchanged)
         "tof_flag": tof_flag,
+        # the TOF M+1 models the files' 13C clamps and scorers read (tof_m1.py; null off a TOF batch)
+        "tof_m1": _tof_m1_summary(per_stats),
         "reflists_active": RL.active_versions(reflists_active),   # [(id, data_version)]
         # how the lists were activated: {tags, matched: {tag: [[field, keyword]]},
         # active: [[id, version, how]]} (the evidence level's context source)
@@ -4198,6 +6757,13 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # the pinned record of each list the run read (id, version, sha256, roles,
         # pinned, how activated): what run_manifest.json carries as `lists`
         "lists": RL.lists_record(reflists_active, rl_record),
+        # the lists' assignment-time roles (the --list-roles switch) and which active lists acted
+        "list_roles": _list_roles_record(reflists_active, cfg),
+        # the name universe and the level options the levels read (levels.universe / naming)
+        **_universe_summary(),
+        # the HC0 read (batch/halclusters.py) with the run's live halogen-cluster switch state; no key on a TOF or a
+        # trace-first batch (nothing of it runs there)
+        **({"halclusters": hc_summary} if hc_summary is not None else {}),
         "amine_r_min": float(amine_r_min),
         "per_file": per_stats,
         # RUN-TIME metadata, not material data: how long the assignment actually
@@ -4214,9 +6780,11 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
         # episode stage's files are assigned with the cover's (their ions read `stage`
         # = cover) but counted apart here, so its yield is readable; the key is there
         # only when the stage added a file (a batch without one keeps its summary)
+        n_tu = len(topup_new)
         summary["n_files_by_stage"] = {STAGE_COVER: int(n_cover - n_ep),
                                        **({SS.ROLE_EPISODE: n_ep} if n_ep else {}),
-                                       **({STAGE_RESIDUAL: int(len(sample_ids) - n_cover)} if residual else {})}
+                                       **({STAGE_RESIDUAL: int(len(sample_ids) - n_cover - n_tu)} if residual else {}),
+                                       **({_TU.TOPUP_STAGE: n_tu} if n_tu else {})}
     if residual:
         summary["merged_by_stage"] = (merged["stage"].value_counts().to_dict()
                                       if len(merged) and "stage" in merged.columns else {})
@@ -4238,12 +6806,19 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     log(f"[assign_batch] assigned {len(sample_ids)} samples in "
         f"{summary['elapsed_s']:.1f}s (n_jobs={n_jobs})")
     IO.clear_axis_correction(axis_ids)     # the correction belongs to this run only
+    # (the batch S/N verdict and the HC0 worker state this run set are cleared by _clears_batch_snr_verdict and
+    # _clears_hc0_state, on any exit)
     return {"profile": prof, "context": context, "sample_ids": sample_ids,
             "per_file": per_file, "offsets": offsets, "merged": merged,
             "jitter": jitter, "summary": summary, "out_dir": out_dir,
             "evidence": levels,
             "residual_samples": rsel, "stages": dict(stages),
+            # the pooled episode stage's picks (episode_groups=; None when it did not run or picked none)
+            "episode_samples": pool_episode_sel,
+            # the evidence top-up's new picks (role 'topup', with their lines) and its re-run files' lines
+            # (None / {} when it did not run or picked none)
+            "topup_samples": topup_sel, "topup_reruns": dict(topup_reruns),
             # the time series every stage read (axis-corrected, with AXIS_COL, when
             # summary['mass_axis']['applied']); the pipeline's cluster and Van
-            # Krevelen figures read it
-            "ts_peaks": ts_peaks}
+            # Krevelen figures read it; with the attrs it was handed
+            "ts_peaks": _series_with_attrs(ts_peaks, ts_attrs)}

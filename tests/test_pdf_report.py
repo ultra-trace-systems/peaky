@@ -371,8 +371,8 @@ _rsel = {"method": "presence-cover", "k": 15, "n_samples": 6154, "n_bins": 4702,
          "tol_ppm": 6.0, "k_min": 6, "k_max": 30, "min_gain": 0.005, "next_gain": 0.004,
          "residual": {"n_bins_residual": 36, "n_universe": 4702, "n_uncovered": 846,
                       "n_explained": 12, "n_below_floor": 798,
-                      "floor": {"min_x_edge": 5.0, "min_cps": None,
-                                "edge_median_cps": 154.0, "source": "5x the sample's noise edge"},
+                      "floor": {"min_sn": 5.0, "min_cps": None,
+                                "edge_median_cps": 154.0, "source": "S/N >= 5 somewhere (the coverage rule)"},
                       "frac_of_max": 0.5, "k": 10, "k_max": 10,
                       "coverage_of_residual": 0.72, "stop_reason": "k_max",
                       "next_gain": 0.05, "sample_ids": [f"z{i}" for i in range(10)]}}
@@ -380,17 +380,24 @@ _rctx = {"n_files": 25, "batch": {"selection": _rsel}}
 _rtxt = " ".join(t for _s, t in R._selection_lines(_rctx) if isinstance(t, str))
 check("methods: the residual stage gets its own bullet, from the recorded block",
       "Residual stage" in _rtxt and "846" in _rtxt and "12 are explained" in _rtxt
-      and "798 never reach" in _rtxt and "36 were targeted" in _rtxt
-      and "10 extra file(s) cover 72%" in _rtxt and "'k_max'" in _rtxt
-      and "5× the sample's noise edge" in _rtxt, _rtxt)
+      and "798 sit under an absolute floor" in _rtxt and "36 were targeted" in _rtxt
+      and "10 extra file(s) cover 72%" in _rtxt and "'k_max'" in _rtxt and "cap 10" in _rtxt
+      and "S/N ≥5" in _rtxt, _rtxt)
+_rule = {"n_universe": 3527, "bright_sn": 5.0, "held": {"cover": {"share": 0.84}, "residual": {"share": 0.964}},
+         "not_held": {"n": 126, "by_reason": {"explained_by_stamp": 126}}}
+_rtxt2 = " ".join(t for _s, t in R._selection_lines({"n_files": 25, "batch": {"selection": dict(_rsel, rule=_rule)}})
+                  if isinstance(t, str))
+check("methods: the coverage rule's bullet -- the universe, the held share, the not-held reasons",
+      "Coverage rule: 3527 units reach S/N ≥5" in _rtxt2 and "96.4% are held" in _rtxt2
+      and "explained_by_stamp 126" in _rtxt2, _rtxt2)
 _rcov = R._residual_cover_text(_rsel)
 check("cover: the selection line gains the residual clause (targets, files, coverage, stop)",
-      _rcov.startswith(" Residual stage: 36 of the 846 bins") and "10 extra file(s)" in _rcov
+      _rcov.startswith(" Residual stage: 36 of the 846 units bright") and "10 extra file(s)" in _rcov
       and "72%" in _rcov and "k_max" in _rcov, _rcov)
 _rnone = dict(_rsel, residual=dict(_rsel["residual"], n_bins_residual=0, k=0,
                                    stop_reason="empty", sample_ids=[]))
 check("cover: a stage with nothing to target says so, without a file count",
-      "none of the 846 bins" in R._residual_cover_text(_rnone)
+      "none of the 846 bright units" in R._residual_cover_text(_rnone)
       and "extra file(s)" not in R._residual_cover_text(_rnone), R._residual_cover_text(_rnone))
 check("cover: no residual block (a cover-only run) -> no clause at all",
       R._residual_cover_text({k: v for k, v in _rsel.items() if k != "residual"}) == "")
@@ -404,7 +411,8 @@ check("floor text: an absolute floor reads in cps, both bounds joined with 'and'
       R._residual_floor_text({"floor": {"min_x_edge": None, "min_cps": 1000.0}}) == "1000 cps"
       and R._residual_floor_text({"floor": {"min_x_edge": 8.0, "min_cps": 700.0}})
       == "8× the sample's noise edge and 700 cps"
-      and R._residual_floor_text({}) == "no floor")
+      and R._residual_floor_text({}) == "no floor"
+      and R._residual_floor_text({"floor": {"min_sn": 5.0, "min_cps": None}}) == "S/N ≥5")
 
 
 def test_all():

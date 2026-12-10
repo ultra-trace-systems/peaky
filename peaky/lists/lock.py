@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 
 from peaky.lists.snapshot import schema_version, species_sha256
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"  # 0.2.0: source_doi from a v1 snapshot's references, source_isbn
 
 LOCK_NAME = "catalog.lock"
 LOCK_SCHEMA = 1
@@ -69,16 +69,29 @@ def snapshot_version(d: dict) -> str:
     return str(d.get("data_version", ""))
 
 
-def lock_entry(d: dict, filename: str) -> dict:
+def source_citation(d: dict) -> tuple:
+    """(doi, isbn) of a snapshot's source: a v2 `source.doi`, else the first DOI its own `references` give; the
+    first ISBN only when there is no DOI (a 3c list must be citable)."""
     src = d.get("source") if isinstance(d.get("source"), dict) else {}
-    return {
+    refs = [r for r in (d.get("references") or ()) if isinstance(r, dict)]
+    doi = src.get("doi") or next((r["doi"] for r in refs if r.get("doi")), None)
+    isbn = None if doi else next((r["isbn"] for r in refs if r.get("isbn")), None)
+    return doi, isbn
+
+
+def lock_entry(d: dict, filename: str) -> dict:
+    doi, isbn = source_citation(d)
+    out = {
         "version": snapshot_version(d),
         "sha256": species_sha256(d.get("species", [])),
         "file": os.path.basename(filename),
-        "source_doi": src.get("doi"),
+        "source_doi": doi,
         "roles": list(d.get("roles") or ()),
         "schema_version": schema_version(d),
     }
+    if isbn:
+        out["source_isbn"] = isbn
+    return out
 
 
 def update_lock(lock: dict, d: dict, filename: str) -> dict:

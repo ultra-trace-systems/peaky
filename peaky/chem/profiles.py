@@ -83,6 +83,11 @@ class ReagentProfile:
     # module. Empty = off (the positive-mode profiles: urea.H+.H2O is 5e-5 of
     # urea.H+ on the uronium Orbitrap).
     water_cores: tuple = ()
+    # SOURCE IONS (batch.source_ions): the ion source's own anions this chemistry's spectra carry whatever the
+    # sample -- O2-., O2-.(H2O), O3-., CO3-., HCO3- (ion compositions) -- which no pass reads as a molecule. A batch
+    # stamps those it shows (present in half a segment's spectra, 3x its decoys) as reagent rows, with the isotope
+    # lines of every reagent row. Empty = off.
+    source_ions: tuple = ()
     # NEUTRAL PAIR (rule U, docs/EVIDENCE_LEVELS.md section 3.2 `upair`): a
     # (bare, cluster) adduct pair of this chemistry whose two ions, seen together
     # at exact mass and co-varying, were read as establishing the NEUTRAL the way
@@ -100,10 +105,15 @@ class ReagentProfile:
     # the polarity-wide set read ions the run already held, or ions with no
     # support (a carbonate cluster of the C(n-1) neutral is the same ion as the
     # Cn radical anion; a di-bromide reading whose own 81Br line is missing; a
-    # sodium adduct that tracks no partner). Only the uronium profile declares
-    # one: [M+NH4]+, the ammonium adduct the urea source makes, which the batch's
+    # sodium adduct that tracks no partner). The uronium profile declares
+    # [M+NH4]+, the ammonium adduct the urea source makes, which the batch's
     # amine gate (cleanup.prefer_amine_over_ammonium) then confirms by time
-    # behaviour or re-reads as the protonated amine. Empty = closed. A run opens
+    # behaviour or re-reads as the protonated amine. The nitrate profile declares
+    # its ACID CLUSTER [M+HNO3+NO3]- (Y.HNO3.NO3-, chemistry.ACID_CLUSTER_
+    # CHANNELS): a decomposition alias with no server mechanism, so declaring it
+    # only asks -- each file opens it on its own evidence (acid_clusters.py: a
+    # +HNO3 pair excess over decoys that is specific against the nitrogen
+    # sibling offsets) and acts on it on a TOF-class run only. Empty = closed. A run opens
     # others with `--side-channels` (PassConfig.side_channels), which outranks
     # this tuple; copied onto the cfg by `apply_side_channels`.
     side_channels: tuple = ()
@@ -123,6 +133,7 @@ BR = ReagentProfile(
     # Br- / Br2-. / Br3- and HNO3.Br- (a mixed-inlet core: its water ladder is a
     # reagent-side series like NO3-'s; the core itself stays the HNO3 [M+Br]- reading)
     water_cores=("Br", "Br2", "Br3", "HBrNO3"),
+    source_ions=("O2", "H2O3", "O3", "CO3", "HCO3"),   # batch.source_ions
     aliases=("br", "bromide", "br-cims", "br-"),
 )
 
@@ -170,6 +181,10 @@ NO3 = ReagentProfile(
     # (HNO3)2.NO3- core has no analyte reading and is itself a reagent row
     # (batch.reagent_water.REAGENT_ONLY_CORES), as are its water clusters
     water_cores=("NO3", "HN2O6", "H2N3O9", "NO2"),
+    source_ions=("O2", "H2O3", "O3", "CO3", "HCO3", "H2CNO6"),   # batch.source_ions
+    # the acid cluster Y.HNO3.NO3-: requested here, opened per file on evidence
+    # (assignment/acid_clusters.py); `--side-channels none` closes it
+    side_channels=("[M+HNO3+NO3]-",),
     aliases=("no3", "nitrate", "no3-", "nitrate-cims"),
 )
 
@@ -194,6 +209,7 @@ NO3_15N = ReagentProfile(
     label_max=2,          # up to di-organonitrate
     ion_only_channels=("[M]-.",),   # as NO3: the M-. line beside each acid's [M-H]-
     water_cores=("^NO3", "H^N2O6", "H2^N3O9"),   # the labelled cores (the monomer and dimer sit below a m/z 130 window)
+    source_ions=("O2", "H2O3", "O3", "CO3", "HCO3"),   # batch.source_ions
     aliases=(
         "no3-15n",
         "15no3",
@@ -367,6 +383,33 @@ NH4_14N = ReagentProfile(
     aliases=("nh4_14n", "nh4-14n", "14nh4"),
 )
 
+# Protonated-AMINE CIMS -- positive mode, n-propylamine reagent. The reagent
+# ions are protonated propylamine C3H10N+ (60.0808) and its proton-bound dimer
+# (C3H9N)2H+ (119.1543), both labelled by reagents.build_library("propylamine").
+# Analytes cluster onto the reagent ion: [M+C3H7NH3]+ (+60.0808, server
+# mechanism '[M+C3H7NH3]+'); only bases STRONGER than the reagent amine take
+# the proton outright, so [M+H]+ is mostly other amines -- small saturated ones
+# whose H/C (3.0 at C3) the uronium context refuses, hence the `aminium`
+# context. REAGENT-N ISOBAR: X.C3H10N+ is mass- and isotope-identical to [M+H]+
+# of the amine X+C3H9N, so the cluster channel is an N-donor
+# (tiers.N_DONOR_ADDUCTS) and a pure hydrocarbon on it is re-read as that
+# amine's [M+H]+ (cleanup.relabel_reagent_n_adducts) -- the uronium/NH4 rulings.
+# PROVISIONAL: built from a first acquisition on a ~3-4k resolving-power TOF;
+# validate the channels on your instrument (or override via --reagent-config).
+PAM = ReagentProfile(
+    name="PAm",
+    label="Propylamine+ CIMS",
+    polarity="+",
+    adducts=["[M+H]+", "[M+C3H7NH3]+"],
+    normaliser="tic",
+    reagent_ion_re=r"^C3H10N\+?$",
+    ranges="C0-30 H0-70 N0-4 O0-15 S0-2",
+    detect_adduct="[M+C3H7NH3]+",
+    context="aminium",
+    aliases=("pam", "pam+", "propylamine", "n-propylamine", "propylaminium",
+             "propylamine-cims"),
+)
+
 PROFILES: dict[str, ReagentProfile] = {
     BR.name: BR,
     UR.name: UR,
@@ -376,6 +419,7 @@ PROFILES: dict[str, ReagentProfile] = {
     EASYIC.name: EASYIC,
     NH4_15N.name: NH4_15N,
     NH4_14N.name: NH4_14N,
+    PAM.name: PAM,
 }
 _BY_ALIAS = {a: p for p in PROFILES.values() for a in (p.name.lower(), *p.aliases)}
 # the registry as the package ships it: what a freshly imported module holds

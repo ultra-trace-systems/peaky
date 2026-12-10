@@ -53,28 +53,46 @@ import pandas as pd
 
 TS_COLUMNS = ["sample_item_id", "neutral_formula", "adduct"]
 
-# The evidence scale's vocabulary (peaky.assignment.evidence: LEVEL_ORDER,
-# BUCKETS, CLAIMS, the buckets' claims and the level sets), kept here so the
-# script reads a run dir without peaky installed; a test pins them equal to the
-# package's.
-LEVEL_ORDER = ["1", "2", "3c", "4a", "4b", "5a", "5b"]
-BUCKETS = ["reagent", "NA"]
-CLAIMS = ("identified", "neutral", "ion", "tentative")
-CLAIM_REAGENT = "reagent"
-CLAIM_NA = "not assessed"
-CLAIM_KEYS = CLAIMS + (CLAIM_REAGENT, CLAIM_NA)
-CLAIM_IDENTIFIED = frozenset({"1", "2", "3c"})
-CLAIM_NEUTRAL = frozenset({"4a"})
-CLAIM_ION = frozenset({"4b"})
+# The evidence scale's vocabulary: imported from its one definition source
+# (peaky.assignment.levels.scale). Without peaky installed the script falls back
+# to the copy below, so it still reads a run dir; a test pins the copy equal to
+# the package's.
+_FALLBACK_VOCAB = dict(
+    LEVEL_ORDER=["1", "2a", "2b", "2c", "3a", "3b", "3c", "3d", "4a", "4b", "4c", "5a", "5b"],
+    BUCKETS=["reagent", "NA"],
+    CLAIMS=("identified", "neutral", "ion", "tentative"),
+    CLAIM_REAGENT="reagent",
+    CLAIM_NA="not assessed",
+    CLAIM_KEYS=("identified", "neutral", "ion", "tentative", "reagent", "not assessed"),
+    CLAIM_IDENTIFIED=frozenset({"1", "2a", "2b", "2c", "3a", "3c"}),
+    CLAIM_NEUTRAL=frozenset({"4a", "4b", "3b", "3d"}),
+    CLAIM_ION=frozenset({"4c"}),
+    RESERVED_OLD_COLUMNS=("evidence_axes", "level_reason", "n_plausible_structures"),
+    REUSED_CODE_MARK={"4c": "ion_only_why"},
+)
+try:
+    from peaky.assignment.levels import scale as _SCALE
+    _VOCAB = {k: getattr(_SCALE, k) for k in _FALLBACK_VOCAB}
+    OLD_SCALE_NO_LEVEL = f"no level (pre-{_SCALE.SCALE_RELEASE} scale)"
+except ImportError:  # pragma: no cover - peaky not importable
+    _VOCAB = dict(_FALLBACK_VOCAB)
+    OLD_SCALE_NO_LEVEL = "no level (older scale)"
+LEVEL_ORDER = list(_VOCAB["LEVEL_ORDER"])
+BUCKETS = list(_VOCAB["BUCKETS"])
+CLAIMS = _VOCAB["CLAIMS"]
+CLAIM_REAGENT = _VOCAB["CLAIM_REAGENT"]
+CLAIM_NA = _VOCAB["CLAIM_NA"]
+CLAIM_KEYS = _VOCAB["CLAIM_KEYS"]
+CLAIM_IDENTIFIED = _VOCAB["CLAIM_IDENTIFIED"]
+CLAIM_NEUTRAL = _VOCAB["CLAIM_NEUTRAL"]
+CLAIM_ION = _VOCAB["CLAIM_ION"]
+#: columns only a ledger levelled before the scale carries
+OLD_LEVEL_COLUMNS = _VOCAB["RESERVED_OLD_COLUMNS"]
 #: every letter the scale defines; any other is a level of an older scale
 KNOWN_LEVELS = frozenset(LEVEL_ORDER) | frozenset(BUCKETS)
-#: columns only a ledger levelled before the scale carries
-OLD_LEVEL_COLUMNS = ("evidence_axes", "level_reason", "n_plausible_structures")
-try:        # the release names the older scale; without peaky installed it is just "older"
-    from peaky.assignment.levels.scale import SCALE_RELEASE as _RELEASE
-    OLD_SCALE_NO_LEVEL = f"no level (pre-{_RELEASE} scale)"
-except ImportError:  # pragma: no cover - peaky not importable
-    OLD_SCALE_NO_LEVEL = "no level (older scale)"
+#: a code the scale took over from a retired trunk letter -> the column the release that emits it always writes
+#: (a 4c without `ion_only_why` is the pre-0.10.0 trunk 4c)
+REUSED_CODE_MARK = dict(_VOCAB["REUSED_CODE_MARK"])
 # What a shared ion is compared on: (report field, ledger column).
 CHANGE_FIELDS = (("tier", "tier"), ("level", "evidence_level"), ("claim", "claim"))
 CHANGED_ROWS_SHOWN = 20
@@ -296,11 +314,16 @@ def _unknown_levels(led: pd.DataFrame) -> pd.Series:
 
 def before_scale(run) -> bool:
     """Whether the run was levelled on a scale before the evidence scale: it
-    carries a pre-scale level column or a letter this scale does not define."""
+    carries a pre-scale level column, a letter this scale does not define, or
+    a reused code (the trunk 4c) without the column of the release that emits
+    it (`scale.levelled_before_scale`, restated so the fallback reads alike)."""
     led = _ledger(run)
     if "evidence_level" not in led.columns:
         return False
-    return any(c in led.columns for c in OLD_LEVEL_COLUMNS) or bool(_unknown_levels(led).any())
+    if any(c in led.columns for c in OLD_LEVEL_COLUMNS) or bool(_unknown_levels(led).any()):
+        return True
+    letters = set(led["evidence_level"].dropna().astype(str).str.strip())
+    return any(code in letters and mark not in led.columns for code, mark in REUSED_CODE_MARK.items())
 
 
 def _lettered(led: pd.DataFrame) -> pd.Series:
@@ -334,7 +357,8 @@ def evidence_hist(run: Run) -> pd.Series | None:
 
 def claim_class(level) -> str:
     """The claim a level supports, read as evidence.claim_class reads it:
-    'identified' (3c; 1 and 2 never assigned), 'neutral' (4a), 'ion' (4b),
+    'identified' (2c, 3c; 1, 2a, 2b and 3a never assigned), 'neutral' (4a, 4b,
+    3b; 3d never assigned), 'ion' (4c),
     'tentative' (5a, 5b or no level), and the buckets 'reagent' / 'not assessed'
     (NA)."""
     if level is None or (not isinstance(level, str) and pd.isna(level)):

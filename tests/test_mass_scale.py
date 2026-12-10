@@ -206,6 +206,10 @@ def test_run_without_a_time_series_is_the_flat_window_run(tmp_path, monkeypatch)
     assert len(merged) == 2 and merged["n_files"].tolist() == [1, 1]
     flat, _ = AB.align(per_file, tol_ppm=SS.BATCH_TOL_PPM)
     assert len(flat) == 2
+    # the two rows of one identity are marked, not joined (no width model here: 'unknown width')
+    dup = summ["merge_gates"]["dup_identity"]
+    assert dup["n_identities"] == 1 and dup["n_rows"] == 2 and dup["unknown_width"] == 1
+    assert merged["dup_identity_of"].notna().sum() == 1 and 7.0 < abs(dup["rows"][0]["gap_ppm"][0]) < 9.0
     assert any("[scale] per-ion mass scatter not measured" in x for x in lines)
     assert summ["traces"] == {}, "no time series: no trace block, no stamping window to report"
 
