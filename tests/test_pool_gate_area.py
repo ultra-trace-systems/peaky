@@ -645,9 +645,9 @@ def test_h1b_a_with_and_without_the_roster_column_p1_writes_the_same_run(pools, 
 
 def test_h1b_a_p0_without_a_roster_column_is_the_committed_stage_off_pool(tmp_path, monkeypatch):
     """P = 0 on the harness pool WITH areas and without a roster column (the shape every real pool has) is the
-    stage-off golden (byte for byte; the level table's committed_z_med to 1e-9, see topup_harness.golden_differences)
-    (cut before the area store; it holds at the step-1 merge): the area column reaches no reader and P = 0 builds
-    nothing."""
+    stage-off golden (byte for byte; under pandas >= 3.1 the level table's committed_z_med within 1e-9, see
+    topup_harness.golden_differences) (cut before the area store; it holds at the step-1 merge): the area column reaches
+    no reader and P = 0 builds nothing."""
     t = H.build_pool()
     t["area"] = (t["height"] / 0.75).astype(np.float32).astype(float)
     H.patch(t, monkeypatch.setattr)

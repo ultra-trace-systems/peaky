@@ -16,6 +16,7 @@ A synthetic finished batch (tests/test_tier_calibration_input.py `_run`); its su
 """
 import json
 import os
+import re
 
 import pandas as pd
 import pytest
@@ -375,7 +376,7 @@ def test_a_present_partner_is_re_attached_and_its_registration_compared(tmp_path
     # the fixture can tell an inexact read where pandas' default CSV parser is not round-trip: before pandas 3.1 it
     # reads the written table one ulp off, so the exact match above proves the relevel's exact read; from pandas 3.1
     # the default parser is exact and the exact match above is the whole check
-    if tuple(int(x) for x in pd.__version__.split(".")[:2]) < (3, 1):
+    if tuple(int(x) for x in re.match(r"(\d+)\.(\d+)", pd.__version__).groups()) < (3, 1):
         assert pd.read_csv(run / "tables" / "tof_axis.csv")["offset_ppm"][1] != table["offset_ppm"][1]
     p = rec["partner"]
     assert p["re_attached"] is True and p["how"] == "recorded" and p["sources"] == [str(partner)]

@@ -185,7 +185,7 @@ def test_an_edit_of_the_roles_data_does_not_break_the_stage_off_golden(tmp_path,
 
 def test_the_documented_cutter_reproduces_the_committed_stage_off_golden(tmp_path, monkeypatch):
     """`python topup_harness.py <dir>` (cut_golden) cuts the stage-OFF pool: re-run on this tree it writes the
-    committed golden_off/ (byte for byte; the level table's committed_z_med to 1e-9, see
+    committed golden_off/ (byte for byte; under pandas >= 3.1 the level table's committed_z_med within 1e-9, see
     topup_harness.golden_differences) (the pool default turns the stage on)."""
     g = tmp_path / "golden"
     H.cut_golden(str(tmp_path / "out"), golden_dir=str(g), setattr_=monkeypatch.setattr, log=lambda *a: None)
@@ -196,36 +196,54 @@ def test_the_documented_cutter_reproduces_the_committed_stage_off_golden(tmp_pat
 
 
 def test_the_golden_comparison_lets_only_the_z_median_digits_move(tmp_path):
-    """golden_differences: the committed golden matches itself; committed_z_med may move in its tenth digit (the
-    level stage's default-parser re-read, exact from pandas 3.1); a level, a text, another float column or a real z
-    change still fails, and so does any change of another golden."""
+    """golden_differences: the committed golden matches itself; with the tolerance on (pandas >= 3.1, or forced here)
+    the level table's committed_z_med may move by <= 1e-9 (the level stage's default-parser re-read); a level, a text,
+    a one-ulp move of another float column, an empty or NaN z, a z move just over the bound, a quoting or line-ending
+    change, or the same move against another golden still fail; under pandas < 3.1 the comparison is byte for byte."""
     import csv as _csv
+    import math as _math
+    from pathlib import Path
     gold = os.path.join(H.GOLDEN_DIR, "evidence_levels.csv")
     with open(gold, newline="") as fh:
         rows = list(_csv.reader(fh))
     hdr = rows[0]
 
-    def variant(name, col, fn, golden_name="evidence_levels.csv"):
+    def variant(name, edits, quoting=_csv.QUOTE_MINIMAL, crlf=False):
         out = tmp_path / name
         out.mkdir()
         rr = [list(r) for r in rows]
-        rr[2][hdr.index(col)] = fn(rr[2][hdr.index(col)])
-        with open(out / golden_name, "w", newline="") as fh:
-            _csv.writer(fh, lineterminator="\n").writerows(rr)
-        return str(out / golden_name)
+        for col, fn in edits:
+            rr[2][hdr.index(col)] = fn(rr[2][hdr.index(col)])
+        with open(out / "evidence_levels.csv", "w", newline="") as fh:
+            _csv.writer(fh, quoting=quoting, lineterminator="\r\n" if crlf else "\n").writerows(rr)
+        return str(out / "evidence_levels.csv")
 
-    assert H.golden_differences(gold, gold) == []
-    assert H.golden_differences(variant("z_ulp", "committed_z_med", lambda v: repr(float(v) + 3.1e-10)), gold) == []
-    assert H.golden_differences(variant("z_real", "committed_z_med", lambda v: repr(float(v) + 1e-3)), gold)
-    assert H.golden_differences(variant("level", "evidence_level", lambda v: "4b"), gold)
-    assert H.golden_differences(variant("mz_ulp", "mz", lambda v: repr(float(v) + 1e-12)), gold)
-    # the tolerance belongs to the level table's golden only: the same z move against a golden of another name fails
+    def z_plus(d):
+        return ("committed_z_med", lambda v: repr(float(v) + d))
+
+    diff = H.golden_differences
+    assert diff(gold, gold) == [] and diff(gold, gold, tolerate=True) == []
+    assert diff(variant("z_moved", [z_plus(3.1e-10)]), gold, tolerate=True) == []
+    assert diff(variant("z_over", [z_plus(2e-9)]), gold, tolerate=True)
+    assert diff(variant("z_real", [z_plus(1e-3)]), gold, tolerate=True)
+    assert diff(variant("z_empty", [("committed_z_med", lambda v: "")]), gold, tolerate=True)
+    assert diff(variant("z_nan", [("committed_z_med", lambda v: "nan")]), gold, tolerate=True)
+    assert diff(variant("level", [("evidence_level", lambda v: "4b")]), gold, tolerate=True)
+    assert diff(variant("text", [("anchor_why", lambda v: v + " ")]), gold, tolerate=True)
+    assert diff(variant("mz_1ulp", [("mz", lambda v: repr(_math.nextafter(float(v), _math.inf)))]), gold, tolerate=True)
+    assert diff(variant("crlf", [z_plus(3.1e-10)], crlf=True), gold, tolerate=True)
+    assert diff(variant("quoted", [z_plus(3.1e-10)], quoting=_csv.QUOTE_ALL), gold, tolerate=True)
+    assert diff(variant("z_strict", [z_plus(3.1e-10)]), gold, tolerate=False)
+    # the tolerance belongs to the committed level table only: the same move against a copy of it elsewhere fails
     strict = tmp_path / "strict"
     strict.mkdir()
-    strict_gold = strict / "levels_strict.csv"
-    strict_gold.write_bytes(open(gold, "rb").read())
-    assert H.golden_differences(variant("z_ulp2", "committed_z_med", lambda v: repr(float(v) + 3.1e-10)),
-                                str(strict_gold))
+    (strict / "evidence_levels.csv").write_bytes(Path(gold).read_bytes())
+    assert diff(variant("z_moved2", [z_plus(3.1e-10)]), str(strict / "evidence_levels.csv"), tolerate=True)
+    # the default follows the installed parser: byte for byte before pandas 3.1
+    import re as _re
+    m = _re.match(r"(\d+)\.(\d+)", pd.__version__)
+    if m and (int(m.group(1)), int(m.group(2))) < (3, 1):
+        assert diff(variant("z_moved3", [z_plus(3.1e-10)]), gold)
 
 
 #: sha256 of the stage-off summary golden as the cutter wrote it before the HC0 build: the test below proves the re-cut

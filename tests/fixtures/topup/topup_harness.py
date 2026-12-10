@@ -23,8 +23,8 @@ The pool (`build_pool`), 12 spectra per group (a00..a11, b00..b11), 10 min apart
 
 `python topup_harness.py <scratch dir>` (cut_golden) cuts the stage-off golden (golden_off/) on the tree it is run
 in: the pool with evidence_topup=False, with no installed name universe and no inherited CLI switch (as the test
-session runs). The golden tests compare the stage-off pool with it (`golden_differences`: byte for byte, except the
-full-precision float cells of the level table); re-cut it only when the stage-off pool itself changes."""
+session runs). The golden tests compare the stage-off pool with it (`golden_differences`: byte for byte; under pandas
+>= 3.1 the level table's committed_z_med may move by <= 1e-9); re-cut it only when the stage-off pool itself changes."""
 from __future__ import annotations
 
 import csv
@@ -57,57 +57,7 @@ GOLDEN_FILES = {"tables/selected_samples.csv": "selected_samples.csv",
                 "merged_ledger.csv": "merged.golden.csv",
                 "tables/evidence_levels.csv": "evidence_levels.csv"}
 SUMMARY_GOLDEN = "batch_summary.golden.json"
-#: golden file -> the columns whose float cells may differ in their last digits between library versions
-#: (golden_differences); the level table's per-file z median is computed from inputs re-read with the default parser
-FLOAT_TOLERANT = {"evidence_levels.csv": {"committed_z_med"}}
-FLOAT_REL = 1e-9
-FLOAT_ABS = 1e-8          # in z units: a one-ulp input shift moves committed_z_med by ~3e-10; a real change by >> 1e-3
 T0 = pd.Timestamp("2031-05-01", tz="UTC")
-
-
-def golden_differences(got: str, golden: str) -> list[str]:
-    """[] when the run's file matches its committed golden, else what differs (row, column, golden, run).
-
-    Byte-identical files match. The level table also matches when every cell is equal as raw text except the cells
-    of the columns FLOAT_TOLERANT names, which may differ within FLOAT_REL relative or FLOAT_ABS absolute: the level
-    stage re-reads its inputs with pandas' default CSV parser (assign_batch._reparsed and the per-file ledgers), which
-    is exact (round-trip) from pandas 3.1 and was not before, so the per-file z median the levels compute from those
-    inputs (committed_z_med) can move in its tenth digit between library versions. Header, column and row order,
-    empty cells, levels, tiers, claims, counts and texts must be equal as text; every other golden must be equal byte
-    for byte."""
-    if filecmp.cmp(got, golden, shallow=False):
-        return []
-    with open(got, newline="") as fh:
-        a = list(csv.reader(fh))
-    with open(golden, newline="") as fh:
-        b = list(csv.reader(fh))
-    if not b or not a or a[0] != b[0]:
-        return [f"header differs: {a[0] if a else None} != {b[0] if b else None}"]
-    if len(a) != len(b):
-        return [f"{len(a) - 1} rows != golden {len(b) - 1} rows"]
-    tolerant = FLOAT_TOLERANT.get(os.path.basename(golden), set())
-    out = []
-    n_moved = 0                                    # cells that differ as text (tolerated or not)
-    for i, (ra, rb) in enumerate(zip(a[1:], b[1:]), start=1):
-        if len(ra) != len(rb):
-            out.append(f"row {i}: {len(ra)} cells != golden {len(rb)}")
-            continue
-        for col, x, y in zip(a[0], ra, rb):
-            if x == y:
-                continue
-            n_moved += 1
-            if col in tolerant:
-                try:
-                    fx, fy = float(x), float(y)
-                except ValueError:
-                    fx = fy = None
-                if fx is not None and math.isfinite(fx) and math.isfinite(fy) \
-                        and math.isclose(fx, fy, rel_tol=FLOAT_REL, abs_tol=FLOAT_ABS):
-                    continue
-            out.append(f"row {i} {col}: run {x!r} != golden {y!r}")
-    if out or n_moved:
-        return out                                 # [] = only tolerated z digits moved
-    return ["bytes differ, every cell equal as text (line endings or quoting)"]
 RESOLVING_POWER = 200_000
 
 X = ("C10H19O6PS2", "[M+H]+")
@@ -126,6 +76,80 @@ Y_FILES = {"a06": (20000.0, 100.0)}
 MARKERS = [(412.3311, ("a03", "a09")), (433.2207, ("a03", "a10")),
            (455.1873, ("b05", "b09")), (471.0951, ("b05", "b10"))]
 PERSISTENT = [(305.2468, 50000.0), (377.1702, 30000.0)]
+
+
+#: committed golden -> the columns whose cells may move in their last digits under pandas >= 3.1 (golden_differences):
+#: the level stage re-reads its inputs with pandas' default CSV parser, which is exact (round-trip) from pandas 3.1 and
+#: was not before, so the per-file z median the levels compute from those inputs moves in its tenth digit
+FLOAT_TOLERANT = {os.path.join(GOLDEN_DIR, "evidence_levels.csv"): {"committed_z_med"}}
+#: |run - golden| allowed in such a cell (z units): the parser change moves committed_z_med by ~3e-10 on this pool
+FLOAT_ABS = 1e-9
+
+
+def _pandas_parser_exact() -> bool:
+    """pandas' default CSV float parser is exact (round-trip) from pandas 3.1."""
+    import re
+    m = re.match(r"(\d+)\.(\d+)", pd.__version__)
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (3, 1)
+
+
+def _canonical_csv(rows: list) -> str:
+    """`rows` written as the goldens are (pandas' to_csv: minimal quoting, '\\n' line ends)."""
+    import io
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    return buf.getvalue()
+
+
+def golden_differences(got: str, golden: str, tolerate: bool | None = None) -> list[str]:
+    """[] when the run's file matches its committed golden, else what differs ('row <i> <column>: run <x> != golden
+    <y>', or a structure or format message).
+
+    A golden matches byte for byte. Under pandas >= 3.1 (or `tolerate=True`), the committed level table
+    (FLOAT_TOLERANT) also matches when every cell is equal as raw text except the cells of committed_z_med, which may
+    differ by at most FLOAT_ABS, and the run file is written in the goldens' own CSV form (no quoting or line-ending
+    change). Header, column and row order, empty cells, levels, tiers, claims, counts, texts and every other float
+    column must be equal as text. Under pandas < 3.1 every golden must be equal byte for byte."""
+    if filecmp.cmp(got, golden, shallow=False):
+        return []
+    with open(got, newline="") as fh:
+        raw_a = fh.read()
+    with open(golden, newline="") as fh:
+        raw_b = fh.read()
+    a = list(csv.reader(raw_a.splitlines(keepends=True)))
+    b = list(csv.reader(raw_b.splitlines(keepends=True)))
+    if not b or not a or a[0] != b[0]:
+        return [f"header differs: {a[0] if a else None} != {b[0] if b else None}"]
+    if len(a) != len(b):
+        return [f"{len(a) - 1} rows != golden {len(b) - 1} rows"]
+    if tolerate is None:
+        tolerate = _pandas_parser_exact()
+    cols = FLOAT_TOLERANT.get(os.path.abspath(golden), set()) if tolerate else set()
+    out = []
+    n_moved = 0                                    # cells that differ as text (tolerated or not)
+    for i, (ra, rb) in enumerate(zip(a[1:], b[1:]), start=1):
+        if len(ra) != len(rb):
+            out.append(f"row {i}: {len(ra)} cells != golden {len(rb)}")
+            continue
+        for col, x, y in zip(a[0], ra, rb):
+            if x == y:
+                continue
+            n_moved += 1
+            if col in cols:
+                try:
+                    fx, fy = float(x), float(y)
+                except ValueError:
+                    fx = fy = None
+                if fx is not None and math.isfinite(fx) and math.isfinite(fy) and abs(fx - fy) <= FLOAT_ABS:
+                    continue
+            out.append(f"row {i} {col}: run {x!r} != golden {y!r}")
+    if out:
+        return out
+    if not n_moved:
+        return ["bytes differ, every cell equal as text (line endings or quoting)"]
+    if raw_b == _canonical_csv(b) and raw_a != _canonical_csv(a):
+        return ["only tolerated cells moved, but the run file is not written in the goldens' CSV form"]
+    return []                                      # only tolerated z digits moved
 
 
 def spectra() -> list:
