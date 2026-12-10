@@ -146,7 +146,8 @@ def test_the_records(on):
 def test_the_pool_without_the_stage_is_the_pool_before_it(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, evidence_topup=False)
     for f, g in H.GOLDEN_FILES.items():
-        assert filecmp.cmp(os.path.join(r["out_dir"], f), os.path.join(H.GOLDEN_DIR, g), shallow=False), f
+        diff = H.golden_differences(os.path.join(r["out_dir"], f), os.path.join(H.GOLDEN_DIR, g))
+        assert not diff, (f, diff)
     with open(os.path.join(H.GOLDEN_DIR, H.SUMMARY_GOLDEN)) as fh:
         gold = json.load(fh)
     got = json.loads(json.dumps(H.summary_view(r["summary"], r["out_dir"]), sort_keys=True, default=str))
@@ -184,11 +185,47 @@ def test_an_edit_of_the_roles_data_does_not_break_the_stage_off_golden(tmp_path,
 
 def test_the_documented_cutter_reproduces_the_committed_stage_off_golden(tmp_path, monkeypatch):
     """`python topup_harness.py <dir>` (cut_golden) cuts the stage-OFF pool: re-run on this tree it writes the
-    committed golden_off/ byte for byte (the pool default turns the stage on)."""
+    committed golden_off/ (byte for byte; the level table's committed_z_med to 1e-9, see
+    topup_harness.golden_differences) (the pool default turns the stage on)."""
     g = tmp_path / "golden"
     H.cut_golden(str(tmp_path / "out"), golden_dir=str(g), setattr_=monkeypatch.setattr, log=lambda *a: None)
-    for name in [*H.GOLDEN_FILES.values(), H.SUMMARY_GOLDEN]:
-        assert filecmp.cmp(g / name, os.path.join(H.GOLDEN_DIR, name), shallow=False), name
+    for name in H.GOLDEN_FILES.values():
+        diff = H.golden_differences(str(g / name), os.path.join(H.GOLDEN_DIR, name))
+        assert not diff, (name, diff)
+    assert filecmp.cmp(g / H.SUMMARY_GOLDEN, os.path.join(H.GOLDEN_DIR, H.SUMMARY_GOLDEN), shallow=False)
+
+
+def test_the_golden_comparison_lets_only_the_z_median_digits_move(tmp_path):
+    """golden_differences: the committed golden matches itself; committed_z_med may move in its tenth digit (the
+    level stage's default-parser re-read, exact from pandas 3.1); a level, a text, another float column or a real z
+    change still fails, and so does any change of another golden."""
+    import csv as _csv
+    gold = os.path.join(H.GOLDEN_DIR, "evidence_levels.csv")
+    with open(gold, newline="") as fh:
+        rows = list(_csv.reader(fh))
+    hdr = rows[0]
+
+    def variant(name, col, fn, golden_name="evidence_levels.csv"):
+        out = tmp_path / name
+        out.mkdir()
+        rr = [list(r) for r in rows]
+        rr[2][hdr.index(col)] = fn(rr[2][hdr.index(col)])
+        with open(out / golden_name, "w", newline="") as fh:
+            _csv.writer(fh, lineterminator="\n").writerows(rr)
+        return str(out / golden_name)
+
+    assert H.golden_differences(gold, gold) == []
+    assert H.golden_differences(variant("z_ulp", "committed_z_med", lambda v: repr(float(v) + 3.1e-10)), gold) == []
+    assert H.golden_differences(variant("z_real", "committed_z_med", lambda v: repr(float(v) + 1e-3)), gold)
+    assert H.golden_differences(variant("level", "evidence_level", lambda v: "4b"), gold)
+    assert H.golden_differences(variant("mz_ulp", "mz", lambda v: repr(float(v) + 1e-12)), gold)
+    # the tolerance belongs to the level table's golden only: the same z move against a golden of another name fails
+    strict = tmp_path / "strict"
+    strict.mkdir()
+    strict_gold = strict / "levels_strict.csv"
+    strict_gold.write_bytes(open(gold, "rb").read())
+    assert H.golden_differences(variant("z_ulp2", "committed_z_med", lambda v: repr(float(v) + 3.1e-10)),
+                                str(strict_gold))
 
 
 #: sha256 of the stage-off summary golden as the cutter wrote it before the HC0 build: the test below proves the re-cut

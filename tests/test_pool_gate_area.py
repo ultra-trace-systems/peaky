@@ -645,9 +645,9 @@ def test_h1b_a_with_and_without_the_roster_column_p1_writes_the_same_run(pools, 
 
 def test_h1b_a_p0_without_a_roster_column_is_the_committed_stage_off_pool(tmp_path, monkeypatch):
     """P = 0 on the harness pool WITH areas and without a roster column (the shape every real pool has) is the
-    stage-off golden byte for byte (cut before the area store; it holds at the step-1 merge): the area column reaches no
-    reader and P = 0 builds nothing."""
-    import filecmp
+    stage-off golden (byte for byte; the level table's committed_z_med to 1e-9, see topup_harness.golden_differences)
+    (cut before the area store; it holds at the step-1 merge): the area column reaches no reader and P = 0 builds
+    nothing."""
     t = H.build_pool()
     t["area"] = (t["height"] / 0.75).astype(np.float32).astype(float)
     H.patch(t, monkeypatch.setattr)
@@ -658,7 +658,8 @@ def test_h1b_a_p0_without_a_roster_column_is_the_committed_stage_off_pool(tmp_pa
     r = H.run_pool(str(tmp_path), t, evidence_topup=False)
     assert not calls
     for f, g in H.GOLDEN_FILES.items():
-        assert filecmp.cmp(os.path.join(r["out_dir"], f), os.path.join(H.GOLDEN_DIR, g), shallow=False), f
+        diff = H.golden_differences(os.path.join(r["out_dir"], f), os.path.join(H.GOLDEN_DIR, g))
+        assert not diff, (f, diff)
     with open(os.path.join(H.GOLDEN_DIR, H.SUMMARY_GOLDEN)) as fh:
         gold = json.load(fh)
     assert _summary(r) == json.dumps(gold, sort_keys=True, default=str)

@@ -372,8 +372,11 @@ def test_a_present_partner_is_re_attached_and_its_registration_compared(tmp_path
     assert isinstance(lv["same_air"], _SameAir) and lv["partners"] is None
     assert lv["axis_fallback"] is False                             # the run's table or none, as the batch had
     pd.testing.assert_frame_equal(lv["axis_table"], table, check_exact=True)
-    # the fixture can tell: pandas' default parser reads the written table one ulp off
-    assert pd.read_csv(run / "tables" / "tof_axis.csv")["offset_ppm"][1] != table["offset_ppm"][1]
+    # the fixture can tell an inexact read where pandas' default CSV parser is not round-trip: before pandas 3.1 it
+    # reads the written table one ulp off, so the exact match above proves the relevel's exact read; from pandas 3.1
+    # the default parser is exact and the exact match above is the whole check
+    if tuple(int(x) for x in pd.__version__.split(".")[:2]) < (3, 1):
+        assert pd.read_csv(run / "tables" / "tof_axis.csv")["offset_ppm"][1] != table["offset_ppm"][1]
     p = rec["partner"]
     assert p["re_attached"] is True and p["how"] == "recorded" and p["sources"] == [str(partner)]
     assert p["same_air"] == {"partner": PARTNER_NAME, "reagent": "NO3", "registered": reg}
