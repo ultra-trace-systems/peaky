@@ -101,7 +101,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-__version__ = "0.6.6"  # 0.6.6: _state_inputs reads the batch's HC0 worker state when a target existed before the associated-line test (halclusters.replay_state); 0.6.5: recorded_steering (the CLI keeps a record's own --list-roles on the env route); 0.6.4: serialize checks a frame's parquet read-back one column at a time (no second full frame); 0.6.3: $PEAKY_NET_WAIT_S (io.netwait: how long a file waits for the server) is OPS_ENV, not steering.
+__version__ = "0.6.7"  # 0.6.7: the cache guard checks the parquet entry points themselves (pandas / pyarrow open a parquet path without an `open` audit event); 0.6.6:_state_inputs reads the batch's HC0 worker state when a target existed before the associated-line test (halclusters.replay_state); 0.6.5: recorded_steering (the CLI keeps a record's own --list-roles on the env route); 0.6.4: serialize checks a frame's parquet read-back one column at a time (no second full frame); 0.6.3: $PEAKY_NET_WAIT_S (io.netwait: how long a file waits for the server) is OPS_ENV, not steering.
 #                          0.6.2: $PEAKY_LEVEL_JOBS is a worker count (OPS_ENV), not steering; 0.6.1: merge fix: the merge-only key holds the batch S/N verdict (registered / inherited).
 #                          0.6.0: a process records at most one run and replays at most one (RecordExists /
 #                          ReplayRefused for a later one, whatever became of the first); every recording client is
@@ -1263,28 +1263,71 @@ _PATH_EVENTS = {"open": (0,), "os.remove": (0,), "os.rmdir": (0,), "os.mkdir": (
                 "sqlite3.connect": (0,), "os.chdir": (0,)}
 
 
-def _audit(event, args):
+def _refuse_cache_path(event, p) -> None:
+    """ReplayCacheAccess when ``p`` is a path under a guarded root: the one check of the audit hook and of
+    the parquet entry points (`_guard_parquet`). Anything that is not a path passes."""
     roots = _GUARD["roots"]
     if not roots:
+        return
+    if isinstance(p, bytes):
+        p = os.fsdecode(p)
+    if not isinstance(p, (str, os.PathLike)):
+        return
+    try:
+        a = os.path.realpath(os.fspath(p))           # a symlink alias of the cache is the cache
+    except (TypeError, ValueError, OSError):
+        return
+    for r in roots:
+        if a == r or a.startswith(r + os.sep):
+            raise ReplayCacheAccess(f"replay: {event} on {a} -- a replay may not touch the global "
+                                    f"disk cache {r}; the function reading it must be recorded "
+                                    "(peaky/io/replay.py: recorded)")
+
+
+def _audit(event, args):
+    if not _GUARD["roots"]:
         return
     idx = _PATH_EVENTS.get(event)
     if idx is None:
         return
     for i in idx:
-        p = args[i] if i < len(args) else None
-        if isinstance(p, bytes):
-            p = os.fsdecode(p)
-        if not isinstance(p, (str, os.PathLike)):
-            continue
-        try:
-            a = os.path.realpath(os.fspath(p))       # a symlink alias of the cache is the cache
-        except (TypeError, ValueError, OSError):
-            continue
-        for r in roots:
-            if a == r or a.startswith(r + os.sep):
-                raise ReplayCacheAccess(f"replay: {event} on {a} -- a replay may not touch the global "
-                                        f"disk cache {r}; the function reading it must be recorded "
-                                        "(peaky/io/replay.py: recorded)")
+        _refuse_cache_path(event, args[i] if i < len(args) else None)
+
+
+def _guard_parquet() -> None:
+    """The parquet entry points, checked themselves. A parquet path may be opened in pyarrow's own file
+    layer, which raises no ``open`` audit event (pandas hands the path over as it is), so the audit hook
+    alone does not see a read or a write of the disk cache through them. Wrapped once per process, with
+    the audit hook: `pandas.read_parquet`, `DataFrame.to_parquet`, and pyarrow.parquet's `read_table`,
+    `write_table`, `read_schema`, `read_metadata` and `ParquetFile`. Without guarded roots every wrapper
+    is a pass-through; a file object or a buffer is never a path and passes."""
+    if _GUARD.get("parquet"):
+        return
+    import functools
+    import pandas as pd
+
+    def checked(fn, event, pos, name):
+        @functools.wraps(fn)
+        def wrapped(*a, **k):
+            _refuse_cache_path(event, a[pos] if len(a) > pos else k.get(name))
+            return fn(*a, **k)
+        return wrapped
+
+    pd.read_parquet = checked(pd.read_parquet, "pandas.read_parquet", 0, "path")
+    pd.DataFrame.to_parquet = checked(pd.DataFrame.to_parquet, "DataFrame.to_parquet", 1, "path")
+    try:
+        import pyarrow.parquet as pq
+    except Exception:                                # no pyarrow: pandas has no parquet engine to guard
+        pq = None
+    if pq is not None:
+        for nm, pos, kw in (("read_table", 0, "source"), ("write_table", 1, "where"),
+                            ("read_schema", 0, "where"), ("read_metadata", 0, "where")):
+            if callable(getattr(pq, nm, None)):
+                setattr(pq, nm, checked(getattr(pq, nm), f"pyarrow.parquet.{nm}", pos, kw))
+        pf = getattr(pq, "ParquetFile", None)
+        if pf is not None:
+            pf.__init__ = checked(pf.__init__, "pyarrow.parquet.ParquetFile", 1, "source")
+    _GUARD["parquet"] = True
 
 
 #: io_mascope.CACHE_ROOT's default (the guard goes up before io_mascope is imported)
@@ -1305,6 +1348,7 @@ def guard_cache(roots=None) -> tuple:
     if not _GUARD["installed"]:
         sys.addaudithook(_audit)
         _GUARD["installed"] = True
+    _guard_parquet()
     return _GUARD["roots"]
 
 

@@ -271,7 +271,11 @@ note.
 **The disk cache.** Under a replay the global disk cache (`~/.mascope-assign-cache`)
 is out of bounds: an audit hook refuses any Python-level open, listing, rename,
 removal, directory creation or sqlite connection there, through a symlink to it too
-(`ReplayCacheAccess`, in every mode). A process started with `$PEAKY_REPLAY_DIR` --
+(`ReplayCacheAccess`, in every mode). The parquet entry points are checked
+themselves (`pandas.read_parquet`, `DataFrame.to_parquet`, and pyarrow.parquet's
+`read_table`, `write_table`, `read_schema`, `read_metadata`, `ParquetFile`): pyarrow
+may open a parquet path in its own file layer, which the audit hook does not see.
+A process started with `$PEAKY_REPLAY_DIR` --
 the CLI, a spawned worker -- is guarded from its first import of the replay module;
 `peaky replay` and the run's bind put it up as soon as the replay is known. Every
 io_mascope function that reads a disk cache must carry `@replay.recorded`, so its
