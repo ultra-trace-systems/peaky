@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0b1] — 2026-12-11 (pre-release: evidence scale 0.13, the unassigned record, the TOF axis and TOF levels, own-line element openings, list roles and the name universe, record and replay)
+
 ### Changed
 
 - **A competitor is an ion: it is excluded only when every reading of it is excluded (the alias rule,
