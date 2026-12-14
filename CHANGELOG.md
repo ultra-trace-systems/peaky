@@ -32,6 +32,25 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ICl2- (37Cl partner at 0.645 / 0.649 against 0.640 for two Cl). Why token `isotope_led_no_fit` (group 4,
   `levels.vocab` 1.1.0). The interhalogen ions ICl2-, IBr2-, IBrCl- (and the ICl / IBr radical anions) are named
   in the reading text (`isoled.INTERHALOGEN_IONS`); the pass-0 reactive-iodine registry is unchanged.
+- **The single-spectrum form of the isotope checks (switch `PEAKY_ISO_SINGLE`, default off; `batch/isosingle.py`
+  0.1.0).** Rule C needs 8 spectra, REQ 3 and the level stage's line test (a) 3 files, so a run of one file (or a
+  pair seen in one or two) got no isotope evidence however bright its lines. With the switch on, the same checks
+  run on each spectrum where the line is bright, and every such spectrum must agree: rule C compares the 13C
+  carbon count with the formula's by the per-file 13C rule (`iso_response.contradicts`) at
+  max(2.5, 0.35 nC, 3 sigma_C), sigma_C from the line's own S/N and the file's iso_response spread; REQ, and a
+  competitor's (or the committed reading's) 37Cl / 81Br / 34S / 29Si / 30Si line in the level stage, count as
+  absent only where the line is predicted at S/N >= 100 (`LINE_SNR_MIN`: 10x the listing floor at the response's
+  0.3 clip) and no peak is in its window. A competitor so refuted is excluded ('isotopes exclude', the text says
+  `single-spectrum form`); a single-form 13C agreement is a batch 13C fact under the same strict tolerance and
+  test (c)'s observed count (`levels.context` 0.3.5), which can exclude competitors. A
+  single-form contradiction (rule C contradict, REQ absent, the committed reading's own line absent) is written
+  but acts only with `PEAKY_ISO_SINGLE=lower`. Rows the several-spectra form tests keep exactly their result;
+  off, every output is unchanged (`levels.lines` 0.4.8, `levels.competitors` 0.7.7, `levels.source` 0.10.6;
+  `iso_checks.measure(responses=)`). The form acts per row (any row with very few usable spectra, also inside a
+  large pool). Test (c) excludes a competitor on a single-form count only at the single form's own tolerance
+  max(2.5, 0.35 nC, 3 se) (`isosingle.c13_tol`, 0.1.1; `levels.lines` 0.4.9, `levels.context` 0.3.6), not at its
+  own max(1.5, 0.25 nC, 3 se): on a large field pool two 5a -> 4a raises came from competitors 3.9 and 3.0 C off
+  such a count, inside the single form's 4.2 and 3.5.
 
 ## [0.11.0b1] — 2026-12-11 (pre-release: evidence scale 0.13, the unassigned record, the TOF axis and TOF levels, own-line element openings, list roles and the name universe, record and replay)
 

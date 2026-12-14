@@ -38,7 +38,7 @@ from peaky.assignment.levels import universe as UV
 from peaky.chem import chemistry as C
 from peaky.chem import profiles as PR
 
-__version__ = "0.10.5"  # 0.10.5: level_source gives the decision the MS2 release first (S.ms2_release) and levels.ms2 the label-alone pairs (level option label_alone_4b); 0.10.4: level_options_of reads the options in force through levels.universe.options_in_force (a refused $PEAKY_LEVEL_OPTIONS raises); 0.10.3: prepared records the HC0 table its levels read on the source (src.hc0_read; the relevel record reads it back, one load); 0.10.2: source_from_frames(hc0_table=) -- hc0_of returns the in-run HC0 table first
+__version__ = "0.10.6"  # 0.10.6: batch_c13_text reads a rule-C row of the single-spectrum form (PEAKY_ISO_SINGLE, batch/isosingle.py) under the same strict tolerance; 0.10.5: level_source gives the decision the MS2 release first (S.ms2_release) and levels.ms2 the label-alone pairs (level option label_alone_4b); 0.10.4: level_options_of reads the options in force through levels.universe.options_in_force (a refused $PEAKY_LEVEL_OPTIONS raises); 0.10.3: prepared records the HC0 table its levels read on the source (src.hc0_read; the relevel record reads it back, one load); 0.10.2: source_from_frames(hc0_table=) -- hc0_of returns the in-run HC0 table first
 # 0.10.1: memory: RunInputs.ts without its pandas attrs (context.series_frame); no level moves
 # 0.10.0: rule C's batch 13C fact: its carbon range (batch_c13_range / batch_c13_ranges); the label reads FACT_C13_OPEN unless the range is {nC}; 0.9.1: rule C's batch 13C fact reads '13C (+-2 C not excluded)' at nC >= 20; 0.9.0: level gradient: step 4 withdrawn (no carry-over fact); the step-5 route fact on Orbitrap only
 # 0.8.0: level gradient step 5: the positive-mode route fact, run-calibrated per route pair
@@ -695,7 +695,10 @@ def batch_c13_text(r) -> str:
     if str(r.get("check", "")) != "C" or str(r.get("verdict", "")) != "agree":
         return ""
     n_used, nC, ca, ch = num(r.get("n_used")), num(r.get("n_carbon")), num(r.get("c_area")), num(r.get("c_height"))
-    if not all(np.isfinite(x) for x in (n_used, nC, ca, ch)) or n_used < IC.C_NMIN or nC < 1:
+    from peaky.batch import isosingle as ISG
+    # rule C's single-spectrum form (batch/isosingle.py): its 'agree' row reads under the same strict tolerance
+    single = ISG.enabled() and str(r.get("note", "")).startswith(ISG.MARK) and np.isfinite(n_used) and n_used >= 1
+    if not all(np.isfinite(x) for x in (n_used, nC, ca, ch)) or (n_used < IC.C_NMIN and not single) or nC < 1:
         return ""
     share = num(r.get("c13_share"))
     if not np.isfinite(share):
@@ -706,7 +709,8 @@ def batch_c13_text(r) -> str:
     if abs(ca - nC) > tol or abs(ch - nC) > tol:
         return ""
     kind = "13C" if batch_c13_range(r) == [int(round(nC))] else SC.FACT_C13_OPEN
-    return f"{kind} (batch rule C, {int(n_used)} spectra at predicted S/N >= {IC.C_MIN_SNR13:g})"
+    form = f", {ISG.MARK}" if single else ""
+    return f"{kind} (batch rule C, {int(n_used)} spectra at predicted S/N >= {IC.C_MIN_SNR13:g}{form})"
 
 
 def batch_c13_facts(src, ctx, P: pd.DataFrame) -> list:

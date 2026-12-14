@@ -74,7 +74,7 @@ from peaky.chem import contexts as X
 from peaky.chem import profiles as PR
 from peaky.chem import reagents as RG
 
-__version__ = "0.3.4"  # 0.3.4: decompositions(opened=) passes Opened.vk_sets to Space.opened (the VK exemption of
+__version__ = "0.3.6"  # 0.3.6: _single_counts note: competitors excluded on it only at the single form's own tolerance; it acts per row, also inside a large pool; 0.3.5: carbon_counts reads rule C's single-spectrum form (PEAKY_ISO_SINGLE; _single_counts) for a pair nothing else reads; 0.3.4: decompositions(opened=) passes Opened.vk_sets to Space.opened (the VK exemption of
 # the level option hc0_vk; empty unless it is on)
 # 0.3.3 (version note, no behaviour change): decompositions(opened=) -- the per-row element
 # opening (levels.hc0) enumerates in the reading's space with the row's own elements opened
@@ -1233,7 +1233,30 @@ def carbon_counts(ctx: RunContext, iso_tab: pd.DataFrame | None, facts: pd.DataF
                 se = ctx.cse(xs[0]) * cpool
             out[k] = dict(c=float(cpool), se=float(se) if np.isfinite(se) else np.nan, n=used,
                           src=f"per-file 13C, {used} files")
+    _single_counts(out, iso_tab)
     return out, per_file_dev
+
+
+def _single_counts(out: dict, iso_tab) -> None:
+    """Test (c)'s observed count from rule C's single-spectrum form (switch PEAKY_ISO_SINGLE, batch/isosingle.py), in
+    place, for a pair no other reading above gives one: its 'agree' rows, and -- with the lowering sub-option -- its
+    'contradict' rows (without the sub-option a count that contradicts the committed reading must not exclude that
+    reading's competitors). Test (c) reads it for the competitors only (lines._single_count_held: the committed
+    reading is judged by the single form's own verdict) and excludes a competitor on it only outside the single form's
+    own tolerance (`isosingle.c13_tol`). It acts per row: any pair whose rule-C row has very few usable spectra takes
+    it, also inside a large pool. Off: nothing is added."""
+    from peaky.batch import isosingle as ISG
+    if not ISG.enabled() or iso_tab is None or not len(iso_tab) or "note" not in iso_tab.columns:
+        return
+    ok = ("agree", "contradict") if ISG.lowering() else ("agree",)
+    c = iso_tab[(iso_tab["check"] == "C") & iso_tab["note"].astype(str).str.startswith(ISG.MARK)
+                & iso_tab["verdict"].isin(ok)]
+    for r in c.itertuples(index=False):
+        k = (r.neutral_formula, r.adduct)
+        if k in out or not pd.notna(r.c_area):
+            continue
+        out[k] = dict(c=float(r.c_area), se=float(r.se_area) if pd.notna(r.se_area) else np.nan, n=int(r.n_used),
+                      src=f"rule C {ISG.MARK}, {int(r.n_used)} spectra")
 
 
 SE_BINS = [-1, 0.7, 1.0, 1.5, 2.0, 2.5, 3.0, 10]   # log10 S/N of the expected 13C line

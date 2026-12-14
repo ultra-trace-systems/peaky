@@ -6084,9 +6084,12 @@ def run(peaks=None, *, batch: str | None = None, dataset: str | None = None,
     # the batch resolved once, cfg.instrument_class: a TOF roster wins), rule H its exact halogen line (a lock,
     # judged against the batch's element budget: `context`); written for every
     # run (empty without a time series); a refuted pair is rejected (5b)
+    # (the single-spectrum form, PEAKY_ISO_SINGLE, batch/isosingle.py: rule C also reads each file's iso_response fit)
+    from peaky.batch import isosingle as _ISG
     iso_table = _IC.measure(ts_annot, level_frames, prof, resolution=rp, mass_scale=scale,
                             x_edge=x_edge, context=context, edge_cps=getattr(cfg, "noise_edge_batch_cps", None),
-                            klass=cfg.instrument_class, log=log)
+                            klass=cfg.instrument_class, log=log,
+                            **({"responses": _ISG.responses_of(per_stats)} if _ISG.enabled() else {}))
     # a REQ veto on an element-signature line (81Br / 37Cl / 34S / 29Si / 30Si,
     # Orbitrap-class) is the batch's own refutation of the element: the reading
     # leaves the merged ledger (iso_checks.remove_signature_vetoed), not only 5b;

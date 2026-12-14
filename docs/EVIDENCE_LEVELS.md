@@ -1358,6 +1358,61 @@ count ± 2 still passes 68-77 % at s_max 10-15 (14 / 8 % from S/N 30), so a 13C
 fact from that bin says "a 13C line of about the right size", not "this carbon
 count".
 
+#### 5.3.2 The single-spectrum form (switch `PEAKY_ISO_SINGLE`, default off)
+
+The batch checks and the tests above need several spectra or files: rule C 8 spectra (`C_NMIN`), REQ 3
+(`REQ_NMIN`), test (a) and the matched elements 3 files (`NMIN_FILES`). A run of one file, or a pair seen in one
+or two, therefore gets no isotope evidence however bright its lines (a one-file ambient Orbitrap run: 630 of 631
+rule-C rows and every REQ row untestable, no competitor excluded by its lines, while 174 13C lines cleared the
+S/N gate in the one spectrum). `batch/isosingle.py` adds the single-spectrum form of the same checks, used only
+where the several-spectra form cannot run; a row that form tests keeps exactly its result, and with the switch
+off nothing changes. It acts per row: any row with very few usable spectra takes it, also inside a large pool,
+not only in a batch of few spectra.
+
+- **Rule C**: in each spectrum at rule C's own gate (`C_KDL` x the edge, predicted 13C S/N >= `C_MIN_SNR13`),
+  the per-file 13C rule (`iso_response.contradicts`: raw AND response-corrected, same direction) at a tolerance
+  max(2.5, 0.35 nC, 3 sigma_C), sigma_C = nC x hypot(1 / the line's S/N, sigma_resp); sigma_resp is the spread of
+  the file's iso_response fit at the line's S/N (ln(median / lower quantile) over the normal quantile of its
+  `Q_LO`, floored at 0.05; 0.10 without a fit). A spectrum with no peak at the 13C position counts only where the
+  line is predicted at S/N >= `LINE_SNR_MIN`. All the spectra must agree (agree, or contradict in one
+  direction), else untestable. A single-form `agree` is a batch 13C fact (§8) under the same strict tolerance,
+  and its count is test (c)'s observed count for a pair nothing else reads (`context._single_counts`): it can
+  exclude competitors, never the committed reading (that is the rule-C verdict's job, at its own tolerance); a
+  single-form `contradict` count enters test (c) only with the lowering sub-option. Test (c) judges a competitor
+  on such a count at the single form's own tolerance (`isosingle.c13_tol`, max(2.5, 0.35 nC, 3 se)), never at
+  its own tighter max(1.5, 0.25 nC, 3 se): a 12-C competitor against a count of 8.1 (|3.9| < 4.2) stays.
+- **REQ**: a row with no line testable at `REQ_NMIN` is judged in the spectra where a required line is predicted
+  at S/N >= `LINE_SNR_MIN` and >= `REQ_DET_X` x the floor: absent from every one -> `absent`; present in every
+  one -> `present`.
+- **Test (a), single-substitution heavy lines** (37Cl, 81Br, 34S, 29Si, 30Si; `lines.single_spectrum_a`): a line
+  testable in fewer than nmin files is judged in the files where it is predicted at S/N >= `LINE_SNR_MIN` and
+  >= its `det_x` x the gate, outside the scan edge and not shadowed: no peak in its position window in every
+  such file -> refuted (a competitor is excluded: `iso(a): single-spectrum form: ...`, counted in
+  `isotopes exclude`); in band in every such file -> the competitor stays and its why says so. A peak there that
+  is too low, too high or another reading's makes no claim.
+
+`LINE_SNR_MIN` = 100: an Orbitrap peak list keeps lines down to S/N ~3, and a line near the scans' floor reads
+low in the summed list (the iso_response clip, 0.3 of its natural share); a line predicted at S/N 100 reads at
+>= 30 even then, ten times the listing floor, so its absence is not a dim line lost.
+
+Measured on a one-file ambient Orbitrap run (replayed, switch on, lowering off): 7 rows move, all raises, all
+5a (3 to 4a, 1 to 4b, 3 to 4c), each by a chlorinated / silicon competitor whose 37Cl (29Si) line is missing at
+predicted S/N 159-13,602; 13 rows gain a single-form batch 13C fact. Of the 141 rows still at 5a, 63 keep a
+competitor whose heavy line is predicted under S/N 100 (at a gate of 50: 8 moves; at 20: 19). On a 4-file
+batch (re-levelled from its finished folder): 21 raises (15 by a missing heavy line, 6 by the single-form
+carbon count; measured while test (c) still judged that count at its own tighter tolerance, so the carbon-count
+raises are an upper bound -- on a large field pool two such raises, competitors 3.9 and 3.0 C off a count with
+single-form tolerances 4.2 and 3.5, were the ones the tolerance fix removes). With the lowering sub-option: 19 / 22 rows to 5b by a single-form rule-C contradiction; on the
+one-file run many of them are common CHO acids whose 13C line reads 0.1-0.2x even raw -- the summed spectrum
+censors dim 13C lines beyond what the file's response corrects, so the lowering stays off until an A/B.
+
+Raises and lowerings: an excluded competitor and a 13C fact can only raise a level. A single-form contradiction
+(rule C `contradict`, REQ `absent`, the committed reading's own line absent) is written whenever the switch is on
+(its note ends `not applied (PEAKY_ISO_SINGLE=lower is off)`) and acts -- the `veto` column (5b; an element-
+signature REQ line also takes the reading out of the merged ledger), the committed reading's contradiction --
+only with `PEAKY_ISO_SINGLE=lower`, kept apart until an A/B against a truth set. Orbitrap class only (a TOF's
+rule C does not run, its REQ and lines take their own forms).
+
 ### 5.4 Series exclusion and the outcome
 
 **Series exclusion** (CH2 and CF2 only). When the pair sits in an ANCHORED

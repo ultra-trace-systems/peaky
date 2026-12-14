@@ -31,7 +31,7 @@ from peaky.assignment.levels import scale as SC
 from peaky.batch import iso_checks as IC
 from peaky.chem import isotopes as ISO
 
-__version__ = "0.4.7"  # 0.4.7: halo_joint_wanted: only a run in the own-line scope (a pair committed on a non-mono line is closed by the guard every own-line route shares, levels.split.anchor_shift_closed); 0.4.6: halo_joint (the committed ion's merged 81Br / 37Cl lines at M+2 / M+4 / M+6 against their merged heights; pass B in-memory column committed_halo_lines); 0.4.5: tested_labels (the lines testable in >= nmin files); 0.4.4: a merged line with no component at SPAN_SHARE spans its largest one (was a crash); 0.4.3: memory: cand_lines / fine-structure memos LRU-bounded (10000 / 5000 entries); no level moves
+__version__ = "0.4.9"  # 0.4.9: carbon_test judges a single-spectrum count at the single form's own tolerance (isosingle.c13_tol: max(2.5, 0.35 nC, 3 sigma)), not test (c)'s max(1.5, 0.25 nC, 3 se); 0.4.8: test (c) on a single-spectrum carbon count excludes competitors, never the committed reading (_single_count_held); single_spectrum_a (the single-spectrum form of test (a) on a heavy line testable in fewer than nmin files; switch PEAKY_ISO_SINGLE, batch/isosingle.py; off: no key added, nothing moves); 0.4.7: halo_joint_wanted: only a run in the own-line scope (a pair committed on a non-mono line is closed by the guard every own-line route shares, levels.split.anchor_shift_closed); 0.4.6: halo_joint (the committed ion's merged 81Br / 37Cl lines at M+2 / M+4 / M+6 against their merged heights; pass B in-memory column committed_halo_lines); 0.4.5: tested_labels (the lines testable in >= nmin files); 0.4.4: a merged line with no component at SPAN_SHARE spans its largest one (was a crash); 0.4.3: memory: cand_lines / fine-structure memos LRU-bounded (10000 / 5000 entries); no level moves
 # 0.4.2: C13_OPEN_KIND reads '13C line in band (count not resolved)'; c13_gate leaves c13_c_range ''; 0.4.1: C13_OPEN_KIND; c13_gate leaves c13_c_resolved None; 0.4.0: gradient step 3: an Orbitrap batch's matched lines come from isoseries (M10), not the vote
 # 0.3.0: test (b): the committed reading's in-band line excludes a competitor at > 2x its prediction
 # 0.2.0: the 13C own-line vote: a C-only line's miss counts only at predicted S/N >= DET_SNR (Orbitrap)
@@ -433,6 +433,61 @@ def matched_elements(recs: list, nmin: int) -> tuple[set, list]:
     return els, labs
 
 
+# ---------------------------------------------------------------------------
+# the single-spectrum form of test (a) (switch PEAKY_ISO_SINGLE, batch/isosingle.py)
+# ---------------------------------------------------------------------------
+# A heavy line (one 37Cl / 81Br / 34S / 29Si / 30Si substitution) testable in fewer than nmin files -- a run of one
+# file, or a pair seen in one or two -- is judged in the files where it is predicted at S/N >= isosingle.LINE_SNR_MIN
+# (the row's server S/N x the line's height / the M0's) and >= its det_x x the file's height gate, outside the scan
+# edge and not shadowed: NO peak inside its position window in every such file -> refuted (a competitor is excluded,
+# 'isotopes exclude'; the committed reading only with the lowering sub-option); in band in every such file -> the
+# reading stays and says so. A peak there that is too low, too high or another reading's is neither (no claim). A
+# line the nmin-file form tests keeps that form's result alone. Orbitrap class only (a TOF's lines: tof_lines).
+SINGLE_LABELS = frozenset({"37Cl", "81Br", "34S", "29Si", "30Si"})
+
+
+def single_spectrum_a(ctx, cand: dict, obs: list, nmin: int) -> tuple[list, list]:
+    """(refuting texts, staying texts) of the single-spectrum form of (a) on ``cand``'s records (module note above)."""
+    from peaky.batch import isosingle as ISG
+    if getattr(ctx, "tof_axis", None) is not None:
+        return [], []
+    bad, stay = [], []
+    for r in cand.get("recs") or ():
+        L = r["L"]
+        if L["mode"] != "full" or L["label"] not in SINGLE_LABELS or r["n_test"] >= nmin:
+            continue
+        bright, present, in_band, sns = [], [], [], []
+        for o, p in zip(obs, r["per"]):
+            st, _hobs, exp_h, _det, ok, _j = p
+            sn = o.get("snr", np.nan)
+            psn = sn * exp_h / o["h"] if (np.isfinite(sn) and o["h"] > 0) else np.nan
+            b = (st not in ("offscan", "shadowed") and np.isfinite(psn) and psn >= ISG.LINE_SNR_MIN
+                 and exp_h >= L.get("det_x", DET_X) * ctx.gates[o["sid"]])
+            bright.append(b)
+            present.append(st != "absent")
+            in_band.append(bool(ok))
+            if b:
+                sns.append(psn)
+        v = ISG.line_verdict(np.array(bright, dtype=bool), np.array(present, dtype=bool),
+                             np.array(in_band, dtype=bool))
+        if v is None:
+            continue
+        nb = len(sns)
+        what = (f"{ISG.MARK}: {L['label']} ({L['ratio']:.3g}x) {v if v == 'absent' else 'in band'} in {nb}/{nb} "
+                f"files at predicted S/N >= {ISG.LINE_SNR_MIN:g} (lowest {min(sns):.0f})")
+        (bad if v == "absent" else stay).append(what)
+    return bad, stay
+
+
+def _single_count_held(ctx, key) -> bool:
+    """The pair's observed carbon count is rule C's single-spectrum form: test (c) may exclude competitors on it,
+    never refute the committed reading -- the committed reading is judged by the single form's own verdict (its
+    tolerance, its rule-C veto with the lowering sub-option), not again at test (c)'s tighter one (isosingle)."""
+    from peaky.batch import isosingle as ISG
+    src = str((getattr(ctx, "c13", None) or {}).get(key, {}).get("src", ""))
+    return ISG.MARK in src
+
+
 def tested_labels(recs: list, nmin: int) -> list:
     """The labels of the lines testable (at DET_X alone, as matched_elements counts) in >= ``nmin`` files: the own-line
     opening reads whether a double-substitution line (2x37Cl) could be judged at all."""
@@ -646,7 +701,8 @@ def carbon_test(ctx, pair_key: tuple, cand_counts: dict) -> tuple:
     """(c): the observed PEAK's carbon count (``ctx.c13[pair_key]``) against the
     candidate's nC: ('contradicts' | 'agrees' | None, text). Skipped when the
     candidate's +1 line is < IC.C_MIN_13C_SHARE 13C (a carbon-free candidate IS
-    tested)."""
+    tested). A count from rule C's single-spectrum form (`_single_count_held`) is
+    judged at that form's own tolerance (`isosingle.c13_tol`), not at test (c)'s."""
     cobs = ctx.c13.get(pair_key)
     if not cobs or not np.isfinite(cobs.get("c", np.nan)):
         return None, ""
@@ -654,7 +710,13 @@ def carbon_test(ctx, pair_key: tuple, cand_counts: dict) -> tuple:
     nC = int(cand_counts.get("C", 0))
     if nC > 0 and share < IC.C_MIN_13C_SHARE:
         return None, ""
-    tol = max(C_TOL_ABS, C_TOL_REL * nC, C_TOL_SE * (cobs.get("se") if np.isfinite(cobs.get("se", np.nan)) else 0.0))
+    se = cobs.get("se") if np.isfinite(cobs.get("se", np.nan)) else 0.0
+    if _single_count_held(ctx, pair_key):
+        # a single-spectrum count (rule C's single form) excludes only outside that form's own tolerance
+        from peaky.batch import isosingle as ISG
+        tol = ISG.c13_tol(nC, se)
+    else:
+        tol = max(C_TOL_ABS, C_TOL_REL * nC, C_TOL_SE * se)
     if abs(cobs["c"] - nC) > tol:
         return "contradicts", f"13C reads {cobs['c']:.1f} C for {nC} (tol {tol:.1f}, {cobs['src']})"
     return "agrees", f"13C reads {cobs['c']:.1f} C for {nC}"
@@ -771,6 +833,8 @@ def q1_isotopes(ctx, pair: dict, cands: list, nmin: int) -> list:
         c["b"] = []
         cv, ctext = carbon_test(ctx, pair["key"], c["counts"])
         c["c"] = ctext if cv == "contradicts" else ""
+        if c["c"] and c is cands[0] and _single_count_held(ctx, pair["key"]):
+            c["c"] = ""           # a single-spectrum count never refutes the committed reading here (its veto does)
         c["c_agree"] = ctext if cv == "agrees" else ""
         c["matched_els"], c["matched_labels"] = matched_elements(c["recs"], nmin)
         c["tested_labels"] = tested_labels(c["recs"], nmin)
@@ -778,11 +842,19 @@ def q1_isotopes(ctx, pair: dict, cands: list, nmin: int) -> list:
             IS.line_facts(ctx, pair, c, nmin)
         else:
             c13_gate(ctx, c, nmin)      # the 13C gate: C only from a 13C line at S/N >= 10 in the run's own band
+    from peaky.batch import isosingle as ISG
+    if ISG.enabled():
+        # the single-spectrum form of (a) (module note above single_spectrum_a): a1 refutes, stay1 says it stays; the
+        # committed reading's own a1 is a lowering (only with the sub-option)
+        for c in cands:
+            c["a1"], c["stay1"] = single_spectrum_a(ctx, c, obs, nmin)
+        if cands and not ISG.lowering():
+            cands[0]["a1"] = []
     if cands and halo_joint_wanted(ctx, cands[0]):
         # the committed reading's merged Br / Cl lines against their merged heights (pass B, in memory only)
         cands[0]["halo_joint"] = halo_joint(ctx, cands[0], obs, nmin)
     for K in cands:
-        if K["a"] or K["c"]:
+        if K["a"] or K["c"] or K.get("a1"):
             continue              # a reading its own (a)/(c) refutes does not vouch for a line
         for r in K["recs"]:
             L = r["L"]
@@ -827,7 +899,7 @@ def q1_isotopes(ctx, pair: dict, cands: list, nmin: int) -> list:
     for c in cands:
         c["k"] = twin_test(ctx, pair, c, nmin) if c is not cands[0] else ""
     for c in cands:
-        c["contradicted"] = bool(c["a"] or c["b"] or c["c"] or c["k"])
+        c["contradicted"] = bool(c["a"] or c["b"] or c["c"] or c["k"] or c.get("a1"))
     return cands
 
 
