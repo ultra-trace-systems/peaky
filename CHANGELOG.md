@@ -6,6 +6,52 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The isotope-led search (`batch/isoled.py` 0.3.1; `$PEAKY_ISOTOPE_LED`, off by default).** A line the batch
+  left unassigned whose own heavy-isotope partner (37Cl, 81Br or 34S) the stamped series holds -- line and partner
+  in >= 3 spectra, the partner in >= 60 % of the line's spectra, r >= 0.8 from 8 spectra, median per-spectrum
+  partner S/N >= 10 -- is searched in a small inorganic / halogen ion space (C<=3 H<=4 N<=3 O<=8 S<=2 Cl<=4 Br<=3
+  I<=2, even-electron) with the count of that element fixed by the measured ratio, inside the run's calibrated
+  mass window (tables/axis_bound.csv), and every candidate's own fine structure must reproduce every measured
+  partner. One partner peak is one element: the measured spacing decides it where the run's mass accuracy
+  separates 37Cl / 81Br / 34S, else every remaining element is searched and the outcome is at most `several`.  The
+  count is fixed by likelihood: sigma = sqrt(sigma_line^2 + sigma_resp^2) (the line's own scatter, and the run's
+  isotope-line accuracy at the partner's S/N from its iso_response fits or ratio calibration, else 0.10); the best
+  count must lie within 3 sigma and beat the runner-up by a likelihood ratio >= 20, else `count_not_fixed`; `several` is built only from individually fixed counts, and a run whose response
+  sigma exceeds 0.283 (no count can be fixed) says so once and reads no ratios. The
+  run's committed Cl / Br / S ion readings are recorded as information only. Per run, decoy searches (m/z shifted outside the record's window, 24 per
+  record) measure the chance of a single-formula fit; one formula is graded `single_formula` only at a chance
+  <= 1 % over >= 100 trials, otherwise `candidate` with its chance level. The outcome is an ion formula by
+  isotope-led search, NOT an evidence level and not a ledger row: new `iso_led_*` columns of
+  tables/unassigned_record.csv (every existing field's text unchanged), tables/isotope_led.csv,
+  tables/isotope_led_decoys.csv and tables/isotope_led.json. merged_ledger.csv, evidence_levels.csv and
+  batch_summary.json are untouched with the switch on or off; off, nothing runs and every output is unchanged.
+  `python -m peaky.batch.isoled RUN_DIR OUT_DIR` applies it to a finished run folder (polarity from the run's
+  summary) without a rerun or a server call. On two urban nitrate-CIMS Orbitrap batches it reads m/z 196.8427 as
+  ICl2- (37Cl partner at 0.645 / 0.649 against 0.640 for two Cl). Why token `isotope_led_no_fit` (group 4,
+  `levels.vocab` 1.1.0). The interhalogen ions ICl2-, IBr2-, IBrCl- (and the ICl / IBr radical anions) are named
+  in the reading text (`isoled.INTERHALOGEN_IONS`); the pass-0 reactive-iodine registry is unchanged.
+- **The single-spectrum form of the isotope checks (switch `PEAKY_ISO_SINGLE`, default off; `batch/isosingle.py`
+  0.1.0).** Rule C needs 8 spectra, REQ 3 and the level stage's line test (a) 3 files, so a run of one file (or a
+  pair seen in one or two) got no isotope evidence however bright its lines. With the switch on, the same checks
+  run on each spectrum where the line is bright, and every such spectrum must agree: rule C compares the 13C
+  carbon count with the formula's by the per-file 13C rule (`iso_response.contradicts`) at
+  max(2.5, 0.35 nC, 3 sigma_C), sigma_C from the line's own S/N and the file's iso_response spread; REQ, and a
+  competitor's (or the committed reading's) 37Cl / 81Br / 34S / 29Si / 30Si line in the level stage, count as
+  absent only where the line is predicted at S/N >= 100 (`LINE_SNR_MIN`: 10x the listing floor at the response's
+  0.3 clip) and no peak is in its window. A competitor so refuted is excluded ('isotopes exclude', the text says
+  `single-spectrum form`); a single-form 13C agreement is a batch 13C fact under the same strict tolerance and
+  test (c)'s observed count (`levels.context` 0.3.5), which can exclude competitors. A
+  single-form contradiction (rule C contradict, REQ absent, the committed reading's own line absent) is written
+  but acts only with `PEAKY_ISO_SINGLE=lower`. Rows the several-spectra form tests keep exactly their result;
+  off, every output is unchanged (`levels.lines` 0.4.8, `levels.competitors` 0.7.7, `levels.source` 0.10.6;
+  `iso_checks.measure(responses=)`). The form acts per row (any row with very few usable spectra, also inside a
+  large pool). Test (c) excludes a competitor on a single-form count only at the single form's own tolerance
+  max(2.5, 0.35 nC, 3 se) (`isosingle.c13_tol`, 0.1.1; `levels.lines` 0.4.9, `levels.context` 0.3.6), not at its
+  own max(1.5, 0.25 nC, 3 se): on a large field pool two 5a -> 4a raises came from competitors 3.9 and 3.0 C off
+  such a count, inside the single form's 4.2 and 3.5.
+
 ## [0.11.0b1] — 2026-12-11 (pre-release: evidence scale 0.13, the unassigned record, the TOF axis and TOF levels, own-line element openings, list roles and the name universe, record and replay)
 
 ### Changed

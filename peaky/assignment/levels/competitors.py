@@ -64,7 +64,7 @@ from peaky.assignment.levels import space as SP
 from peaky.assignment.levels.context import FileArr, pairs_from_files, parse_alts  # noqa: F401 -- re-exported
 from peaky.chem import chemistry as C
 
-__version__ = "0.7.6"  # 0.7.6: the alias rule (alias_rule): a competitor ion met as several readings of the same element counts is excluded only when every reading is excluded (the label twin, which reads the adduct, is run on each reading); COMP_COLUMNS += alias_readings (each reading and its outcome; '' for an ion met as one reading); 0.7.5: PASS_B_INTERNAL (committed_halo_lines, in memory only); 0.7.4: the engine alternatives are read in one fixed order (alt_order: formula, adduct, file id), so an ion met as two alias readings takes the name of the one that sorts first and its kind is the same in every file order; counted competitors with equal sort keys are ordered by ion key; 0.7.3: an uncounted (shadow-only) engine reading writes its ppm and ppm_file by the 0.7.2 rule, and the uncounted readings are ordered by that ppm then by ion key (neither depends on the files' order); an uncounted row's kind is its source (mass / alt / tie, as a counted competitor's), no longer always 'mass'; 0.7.2: an alt / tie competitor writes the ppm of the score file's own alternative whenever it is tied or in window, else of the first tied or in-window alternative in the file whose id sorts first (ppm and ppm_file never depend on the files' order); 0.7.1: equal best ion_score in several files: an alt / tie competitor writes the ppm of the score file's own alternative (tied or in window), so ppm and ppm_file do not depend on the files' order; 0.7.0: PASS_B_COLUMNS += committed_tested_lines (the committed reading's lines testable in >= nmin files); COMP_COLUMNS += ion_score, ion_score_file, ppm_file (the engine's best ion_score of a competitor over the pair's per-file alternatives and that alternative's file; the file of the alternative whose ppm an alt / tie competitor writes; None / '' for a mass-only or isoline reading; two files with the same best ion_score: the file whose id sorts first); 0.6.0: committed_c13_c_range (the carbon range the stamped-series 13C reading admits); 0.5.0: committed_c13_c_resolved (the stamped-series 13C fact excludes +-2 C?); 0.4.0: c13_band_source (own / fixed: the fixed-band fallback)
+__version__ = "0.7.7"  # 0.7.7: the single-spectrum form of (a) (lines.single_spectrum_a, switch PEAKY_ISO_SINGLE): a competitor's a1 excludes it ('iso(a), single-spectrum form'), its stay1 joins the why it stays, the committed reading's a1 (lowering sub-option only) joins committed_reasons; off: nothing moves; 0.7.6: the alias rule (alias_rule): a competitor ion met as several readings of the same element counts is excluded only when every reading is excluded (the label twin, which reads the adduct, is run on each reading); COMP_COLUMNS += alias_readings (each reading and its outcome; '' for an ion met as one reading); 0.7.5: PASS_B_INTERNAL (committed_halo_lines, in memory only); 0.7.4: the engine alternatives are read in one fixed order (alt_order: formula, adduct, file id), so an ion met as two alias readings takes the name of the one that sorts first and its kind is the same in every file order; counted competitors with equal sort keys are ordered by ion key; 0.7.3: an uncounted (shadow-only) engine reading writes its ppm and ppm_file by the 0.7.2 rule, and the uncounted readings are ordered by that ppm then by ion key (neither depends on the files' order); an uncounted row's kind is its source (mass / alt / tie, as a counted competitor's), no longer always 'mass'; 0.7.2: an alt / tie competitor writes the ppm of the score file's own alternative whenever it is tied or in window, else of the first tied or in-window alternative in the file whose id sorts first (ppm and ppm_file never depend on the files' order); 0.7.1: equal best ion_score in several files: an alt / tie competitor writes the ppm of the score file's own alternative (tied or in window), so ppm and ppm_file do not depend on the files' order; 0.7.0: PASS_B_COLUMNS += committed_tested_lines (the committed reading's lines testable in >= nmin files); COMP_COLUMNS += ion_score, ion_score_file, ppm_file (the engine's best ion_score of a competitor over the pair's per-file alternatives and that alternative's file; the file of the alternative whose ppm an alt / tie competitor writes; None / '' for a mass-only or isoline reading; two files with the same best ion_score: the file whose id sorts first); 0.6.0: committed_c13_c_range (the carbon range the stamped-series 13C reading admits); 0.5.0: committed_c13_c_resolved (the stamped-series 13C fact excludes +-2 C?); 0.4.0: c13_band_source (own / fixed: the fixed-band fallback)
 # 0.3.0: committed_c13_test (the 13C gate); 0.2.0: no_comp_why, committed_tests, committed_test_notes (the 5b reason fields read them)
 # 0.1.0: per-file probes, alternatives, the committed z and the candidate order on the carried windows
 
@@ -319,7 +319,7 @@ def alias_rule(ctx, pair: dict, c: dict, nmin: int) -> None:
     c["alias_readings"], c["alias_kept"], c["k_alias"] = "", "", ""
     if not al:
         return
-    shared = bool(c.get("a") or c.get("b") or c.get("c"))
+    shared = bool(c.get("a") or c.get("b") or c.get("c") or c.get("a1"))
     out = [(c["name"], c.get("k") or "")]
     for n2, a2 in al:
         k2 = LN.twin_test(ctx, pair, dict(counts=c["counts"], neutral=n2, adduct=a2), nmin) if pair.get("obs") else ""
@@ -335,7 +335,7 @@ def alias_rule(ctx, pair: dict, c: dict, nmin: int) -> None:
     if keep:
         c["k_alias"], c["k"] = c["k"], ""
         c["alias_kept"] = keep[0]
-        c["contradicted"] = bool(c.get("a") or c.get("b") or c.get("c") or c.get("k"))
+        c["contradicted"] = bool(c.get("a") or c.get("b") or c.get("c") or c.get("k") or c.get("a1"))
 
 
 def _score(alt) -> float | None:
@@ -544,7 +544,8 @@ def own_line_failures(com: dict) -> tuple[str, str]:
     OWN_LINE_TESTS order (test a / b list several reasons, '; '-joined)."""
     tests, notes = [], []
     for t in OWN_LINE_TESTS:
-        v = com.get(t)
+        # test a: the nmin-file form and its single-spectrum form (a1; only with the lowering sub-option)
+        v = (list(com.get("a") or []) + list(com.get("a1") or [])) if t == "a" and com.get("a1") else com.get(t)
         if not v:
             continue
         tests.append(t)
@@ -598,6 +599,8 @@ def pass_b(ctx, facts: pd.DataFrame, pairs: dict, q1: dict) -> tuple[pd.DataFram
             why = []
             if c["a"]:
                 why.append("iso(a): " + "; ".join(c["a"]))
+            if c.get("a1"):
+                why.append("iso(a): " + "; ".join(c["a1"]))
             if c["b"]:
                 why.append("iso(b): " + "; ".join(c["b"]))
             if c["c"]:
@@ -605,6 +608,8 @@ def pass_b(ctx, facts: pd.DataFrame, pairs: dict, q1: dict) -> tuple[pd.DataFram
             if c.get("k"):
                 why.append("label twin: " + c["k"])
             stay = c.get("stay", "")
+            if not why and c.get("stay1"):
+                stay = (f"{stay}; " if stay else "") + "; ".join(c["stay1"])
             if not why and c.get("alias_kept"):
                 # the alias rule: the named reading's label twin excludes it, another reading of the ion stands
                 stay = (f"{stay}; " if stay else "") + (f"the ion stays as {c['alias_kept']} (the label twin "
@@ -649,7 +654,7 @@ def pass_b(ctx, facts: pd.DataFrame, pairs: dict, q1: dict) -> tuple[pd.DataFram
             neutral_formula=n, adduct=a,
             n_files_obs=len(pr["obs"]),
             committed_contradicted=committed_bad,
-            committed_reasons=" | ".join(com["a"] + com["b"] + ([com["c"]] if com["c"] else [])),
+            committed_reasons=" | ".join(com["a"] + com.get("a1", []) + com["b"] + ([com["c"]] if com["c"] else [])),
             committed_matched=",".join(sorted(com["matched_els"])),
             committed_matched_lines="|".join(com["matched_labels"]),
             committed_c13=com["c_agree"] or com["c"],

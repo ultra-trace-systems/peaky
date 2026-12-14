@@ -184,3 +184,67 @@ All in `peaky/chem/isotopes.py`.
 | `resolve_child` | a label read both ways against the committed line: shift, readings, joint expectation, the elements it adds |
 | `fit_position_sigma` / `position_window_ppm` | σ(h)² = a² + b²/h self-fitted on a source's `13C` children; max(1 ppm, 4σ(h)) |
 | `judge_source` / `line_facts` | one source's children and isotopologues lists placed and banded; what a pair's kept lines give |
+
+## 9. The isotope-led search (`batch/isoled.py`, off by default)
+
+A line left unassigned at the end of a batch whose own heavy-isotope partner line is measured is searched again
+with the count of that element fixed by the measured ratio. The outcome is an **ion formula by isotope-led
+search** with a grade -- single formula, candidate, several, none, or count not fixed. It is not an evidence level and not
+a merged-ledger row: it lives in the record's `iso_led_*` columns and the stage's own tables only. (Taking it
+through the level stage is a later step.) `$PEAKY_ISOTOPE_LED=1` turns it on (unset, empty or `0`: off, and
+nothing runs; any other value is refused at run start).
+
+- **Measure.** Per spectrum, the tallest stamped peak within 0.5 FWHM of the record's m/z is the line; at each
+  spacing (+1.997050 37Cl, +1.997954 81Br, +1.995796 34S) its partner is the tallest peak within 0.5 FWHM of
+  line + spacing. Over the spectra holding both: the pooled ratio (area, or height x ((m + d) / m)^exponent of
+  the width model), its relative standard error, r(log, log), the partner's offset and its standard error, the
+  partner's median per-spectrum S/N, and whether it is another ion's committed line. The same one spacing below:
+  a line that is the heavy line of a co-varying line below it is not searched (`m0_is_heavy_line`).
+- **Trigger, strictly.** The line is seen in >= 3 spectra (fewer never triggers); the partner is present with it
+  in >= 3 spectra and in >= 60 % of the line's spectra; r >= 0.8 where >= 8 spectra; the partner's MEDIAN
+  per-spectrum S/N >= 10 (no pooling by sqrt(n): a 0.9-S/N line seen 670 times is not a measured partner); not
+  another ion's committed line in more than half of them.
+- **One element per partner peak.** The three spacings lie within 2.2 mDa, so the three windows often hold the
+  same physical peak; elements whose partner rows are the same peak in >= half of the shared spectra are one
+  partner, and its measured offset decides the element: an element is a hypothesis when |offset - spacing| is
+  within the run's mass accuracy for a difference of two positions there (twice the calibrated mass window at
+  the partner m/z, or 3 standard errors of the offset, whichever is larger). One left: decided. Several (a TOF, or a wide window): all are searched and
+  the outcome is at most `several`. None: `partner_off_spacing`. The reading text names the element used.
+- **Count, by likelihood.** The ratio's uncertainty is sigma = sqrt(sigma_line^2 + sigma_resp^2): sigma_line the
+  standard error of the pooled ln ratio from its per-spectrum scatter; sigma_resp the run's isotope-line accuracy
+  at the partner's S/N -- on an Orbitrap-class run each file's minor-line response (iso_response, fitted on the
+  13C lines of many committed CHO / CHON ions: ln(median / 20 % quantile) / 0.84 at that S/N, the median over the
+  files, at least 0.05); else the PASS 13C pairs of tables/ratio_calibration.csv (1.4826 x median |ln(measured /
+  expected)|, >= 10 pairs); else 0.10. With d_n = ln(ratio / (n x per atom)), the count is fixed at the best n
+  only when |d_best| <= 3 sigma and the likelihood ratio over the runner-up, exp((d_runner^2 - d_best^2) /
+  (2 sigma^2)), is >= 20; otherwise `count_not_fixed` (`between_bars` / `beyond_3_sigma`). An undecided partner
+  carries only the elements whose count is individually fixed (none: `count_not_fixed`, never `several`).
+  No count can be fixed above sigma = ln 2 / sqrt(2 ln 20) = 0.283; a run whose response sigma alone exceeds it
+  records "isotope ratios not usable on this run (sigma x, source y)" once, in isotope_led.json and the decoy table. sigma_line, sigma_resp, d_best and the likelihood ratio are
+  columns of the record.
+- **The committed-ion readings** (the run's committed Cl / Br / S ions measured the same way) are recorded as
+  information only and gate nothing: those readings include wrong or blended assignments of the main search
+  (Cl-rich readings at 2-3x their expected M+2), so their scatter is not the instrument's ratio accuracy.
+- **Search.** Ions of C0-3 H0-4 N0-3 O0-8 S0-2 Cl0-4 Br0-3 I0-2 (even-electron, H <= 2C + N + 4, charge from the
+  run's polarity) carrying, for every partner, one of its (element, n) hypotheses, inside the run's calibrated
+  mass window (axis_bound.csv |centre| + bound at the m/z; else 3 x sigma; else 5 ppm). Each candidate's own fine
+  structure must reproduce every partner's ratio at its measured offset within 3 sigma, and predict less than half of one
+  atom's line where an element was measured absent.
+- **Chance, per run.** Every record that reached the search with its elements decided is searched again at 24
+  decoy positions, m/z +-(2 x its window + 5, 10, ..., 60 mDa), its partners' measured ratios and offsets kept.
+  The share of decoy trials leaving exactly one formula is the run's chance of a single-formula fit
+  (tables/isotope_led_decoys.csv per record; totals in isotope_led.json). One formula is graded `single_formula`
+  only when that chance is <= 1 % over >= 100 trials; otherwise `candidate` ("candidate, chance level x %").
+  The bound: on the reference runs the decoy rate was 0.5 % on Orbitrap batches and 4.0 % on a field TOF batch
+  (half its single fits chance); at 1 % no more than about one in ten of a run's single fits can be chance.
+- **Outputs.** New columns of tables/unassigned_record.csv (`iso_led_outcome`, `_why`, `_element`, `_partner_mz`,
+  `_offset_da`, `_ratio`, `_expected`, `_n_spectra`, `_partner_snr`, `_sigma_line`, `_sigma_resp`, `_sigma`,
+  `_d_best`, `_lr`, `_count`, `_formulas`,
+  `_window_ppm`, `_chance`, `_reading`; every existing field's text unchanged, written last through a temporary
+  file), tables/isotope_led.csv, tables/isotope_led_decoys.csv, tables/isotope_led.json (outcome counts over every
+  record, the triggered count, the response-sigma source, the committed-ion readings, the chance record). Nothing else changes:
+  merged_ledger.csv, evidence_levels.csv and batch_summary.json keep their bytes.
+- **A finished run.** `python -m peaky.batch.isoled RUN_DIR OUT_DIR` reads the run's record, stamp
+  (per_file/_batch_ts.parquet, else data/*_ts.parquet), axis_bound.csv and batch_summary.json (the polarity: its
+  `polarity`, else its reagent's profile; the label is never parsed) and writes the outputs into OUT_DIR/tables,
+  locally.

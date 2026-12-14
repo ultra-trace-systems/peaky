@@ -233,6 +233,7 @@ import numpy as np
 import pandas as pd
 
 from peaky.assignment.levels import scale as _SC
+from peaky.batch import isosingle as _ISG
 from peaky.chem import chemistry as C
 from peaky.chem import isotopes as ISO
 
@@ -687,7 +688,12 @@ def _labelled_sibling(adduct: str, prof) -> bool:
     return bool(lab and lab != adduct and lab in set(getattr(prof, "adducts", None) or ()))
 
 
-def _rule_c(S: _Series, pooled: pd.DataFrame, prof) -> pd.DataFrame:
+def _rule_c(S: _Series, pooled: pd.DataFrame, prof, responses=None) -> pd.DataFrame:
+    """Rule C (module note). With the single-spectrum form on (batch/isosingle.py, PEAKY_ISO_SINGLE) a pair
+    read in 1 .. C_NMIN - 1 spectra, untestable here only for the count, is judged in each of them by the
+    per-file 13C rule at the line's own noise and the file's response spread (``responses``: {sample id:
+    iso_response fit}); every other row is computed exactly as without it."""
+    single = _ISG.enabled()
     scope = set(zip(pooled.loc[~pooled["ion_only"].astype(bool), "neutral_formula"],
                     pooled.loc[~pooled["ion_only"].astype(bool), "adduct"]))
     keys = [k for k in S.m0 if k in scope]
@@ -723,6 +729,13 @@ def _rule_c(S: _Series, pooled: pd.DataFrame, prof) -> pd.DataFrame:
         rec = dict(neutral_formula=k[0], adduct=k[1], ion=ion, mz=mzm, n_spectra=int(len(g)), n_used=n,
                    n_carbon=nC, het=sum(C.parse_formula(k[0]).get(x, 0) for x in C_HETERO),
                    c13_share=share, m1_other=other)
+        if single and 0 < n < C_NMIN:
+            sn0 = g["signal_to_noise"].to_numpy(float)
+            rec["_single"] = [_ISG.c13_spectrum(n_c=nC, h0=float(h0[i]), h1=float(h1[i]), a0=float(a0[i]),
+                                                a1=float(a1[i]), snr0=float(sn0[i]),
+                                                resp=(responses or {}).get(str(S.sids[codes[i]])),
+                                                occupied=bool(occ[i]))
+                              for i in np.flatnonzero(u)]
         if n > 0:
             for nm, x0, x1, w in (("area", a0[u], a1[u], wf), ("height", h0[u], h1[u], 1.0)):
                 s0, s1 = x0.sum(), x1.sum()
@@ -763,9 +776,38 @@ def _rule_c(S: _Series, pooled: pd.DataFrame, prof) -> pd.DataFrame:
     d["verdict"] = np.where(edge, "scan_edge", np.where(ex14, "exempt_14N", v))
     d["veto"] = d["verdict"].eq("contradict")
     d["note"] = [_c_note(r) for r in d.itertuples(index=False)]
+    if "_single" in d.columns:
+        _rule_c_single(d)
+        d = d.drop(columns="_single")
     d["check"] = "C"
     d["stamped"] = True
     return d
+
+
+def _rule_c_single(d: pd.DataFrame) -> None:
+    """Rule C's single-spectrum form on the rows that carry it (`_rule_c`), in place: only a row whose verdict is
+    'untestable' for the count alone (fewer than C_NMIN spectra; not the 29Si / occupancy reasons, not
+    scan_edge / exempt_14N) takes the single-form verdict, note and readings; it vetoes only with the lowering
+    sub-option."""
+    lower = _ISG.lowering()
+    for i in d.index:
+        reads = d.at[i, "_single"]
+        if not isinstance(reads, list) or d.at[i, "verdict"] != "untestable" or int(d.at[i, "n_used"]) >= C_NMIN:
+            continue
+        share = d.at[i, "c13_share"]
+        if isinstance(share, float) and np.isfinite(share) and share < C_MIN_13C_SHARE:
+            continue
+        nC = int(d.at[i, "n_carbon"])
+        verdict, why = _ISG.c13_verdict(reads)
+        ok = [r for r in reads if np.isfinite(r["c"])]
+        if ok:
+            n = len(ok)
+            d.at[i, "c_area"] = float(np.mean([r["c"] for r in ok]))
+            d.at[i, "c_height"] = float(np.mean([r["c_height"] for r in ok]))
+            d.at[i, "se_area"] = d.at[i, "se_height"] = float(np.mean([r["sigma"] for r in ok]) / np.sqrt(n))
+        d.at[i, "verdict"] = verdict
+        d.at[i, "veto"] = bool(verdict == "contradict" and lower)
+        d.at[i, "note"] = _ISG.c13_note(verdict, reads, nC, int(d.at[i, "n_spectra"]), why, lower)
 
 
 def _parse_ion(ion: str) -> dict:
@@ -909,6 +951,7 @@ def _req(S: _Series, pooled: pd.DataFrame, klass: str, rp, sigma: float, stamp: 
     heavy = ("Br", "Cl", "S", "Si")
     win = exact_window_ppm(sigma)
     floor = S.edge * x_edge
+    single = _ISG.enabled()          # the single-spectrum form (batch/isosingle.py): rows no spectrum tests
     # pass 1: every pair's required lines, where they would sit and what is there
     cases = []
     for r in pooled.itertuples(index=False):
@@ -923,6 +966,7 @@ def _req(S: _Series, pooled: pd.DataFrame, klass: str, rp, sigma: float, stamp: 
         stamped = g is not None and len(g) > 0
         if stamped:
             codes, pm, ph = g["code"].to_numpy(), g["mz"].to_numpy(float), g["height"].to_numpy(float)
+            psn = g["signal_to_noise"].to_numpy(float) if single else None
         else:
             if not np.isfinite(r.mz):
                 continue
@@ -930,6 +974,7 @@ def _req(S: _Series, pooled: pd.DataFrame, klass: str, rp, sigma: float, stamp: 
             j = S.tallest(codes, np.full(S.n, float(r.mz)), stamp)
             ok = j >= 0
             codes, pm, ph = codes[ok], S.mz[j[ok]], S.h[j[ok]]
+            psn = np.asarray(S.snr[j[ok]], dtype=float) if single else None
             if not len(codes):
                 continue
         sc, req = required_lines(counts, rp.fwhm(mz0), float(np.median(pm)) - mz0, False)
@@ -951,6 +996,8 @@ def _req(S: _Series, pooled: pd.DataFrame, klass: str, rp, sigma: float, stamp: 
             held = (hl <= 0) & (_line_height(S, codes, t1, t2, win, keep=S.artifact) > 0)
             lines.append(dict(q, t1=t1, t2=t2, pres=hl > 0, held=held,
                               seen=hl / np.maximum(ph * q["ratio"], 1e-12)))
+            if single:
+                lines[-1]["psn"] = psn
         cases.append((r, stamped, codes, pm, ph, fl, lines))
     # the batch's own line efficiency per element (how tall the lines it sees come out)
     eff = line_efficiency(cases)
@@ -971,9 +1018,14 @@ def _req(S: _Series, pooled: pd.DataFrame, klass: str, rp, sigma: float, stamp: 
             testable = nd >= REQ_NMIN
             absent = testable and frac <= REQ_ABSENT_FRAC
             npw = frw = np.nan
-            x = {k: v for k, v in q.items() if k not in ("t1", "t2", "pres", "held", "seen")}
+            x = {k: v for k, v in q.items() if k not in ("t1", "t2", "pres", "held", "seen", "psn")}
             out.append(dict(x, eff=e, n_det=nd, n_present=npd, det_frac=frac, n_present_wide=npw,
                             det_frac_wide=frw, testable=testable, absent=absent))
+            if single and "psn" in q:
+                # the single-spectrum form: the spectra where the line is predicted far above the noise
+                bright = det & (q["psn"] * q["ratio"] * e >= _ISG.LINE_SNR_MIN)
+                out[-1].update(single=_ISG.line_verdict(bright, pres), n_bright=int(bright.sum()),
+                               n_bright_present=int((bright & pres).sum()))
         ab = [x for x in out if x["absent"]]
         tst = [x for x in out if x["testable"]]
         pick = (min(ab, key=lambda x: (x["det_frac"], -x["n_det"])) if ab else
@@ -981,12 +1033,25 @@ def _req(S: _Series, pooled: pd.DataFrame, klass: str, rp, sigma: float, stamp: 
                 max(out, key=lambda x: x["n_det"]))
         verdict = "absent" if ab else ("present" if tst else "untestable")
         note = "; ".join(_req_note(x, win) for x in ab) if ab else _req_note(pick, win)
+        veto = bool(ab)
+        if single and not ab and not tst:
+            s_ab = [x for x in out if x.get("single") == "absent"]
+            s_pr = [x for x in out if x.get("single") == "present"]
+            if s_ab or s_pr:
+                pick = (s_ab or s_pr)[0]
+                verdict = "absent" if s_ab else "present"
+                veto = bool(s_ab) and _ISG.lowering()
+                note = "; ".join(_req_single_note(x, win) for x in (s_ab or s_pr[:1]))
+                if s_ab and not veto:
+                    note += f"; {_ISG.NOT_APPLIED}"
+                pick = dict(pick, n_det=pick["n_bright"], n_present=pick["n_bright_present"],
+                            det_frac=pick["n_bright_present"] / pick["n_bright"])
         rows.append(dict(neutral_formula=r.neutral_formula, adduct=r.adduct, ion=str(r.ion), mz=float(np.median(pm)),
                          stamped=stamped, n_spectra=int(len(codes)),
                          n_used=pick["n_det"], line=pick["label"], expected=pick["ratio"], line_eff=pick["eff"],
                          n_present=pick["n_present"], det_frac=pick["det_frac"], window_ppm=win,
                          n_present_wide=pick["n_present_wide"], det_frac_wide=pick["det_frac_wide"],
-                         verdict=verdict, veto=bool(ab), note=note))
+                         verdict=verdict, veto=veto, note=note))
     if not rows:
         return _empty()
     d = pd.DataFrame(rows)
@@ -1164,6 +1229,17 @@ def _line_height(S: _Series, codes, t1, t2, ppm, keep=None) -> np.ndarray:
         ok = j >= 0
         out[ok] = np.maximum(out[ok], S.h[j[ok]])
     return out
+
+
+def _req_single_note(x: dict, win: float) -> str:
+    """The REQ note of a single-form line (batch/isosingle.py)."""
+    e = x.get("eff", 1.0)
+    shown = "" if not (isinstance(e, float) and e < 0.995) else f"; this batch shows the element's lines at {e:.2f}x"
+    what = f"the {x['label']} line ({x['ratio']:.2f}x the stamped line{shown})"
+    gate = f"predicted at S/N >= {_ISG.LINE_SNR_MIN:g}"
+    if x["single"] == "absent":
+        return f"{_ISG.MARK}: {what} absent in {x['n_bright']} of {x['n_bright']} spectra {gate} (within {win:.3g} ppm)"
+    return f"{_ISG.MARK}: {what} present in {x['n_bright_present']} of {x['n_bright']} spectra {gate}"
 
 
 def _req_note(x: dict, win: float) -> str:
@@ -1678,7 +1754,7 @@ def _lock_note(st: dict, el: str, n_x: int, lo: float, hi: float, npar: int, mz:
 # --------------------------------------------------------------------------- the table
 def measure(ts: pd.DataFrame | None, frames: dict, prof=None, *, resolution=None, mass_scale=None,
             x_edge: float = 1.0, context: str | None = None, edge_cps: float | None = None,
-            klass: str | None = None, log=print) -> pd.DataFrame:
+            klass: str | None = None, responses: dict | None = None, log=print) -> pd.DataFrame:
     """The isotope-check table: one row per tested pooled pair and check (module
     docstring). `resolution` is the batch's width model (chem.resolution.Resolution
     or its as_dict; it decides the instrument class and REQ's observable lines),
@@ -1692,7 +1768,9 @@ def measure(ts: pd.DataFrame | None, frames: dict, prof=None, *, resolution=None
     REQ test's floor is k_detect x it; None = the median of the spectra's own
     edges). `klass` is the batch's resolved instrument class (`batch_class`;
     None = the width model's). `prof` is the batch's reagent profile (rule C's
-    14N exemption, rule H's reagent supply). Empty with a header when the batch
+    14N exemption, rule H's reagent supply). `responses` ({sample id: the file's
+    iso_response fit}) is read only by rule C's single-spectrum form (switch
+    PEAKY_ISO_SINGLE, batch/isosingle.py). Empty with a header when the batch
     has no time series or no committed pair."""
     if ts is None or not len(ts):
         return _empty()
@@ -1712,7 +1790,7 @@ def measure(ts: pd.DataFrame | None, frames: dict, prof=None, *, resolution=None
     x_edge = x_edge if np.isfinite(x_edge) and x_edge > 0 else 1.0
     parts = []
     if klass == "orbitrap":
-        parts.append(_rule_c(S, pooled, prof))
+        parts.append(_rule_c(S, pooled, prof, responses))
     if rp is not None:
         parts.append(_req_tof(S, pooled, rp, sigma, stamp, edge_cps, log=log) if klass == "tof"
                      else _req(S, pooled, klass, rp, sigma, stamp, x_edge, log=log))
