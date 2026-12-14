@@ -21,7 +21,8 @@ RECONCILED = {
         "between_bars", "expected_detections_below_min", "blend", "no_trusted_axis", "no_axis",
         "element_not_in_reading", "ms2_coisolate"),
     4: ("nothing_enumerable", "outside_enumerable_space", "no_reading", "not_admitted", "never_searched",
-        "no_counts", "setter_not_found", "below_consideration"),
+        "no_counts", "setter_not_found", "below_consideration",
+        "isotope_led_no_fit"),   # the isotope-led search ran and no ion fits (batch/isoled.py)
     5: ("low_confidence", "fluorine_ladder_incomplete", "axis_extrapolated", "silicon_unresolved",
         "off_axis_window"),
     6: ("gate_rejected", "no_true_hits", "too_few_true_pairs", "off_for_instrument_class", "unlabelled_run",

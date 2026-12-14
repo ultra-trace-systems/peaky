@@ -6,6 +6,33 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The isotope-led search (`batch/isoled.py` 0.3.1; `$PEAKY_ISOTOPE_LED`, off by default).** A line the batch
+  left unassigned whose own heavy-isotope partner (37Cl, 81Br or 34S) the stamped series holds -- line and partner
+  in >= 3 spectra, the partner in >= 60 % of the line's spectra, r >= 0.8 from 8 spectra, median per-spectrum
+  partner S/N >= 10 -- is searched in a small inorganic / halogen ion space (C<=3 H<=4 N<=3 O<=8 S<=2 Cl<=4 Br<=3
+  I<=2, even-electron) with the count of that element fixed by the measured ratio, inside the run's calibrated
+  mass window (tables/axis_bound.csv), and every candidate's own fine structure must reproduce every measured
+  partner. One partner peak is one element: the measured spacing decides it where the run's mass accuracy
+  separates 37Cl / 81Br / 34S, else every remaining element is searched and the outcome is at most `several`.  The
+  count is fixed by likelihood: sigma = sqrt(sigma_line^2 + sigma_resp^2) (the line's own scatter, and the run's
+  isotope-line accuracy at the partner's S/N from its iso_response fits or ratio calibration, else 0.10); the best
+  count must lie within 3 sigma and beat the runner-up by a likelihood ratio >= 20, else `count_not_fixed`; `several` is built only from individually fixed counts, and a run whose response
+  sigma exceeds 0.283 (no count can be fixed) says so once and reads no ratios. The
+  run's committed Cl / Br / S ion readings are recorded as information only. Per run, decoy searches (m/z shifted outside the record's window, 24 per
+  record) measure the chance of a single-formula fit; one formula is graded `single_formula` only at a chance
+  <= 1 % over >= 100 trials, otherwise `candidate` with its chance level. The outcome is an ion formula by
+  isotope-led search, NOT an evidence level and not a ledger row: new `iso_led_*` columns of
+  tables/unassigned_record.csv (every existing field's text unchanged), tables/isotope_led.csv,
+  tables/isotope_led_decoys.csv and tables/isotope_led.json. merged_ledger.csv, evidence_levels.csv and
+  batch_summary.json are untouched with the switch on or off; off, nothing runs and every output is unchanged.
+  `python -m peaky.batch.isoled RUN_DIR OUT_DIR` applies it to a finished run folder (polarity from the run's
+  summary) without a rerun or a server call. On two urban nitrate-CIMS Orbitrap batches it reads m/z 196.8427 as
+  ICl2- (37Cl partner at 0.645 / 0.649 against 0.640 for two Cl). Why token `isotope_led_no_fit` (group 4,
+  `levels.vocab` 1.1.0). The interhalogen ions ICl2-, IBr2-, IBrCl- (and the ICl / IBr radical anions) are named
+  in the reading text (`isoled.INTERHALOGEN_IONS`); the pass-0 reactive-iodine registry is unchanged.
+
 ## [0.11.0b1] — 2026-12-11 (pre-release: evidence scale 0.13, the unassigned record, the TOF axis and TOF levels, own-line element openings, list roles and the name universe, record and replay)
 
 ### Changed

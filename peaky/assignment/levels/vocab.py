@@ -16,7 +16,7 @@ never counted as "contradicted" until it is ruled on); 3 a test applied but coul
 """
 from __future__ import annotations
 
-__version__ = "1.0.0"  # the reconciled why_code list
+__version__ = "1.1.0"  # 1.1.0: + isotope_led_no_fit (group 4; batch/isoled.py); 1.0.0: the reconciled why_code list
 
 GROUPS: dict[int, tuple[str, ...]] = {
     1: ("contradicted_carbon_count", "contradicted_required_line_absent", "contradicted_line_too_high",
@@ -30,7 +30,7 @@ GROUPS: dict[int, tuple[str, ...]] = {
         "between_bars", "expected_detections_below_min", "blend", "no_trusted_axis", "no_axis",
         "element_not_in_reading", "ms2_coisolate"),
     4: ("nothing_enumerable", "outside_enumerable_space", "no_reading", "not_admitted", "never_searched",
-        "no_counts", "setter_not_found", "below_consideration"),
+        "no_counts", "setter_not_found", "below_consideration", "isotope_led_no_fit"),
     # group 5: `axis_extrapolated` means only an untrusted self-calibrated TOF axis stretch
     5: ("low_confidence", "fluorine_ladder_incomplete", "axis_extrapolated", "silicon_unresolved",
         "off_axis_window"),
