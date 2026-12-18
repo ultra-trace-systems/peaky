@@ -73,6 +73,7 @@ _ADDUCT_DELTA = {          # ion composition minus neutral composition
     "[M+Na]+": {"Na": 1}, "[M+(CH4N2O)H]+": {"C": 1, "H": 5, "N": 2, "O": 1},
     "[M+C3H7NH3]+": {"C": 3, "H": 10, "N": 1},   # protonated-propylamine cluster
     "[M]+.": {}, "[M-H]+": {"H": -1},   # EasyIC: charge transfer / hydride off
+    "[M]-.": {},                        # LUMO_neg: electron attachment
     # EasyIC methyl loss (the methylsiloxane quantifier channel)
     "[M-CH3]+": {"C": -1, "H": -3},
     # 15N-ammonium cluster: the caret ^N in the ion string is what upgrades the

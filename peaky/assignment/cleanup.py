@@ -38,7 +38,8 @@ from peaky.io import io_mascope as IO
 from peaky.assignment import ledger as L
 from peaky.assignment import solvent_clusters as SC
 
-__version__ = "0.7.1"   # + the TOF error model: the halogen-isotope recovery, the residual-tier demotion and the
+__version__ = "0.7.2"   # 0.7.2: the speculative-residual demote reads the run's minor channels (passes.core.minor_channels_of);
+                        # 0.7.1 + the TOF error model: the halogen-isotope recovery, the residual-tier demotion and the
                         #   ion-only check judge at the gate's own sigma for the reading (passes.reading_sigma);
                         # 0.7.0 the reagent-N re-read and the amine gate keep the tier (the same ion); reread_source;
                         #   the amine gate by oxygen count (a multifunctional X keeps its adduct, a tracking weak X
@@ -1934,7 +1935,10 @@ def demote_speculative_residual(ledger: pd.DataFrame, cfg=None, *, log=print) ->
     if "method" not in ledger.columns or "tier" not in ledger.columns:
         return {"residual_demoted": 0}
     from peaky.assignment.passes import core as PC
-    minor = set(getattr(cfg, "minor_channels", None) or ("[M+CO3]-", "[M+O2]-", "[M]-."))
+    # the run's minor channels: less [M]-. where the run's own profile lists it (the
+    # negative fluoranthene source; PC.minor_channels_of), the bare tuple elsewhere
+    minor = set(PC.minor_channels_of(cfg) if getattr(cfg, "minor_channels", None)
+                else ("[M+CO3]-", "[M+O2]-", "[M]-."))
     mu = getattr(cfg, "cal_mu", None)
     sigma = getattr(cfg, "cal_sigma", None) or 0.5
     zacc = getattr(cfg, "cal_z_accept", 2.0)

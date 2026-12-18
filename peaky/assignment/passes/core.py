@@ -467,6 +467,21 @@ def _run_channels(cfg) -> tuple:
     return tuple(getattr(cfg, "run_adducts", ()) or ())
 
 
+def minor_channels_of(cfg) -> tuple:
+    """The minor (background) channels in force on this run: `cfg.minor_channels`
+    less a profile-only channel (io_mascope.PROFILE_ONLY_ADDUCTS) that the run's
+    own reagent profile lists among its analyte channels (`_run_channels`). The
+    one such case is [M]-.: a background channel of every other negative run, the
+    MAIN channel of the negative fluoranthene source (profiles.LUMO_NEG). Every
+    run whose channels hold no profile-only adduct reads the tuple unchanged.
+    Read by the arbitration's eff_score penalty, the minor-channel commit gate and
+    the speculative-residual demote (cleanup.demote_speculative_residual)."""
+    mc = tuple(getattr(cfg, "minor_channels", None) or ())
+    from peaky.io.io_mascope import PROFILE_ONLY_ADDUCTS
+    own = {a for a in _run_channels(cfg) if a in PROFILE_ONLY_ADDUCTS}
+    return tuple(a for a in mc if a not in own) if own else mc
+
+
 def _plausible_cluster_neutral(xf: str, profile) -> bool:
     """The acid exception of the TOF nitrate rules, as one predicate: the
     cluster reading's neutral X is reported only where the run's filter admits
@@ -742,7 +757,7 @@ def arbitrate(scored: pd.DataFrame, cfg: PassConfig, profile=None, *,
     base["eff_score"] = (
         base["raw_score"]
         - base["penalty"]
-        - base["adduct_label"].isin(cfg.minor_channels) * cfg.minor_channel_penalty
+        - base["adduct_label"].isin(minor_channels_of(cfg)) * cfg.minor_channel_penalty
         - base["cal_penalty"]
     )
     # reference-list selection prior: a neutral on an active reference peaklist gets
@@ -1132,6 +1147,7 @@ def commit_winners(
             _count_ties("commit_order", win["eff_score"])
     committed, locked_ids = [], []
     rejected = {"nan_ppm": 0, "mass_gate": 0, "minor_channel": 0}
+    minor = minor_channels_of(cfg)          # less [M]-. on the negative fluoranthene source
     gate = None            # the file's commit contract, built on the first heteroatom winner
     n_own_line = n_line_capped = 0
     # the scorer's heteroatom lines are the parent's own only by the envelope
@@ -1199,14 +1215,14 @@ def commit_winners(
         # cylinder, each on a score alone. Pass 0 is unaffected -- it commits
         # known species directly, which is how the methylsiloxanes keep
         # [M-CH3]+ on their own ²⁹Si/³⁰Si evidence.
-        if w["adduct"] in cfg.minor_channels and (
+        if w["adduct"] in minor and (
             w["adduct"] in ABSTRACTION_ADDUCTS
             or (w["raw_score"] < cfg.tau_good and not series_like)
         ):
             others = ledger[
                 (ledger["role"] == L.ROLE_M0)
                 & (ledger["neutral_formula"] == w["neutral"])
-                & ~ledger["adduct"].isin(cfg.minor_channels)
+                & ~ledger["adduct"].isin(minor)
             ]
             if len(others) == 0:
                 rejected["minor_channel"] += 1

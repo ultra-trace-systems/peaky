@@ -81,7 +81,10 @@ isotopologue / artifact), `origin_basis` (added reagent / source ion / suspected
 side band / harmonic n=...), `origin_rule`, `origin_parent`. `role`, `ion_formula` and `tier` are never written; an
 M0, iso_child or reagent stamp is never touched. Reagent ions are a separate class outside the evidence-level
 ladder. Rules: the profile's batch library (`reagents.batch_library`) and its isotope lines and 14N impurity twins
-(annotate-only where the twin is a reading); then, on the Orbitrap class, in this order:
+(annotate-only where the twin is a reading; a library ion with an element peaky has no isotope table for -- the
+`LUMO_neg` electrode metal oxides, whose isotopologues are library rows of their own -- predicts no lines. On
+`LUMO_neg` the basis is: fluoranthene-. added reagent, air-plasma anions and metal oxides source ion, the
+fluoranthene-derived and discharge anions suspected reagent); then, on the Orbitrap class, in this order:
 
 * **Line-shape satellites.** The unknown traces close to a bright parent sit on one lattice of FREQUENCY
   offsets: a side lobe of the Fourier-transform line, and a side band of a fixed modulation frequency, lie at a

@@ -304,6 +304,51 @@ EASYIC = ReagentProfile(
     aliases=("easyic", "easy-ic", "easyic+", "fluoranthene", "charge-transfer"),
 )
 
+# LUMO- (EasyIC⁻) -- the SAME low-pressure fluoranthene source run in NEGATIVE polarity
+# (Mascope's "Low pressure, negative" ionisation mode, ion types electron
+# attachment and deprotonation). The reagent ion is the fluoranthene radical
+# anion C16H10-. (202.0788), the base peak. Two analyte channels:
+#   [M-H]-  deprotonation: the acids (NO3- = nitric acid, formate, Br- as HBr,
+#           the perfluoro series C3F7O-, C6F11O3- ... read as [M-H]- of
+#           fluorinated neutrals);
+#   [M]-.   ELECTRON ATTACHMENT, a real grid channel here and only here: SO2-.,
+#           SO3-., the phthalate radical anions (DEHP C24H38O4-. 390.2776) and
+#           alkyl-anthraquinone-like C16H12O2 / C17H14O2 / C18H16O2 -.
+#           (server mechanism '[M]-.'; the nitrate profiles open the same adduct
+#           as an ION-ONLY line, never as an analyte channel, and
+#           io_mascope.PROFILE_ONLY_ADDUCTS keeps it that way for every profile
+#           that does not list it in `adducts`).
+# EVIDENCE: a December 2026 room-air run on an Orbitrap with this source (739
+# files over 27 h) plus a 5-minute nitrogen-overflow test. The spectrum is
+# almost entirely the source's own: fluoranthene and 57 ions made from it,
+# 175 N-rich discharge anions (45 % of the summed signal, still there in pure
+# nitrogen), 73 electrode metal-oxide lines and the air-plasma anions -- 311
+# ions, labelled by reagents.build_library("LUMO_neg") from a measured table.
+# Real sample ions were few and steady, so the two channels are named from
+# them, not validated on them.
+# NOT OPENED: no O2-, CO3- or NO2- adduct channel (nothing in the run asked for
+# one), no ion-only bucket ([M]-. is a channel of its own here), no side
+# channel. Normalised on TIC: the reagent ion is one of 311 source ions and
+# the library is ~90 % of the summed height. Auto-detect: [M]-. is a WEAK,
+# profile-only signature (detect_weak; resolve) -- it selects this profile only
+# when every stamp on the table is [M]-. or [M-H]-; a nitrate / bromide /
+# positive run with a stray [M]-. stamp resolves as if the stamp were not there.
+LUMO_NEG = ReagentProfile(
+    name="LUMO_neg",
+    label="LUMO- EC",
+    polarity="-",
+    adducts=["[M-H]-", "[M]-."],
+    normaliser="tic",
+    reagent_ion_re=None,
+    # documentation only (see `ranges`): the ambient negative box, aromatic C
+    ranges="C0-40 H0-80 N0-5 O0-15 S0-2",
+    detect_adduct="[M]-.",
+    detect_weak=True,   # stray [M]-. stamps appear in nitrate / bromide runs
+    context="lumo-neg",
+    aliases=("lumo-", "lumo-neg", "easyic-", "easyic-neg", "easyic_neg", "easy-ic-",
+             "fluoranthene-", "fluoranthene-anion", "electron-capture"),
+)
+
 # ¹⁵N-labelled AMMONIUM CIMS ('^NH4+' ionisation mode, server mechanism
 # '[M+^NH4]+'; first file: the 2026-09-10 exploratory acquisition).
 # Positive mode; the analyte cluster is [M+^NH4]+ (+19.0309). Why the label:
@@ -417,6 +462,7 @@ PROFILES: dict[str, ReagentProfile] = {
     NO3_15N.name: NO3_15N,
     IODIDE.name: IODIDE,
     EASYIC.name: EASYIC,
+    LUMO_NEG.name: LUMO_NEG,
     NH4_15N.name: NH4_15N,
     NH4_14N.name: NH4_14N,
     PAM.name: PAM,
@@ -788,10 +834,12 @@ def compose(profiles: "list[ReagentProfile]") -> ReagentProfile:
     edge = {p.height_cutoff_x_edge for p in ps}
     # ion-only channels are unioned like the adduct menu: a component that opens
     # the electron-attachment bucket keeps it in the mix (NO3+Br, NO3+NO3_15N)
+    # -- except a channel another component lists among its ADDUCTS: there it is a
+    # grid channel of the mix (NO3+LUMO_neg), not an ion-only line
     ion_only: list[str] = []
     for p in ps:
         for a in (p.ion_only_channels or ()):
-            if a not in ion_only:
+            if a not in ion_only and a not in adducts:
                 ion_only.append(a)
     # reagent-water cores are unioned too: a mixed NO3/Br inlet carries both ladders
     water: list[str] = []
@@ -879,6 +927,14 @@ def resolve(
     # default, so a table with no matches cannot select a profile that declares it
     seen = set(IO.recognised_adducts(peaks))
     matched = [p for p in PROFILES.values() if p.detect_adduct and p.detect_adduct in seen]
+    # A PROFILE-ONLY signature (io_mascope.PROFILE_ONLY_ADDUCTS: [M]-.) is a stray
+    # stamp in other runs, so it selects its profile only when EVERY stamp on the
+    # table (each server mechanism, either notation) is one of that profile's own
+    # adducts. Any other stamp drops the hit, and the table resolves exactly as it
+    # did before the stamp was recognised (to its other hits, or the ValueError).
+    keys = set(_mechanism_keys(peaks))
+    matched = [p for p in matched
+               if p.detect_adduct not in IO.PROFILE_ONLY_ADDUCTS or keys <= set(p.adducts)]
     # Strong signatures name a specific reagent species and compose. Weak ones are
     # only believed when nothing strong matched (see ReagentProfile.detect_weak).
     def _weak(p):

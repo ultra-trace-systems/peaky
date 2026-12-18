@@ -1,0 +1,312 @@
+family,label,ion_formula,mz
+air plasma,[CNO]- (air plasma),CNO-,41.99854
+air plasma,[NO2]- (air plasma),NO2-,45.99345
+air plasma,[O3]-. (air plasma),O3-,47.98529
+discharge,[C3N]- (discharge anion),C3N-,50.00362
+discharge,[CN2O]-. (discharge anion),CN2O-,56.00161
+discharge,[CNO2]- (discharge anion),CNO2-,57.99345
+air plasma,[CO3]-. (air plasma),CO3-,59.98529
+air plasma,[CHO3]- (air plasma),CHO3-,60.99312
+discharge,[C4N]- (discharge anion),C4N-,62.00362
+discharge,[C4HN]-. (discharge anion),C4HN-,63.01145
+discharge,[C3N2]-. (discharge anion),C3N2-,64.0067
+discharge,[C3HN2]- (discharge anion),C3HN2-,65.01452
+discharge,[C3NO]- (discharge anion),C3NO-,65.99854
+discharge,[C2N3]- (discharge anion),C2N3-,66.00977
+discharge,[C2HN3]-. (discharge anion),C2HN3-,67.0176
+discharge,[C2N2O]-. (discharge anion),C2N2O-,68.00161
+discharge,[C2H2N3]- (discharge anion),C2H2N3-,68.02542
+discharge,[C2HN2O]- (discharge anion),C2HN2O-,69.00944
+discharge,[C3N3]- (discharge anion),C3N3-,78.00977
+discharge,[C4H2N2]-. (discharge anion),C4H2N2-,78.02235
+discharge,[C4HNO]-. (discharge anion),C4HNO-,79.00636
+discharge,[C3HN3]-. (discharge anion),C3HN3-,79.0176
+discharge,[C3N2O]-. (discharge anion),C3N2O-,80.00161
+discharge,[C3H2N2O]-. (discharge anion),C3H2N2O-,82.01726
+discharge,[C2H2N4]-. (discharge anion),C2H2N4-,82.02849
+discharge,[C2HN3O]-. (discharge anion),C2HN3O-,83.01251
+discharge,[C2N2O2]-. (discharge anion),C2N2O2-,83.99653
+metal oxide,"[FeO2]-. (source metal oxide, 56Fe)",FeO2-,87.92532
+metal oxide,"[NiO2]-. (source metal oxide, 58Ni)",NiO2-,89.92572
+discharge,[C4N3]- (discharge anion),C4N3-,90.00977
+metal oxide,"[NiHO2]- (source metal oxide, 58Ni)",NiHO2-,90.93355
+metal oxide,"[NiO2]-. (source metal oxide, 60Ni)",NiO2-,91.92116
+discharge,[C3N4]-. (discharge anion),C3N4-,92.01284
+discharge,[C4H2N3]- (discharge anion),C4H2N3-,92.02542
+discharge,[C4HN2O]- (discharge anion),C4HN2O-,93.00944
+discharge,[C3HN4]- (discharge anion),C3HN4-,93.02067
+discharge,[C3N3O]- (discharge anion),C3N3O-,94.00469
+discharge,[C2N5]- (discharge anion),C2N5-,94.01592
+discharge,[C3H2N4]-. (discharge anion),C3H2N4-,94.02849
+discharge,[C3H2N3O]- (discharge anion),C3H2N3O-,96.02034
+discharge,[C2H2N5]- (discharge anion),C2H2N5-,96.03157
+discharge,[C3HN2O2]- (discharge anion),C3HN2O2-,97.00435
+discharge,[C2H3N5]-. (discharge anion),C2H3N5-,97.03939
+metal oxide,"[CrO3]-. (source metal oxide, 50Cr)",CrO3-,97.93134
+discharge,[C2N3O2]- (discharge anion),C2N3O2-,97.9996
+discharge,[C2H2N4O]-. (discharge anion),C2H2N4O-,98.02341
+metal oxide,"[CrO3]-. (source metal oxide, 52Cr)",CrO3-,99.9258
+metal oxide,"[CrO3]-. (source metal oxide, 53Cr)",CrO3-,100.92594
+metal oxide,"[CrHO3]- (source metal oxide, 52Cr)",CrHO3-,100.93362
+metal oxide,"[CrO3]-. (source metal oxide, 54Cr)",CrO3-,101.92417
+metal oxide,"[FeO3]-. (source metal oxide, 54Fe)",FeO3-,101.9249
+discharge,[C2NO4]- (discharge anion),C2NO4-,101.98328
+metal oxide,"[MnO3]- (source metal oxide, 55Mn)",MnO3-,102.92334
+discharge,[C5HN3]-. (discharge anion),C5HN3-,103.0176
+metal oxide,"[FeO3]-. (source metal oxide, 56Fe)",FeO3-,103.92023
+discharge,[C4N4]-. (discharge anion),C4N4-,104.01284
+metal oxide,"[FeO3]-. (source metal oxide, 57Fe)",FeO3-,104.92069
+metal oxide,"[FeHO3]- (source metal oxide, 56Fe)",FeHO3-,104.92805
+discharge,[C5H3N3]-. (discharge anion),C5H3N3-,105.03325
+metal oxide,"[FeH2O3]-. (source metal oxide, 56Fe)",FeH2O3-,105.93588
+discharge,[C5H2N2O]-. (discharge anion),C5H2N2O-,106.01726
+discharge,[C4H2N4]-. (discharge anion),C4H2N4-,106.02849
+metal oxide,"[NiHO3]- (source metal oxide, 58Ni)",NiHO3-,106.92846
+metal oxide,"[FeH3O3]- (source metal oxide, 56Fe)",FeH3O3-,106.94371
+discharge,[C4HN3O]-. (discharge anion),C4HN3O-,107.01251
+discharge,[C3HN5]-. (discharge anion),C3HN5-,107.02374
+discharge,[C3N4O]-. (discharge anion),C3N4O-,108.00776
+discharge,[C3H2N5]- (discharge anion),C3H2N5-,108.03157
+metal oxide,"[NiHO3]- (source metal oxide, 60Ni)",NiHO3-,108.9239
+discharge,[C3HN4O]- (discharge anion),C3HN4O-,109.01558
+discharge,[C4H3N3O]-. (discharge anion),C4H3N3O-,109.02816
+discharge,[C3H3N5]-. (discharge anion),C3H3N5-,109.03939
+discharge,[C3N3O2]- (discharge anion),C3N3O2-,109.9996
+discharge,[C3H2N4O]-. (discharge anion),C3H2N4O-,110.02341
+discharge,[C3H3N4O]- (discharge anion),C3H3N4O-,111.03123
+discharge,[C3N2O3]-. (discharge anion),C3N2O3-,111.99144
+discharge,[C3H2N3O2]- (discharge anion),C3H2N3O2-,112.01525
+discharge,[C3HN2O3]- (discharge anion),C3HN2O3-,112.99927
+metal oxide,"[CrO4]-. (source metal oxide, 50Cr)",CrO4-,113.92625
+metal oxide,"[NiH3O3]- (source metal oxide, 64Ni)",NiH3O3-,114.93673
+metal oxide,"[CrO4]-. (source metal oxide, 52Cr)",CrO4-,115.92071
+metal oxide,"[NiH4O3]-. (source metal oxide, 64Ni)",NiH4O3-,115.94456
+metal oxide,"[CrO4]-. (source metal oxide, 53Cr)",CrO4-,116.92086
+metal oxide,"[CrHO4]- (source metal oxide, 52Cr)",CrHO4-,116.92854
+discharge,[C5HN4]- (discharge anion),C5HN4-,117.02067
+discharge,[C4N5]- (discharge anion),C4N5-,118.01592
+discharge,[C4HN5]-. (discharge anion),C4HN5-,119.02374
+discharge,[C5H3N4]- (discharge anion),C5H3N4-,119.03632
+metal oxide,"[FeO4]-. (source metal oxide, 56Fe)",FeO4-,119.91514
+discharge,[C5H2N3O]- (discharge anion),C5H2N3O-,120.02034
+discharge,[C4H2N5]- (discharge anion),C4H2N5-,120.03157
+discharge,[C4HN4O]- (discharge anion),C4HN4O-,121.01558
+discharge,[C4H3N5]-. (discharge anion),C4H3N5-,121.03939
+discharge,[C4H2N4O]-. (discharge anion),C4H2N4O-,122.02341
+discharge,[C3H2N6]-. (discharge anion),C3H2N6-,122.03464
+discharge,[C3HN5O]-. (discharge anion),C3HN5O-,123.01866
+discharge,[C4H3N4O]- (discharge anion),C4H3N4O-,123.03123
+metal oxide,"[FeH4O4]-. (source metal oxide, 56Fe)",FeH4O4-,123.94644
+discharge,[C4H2N3O2]- (discharge anion),C4H2N3O2-,124.01525
+discharge,[C3H3N5O]-. (discharge anion),C3H3N5O-,125.03431
+discharge,[C3N2O4]-. (discharge anion),C3N2O4-,127.98636
+discharge,[C7H3N3]-. (discharge anion),C7H3N3-,129.03325
+discharge,[C6H2N4]-. (discharge anion),C6H2N4-,130.02849
+discharge,[C5HN5]-. (discharge anion),C5HN5-,131.02374
+metal oxide,"[CrO5]-. (source metal oxide, 52Cr)",CrO5-,131.91563
+metal oxide,"[CrO5]-. (source metal oxide, 53Cr)",CrO5-,132.91577
+metal oxide,"[CrHO5]- (source metal oxide, 52Cr)",CrHO5-,132.92345
+discharge,[C6H3N3O]-. (discharge anion),C6H3N3O-,133.02816
+discharge,[C5H3N5]-. (discharge anion),C5H3N5-,133.03939
+metal oxide,"[CrHO5]- (source metal oxide, 53Cr)",CrHO5-,133.9236
+discharge,[C4N5O]- (discharge anion),C4N5O-,134.01083
+discharge,[C5H2N4O]-. (discharge anion),C5H2N4O-,134.02341
+discharge,[C4H2N6]-. (discharge anion),C4H2N6-,134.03464
+discharge,[C4HN5O]-. (discharge anion),C4HN5O-,135.01866
+discharge,[C4H3N6]- (discharge anion),C4H3N6-,135.04247
+discharge,[C5H2N3O2]- (discharge anion),C5H2N3O2-,136.01525
+discharge,[C4H2N5O]- (discharge anion),C4H2N5O-,136.02648
+discharge,[C4HN4O2]- (discharge anion),C4HN4O2-,137.0105
+discharge,[C5H3N3O2]-. (discharge anion),C5H3N3O2-,137.02307
+discharge,[C3H2N6O]-. (discharge anion),C3H2N6O-,138.02956
+discharge,[C6H2N5]- (discharge anion),C6H2N5-,144.03157
+discharge,[C6HN4O]- (discharge anion),C6HN4O-,145.01558
+discharge,[C5HN6]- (discharge anion),C5HN6-,145.02682
+discharge,[C6H3N5]-. (discharge anion),C6H3N5-,145.03939
+discharge,[C6H2N4O]-. (discharge anion),C6H2N4O-,146.02341
+discharge,[C5H2N6]-. (discharge anion),C5H2N6-,146.03464
+discharge,[C5HN5O]-. (discharge anion),C5HN5O-,147.01866
+discharge,[C4N6O]-. (discharge anion),C4N6O-,148.01391
+discharge,[C5H2N5O]- (discharge anion),C5H2N5O-,148.02648
+discharge,[C6H3N3O2]-. (discharge anion),C6H3N3O2-,149.02307
+discharge,[C5H3N5O]-. (discharge anion),C5H3N5O-,149.03431
+discharge,[C5H2N4O2]-. (discharge anion),C5H2N4O2-,150.01832
+discharge,[C4H3N5O2]-. (discharge anion),C4H3N5O2-,153.02922
+discharge,[C4H2N4O3]-. (discharge anion),C4H2N4O3-,154.01324
+discharge,[C7HN5]-. (discharge anion),C7HN5-,155.02374
+discharge,[C6N6]-. (discharge anion),C6N6-,156.01899
+discharge,[C7H3N5]-. (discharge anion),C7H3N5-,157.03939
+discharge,[C5HN6O]- (discharge anion),C5HN6O-,161.02173
+discharge,[C5H2N6O]-. (discharge anion),C5H2N6O-,162.02956
+discharge,[C5H3N6O]- (discharge anion),C5H3N6O-,163.03738
+discharge,[C6H2N2O4]-. (discharge anion),C6H2N2O4-,166.00201
+discharge,[C5H2N4O3]-. (discharge anion),C5H2N4O3-,166.01324
+discharge,[C4H2N6O2]-. (discharge anion),C4H2N6O2-,166.02447
+discharge,[C4HN5O3]-. (discharge anion),C4HN5O3-,167.00849
+discharge,[C5H3N4O3]- (discharge anion),C5H3N4O3-,167.02106
+discharge,[C4H3N6O2]- (discharge anion),C4H3N6O2-,167.0323
+discharge,[C9H3N4]- (discharge anion),C9H3N4-,167.03632
+metal oxide,"[Ni2H2O3]-. (source metal oxide, 58Ni+60Ni)",Ni2H2O3-,167.86707
+discharge,[C9H2N3O]- (discharge anion),C9H2N3O-,168.02034
+discharge,[C8H2N5]- (discharge anion),C8H2N5-,168.03157
+discharge,[C5H3N3O4]-. (discharge anion),C5H3N3O4-,169.0129
+discharge,[C8HN4O]- (discharge anion),C8HN4O-,169.01558
+discharge,[C7HN6]- (discharge anion),C7HN6-,169.02682
+discharge,[C8H3N5]-. (discharge anion),C8H3N5-,169.03939
+discharge,[C4H2N4O4]-. (discharge anion),C4H2N4O4-,170.00815
+discharge,[C7N5O]- (discharge anion),C7N5O-,170.01083
+discharge,[C7H2N6]-. (discharge anion),C7H2N6-,170.03464
+discharge,[C8HN3O2]-. (discharge anion),C8HN3O2-,171.00742
+discharge,[C7HN5O]-. (discharge anion),C7HN5O-,171.01866
+discharge,[C7H3N6]- (discharge anion),C7H3N6-,171.04247
+metal oxide,"[MoO5]-. (source metal oxide, 92Mo)",MoO5-,171.88193
+discharge,[C6N6O]-. (discharge anion),C6N6O-,172.01391
+discharge,[C7H3N5O]-. (discharge anion),C7H3N5O-,173.03431
+metal oxide,"[Fe2O4]-. (source metal oxide, 54Fe+56Fe)",Fe2O4-,173.85476
+metal oxide,"[MoO5]-. (source metal oxide, 94Mo)",MoO5-,173.88021
+discharge,[C8H2N2O3]-. (discharge anion),C8H2N2O3-,174.00709
+discharge,[C7H2N4O2]-. (discharge anion),C7H2N4O2-,174.01832
+discharge,[C6H2N6O]-. (discharge anion),C6H2N6O-,174.02956
+metal oxide,"[MoO5]-. (source metal oxide, 95Mo)",MoO5-,174.88096
+discharge,[C7HN3O3]-. (discharge anion),C7HN3O3-,175.00234
+discharge,[C6HN5O2]-. (discharge anion),C6HN5O2-,175.01357
+discharge,[C6H3N6O]- (discharge anion),C6H3N6O-,175.03738
+metal oxide,"[Fe2O4]-. (source metal oxide, 56Fe+56Fe)",Fe2O4-,175.85008
+metal oxide,"[Fe2H2O4]-. (source metal oxide, 54Fe+56Fe)",Fe2H2O4-,175.87041
+metal oxide,"[MoO5]-. (source metal oxide, 96Mo)",MoO5-,175.8798
+discharge,[C6N4O3]-. (discharge anion),C6N4O3-,175.99759
+discharge,[C5N6O2]-. (discharge anion),C5N6O2-,176.00882
+discharge,[C6H2N5O2]- (discharge anion),C6H2N5O2-,176.0214
+reagent,[C14H8]-. (fluoranthene-derived),C14H8-,176.06315
+metal oxide,"[Fe2O4]-. (source metal oxide, 56Fe+57Fe)",Fe2O4-,176.85054
+metal oxide,"[Fe2H3O4]- (source metal oxide, 54Fe+56Fe)",Fe2H3O4-,176.87823
+metal oxide,"[MoO5]-. (source metal oxide, 97Mo)",MoO5-,176.88114
+discharge,[C6HN4O3]- (discharge anion),C6HN4O3-,177.00541
+discharge,[C5HN6O2]- (discharge anion),C5HN6O2-,177.01665
+discharge,[C6H3N5O2]-. (discharge anion),C6H3N5O2-,177.02922
+reagent,[C14H9]- (fluoranthene-derived),C14H9-,177.07097
+metal oxide,"[Fe2H2O4]-. (source metal oxide, 56Fe+56Fe)",Fe2H2O4-,177.86573
+metal oxide,"[MoO5]-. (source metal oxide, 98Mo)",MoO5-,177.88053
+discharge,[C5N5O3]- (discharge anion),C5N5O3-,178.00066
+discharge,[C6H2N4O3]-. (discharge anion),C6H2N4O3-,178.01324
+discharge,[C5H2N6O2]-. (discharge anion),C5H2N6O2-,178.02447
+metal oxide,"[Cu2HO3]- (source metal oxide, 65Cu+65Cu)",Cu2HO3-,178.8487
+metal oxide,"[Fe2H3O4]- (source metal oxide, 56Fe+56Fe)",Fe2H3O4-,178.87356
+discharge,[C5HN5O3]-. (discharge anion),C5HN5O3-,179.00849
+discharge,[C6H3N4O3]- (discharge anion),C6H3N4O3-,179.02106
+discharge,[C9HN5]-. (discharge anion),C9HN5-,179.02374
+discharge,[C5H3N6O2]- (discharge anion),C5H3N6O2-,179.0323
+metal oxide,"[Fe2H3O4]- (source metal oxide, 56Fe+57Fe)",Fe2H3O4-,179.87401
+metal oxide,"[MoO5]-. (source metal oxide, 100Mo)",MoO5-,179.8826
+discharge,[C5H2N5O3]- (discharge anion),C5H2N5O3-,180.01631
+discharge,[C8N6]-. (discharge anion),C8N6-,180.01899
+metal oxide,"[Ni2HO4]- (source metal oxide, 58Ni+58Ni)",Ni2HO4-,180.85872
+discharge,[C5H3N5O3]-. (discharge anion),C5H3N5O3-,181.02414
+discharge,[C10H3N3O]-. (discharge anion),C10H3N3O-,181.02816
+discharge,[C9H3N5]-. (discharge anion),C9H3N5-,181.03939
+discharge,[C9N3O2]- (discharge anion),C9N3O2-,181.9996
+discharge,[C9H2N4O]-. (discharge anion),C9H2N4O-,182.02341
+discharge,[C8H2N6]-. (discharge anion),C8H2N6-,182.03464
+metal oxide,"[Ni2HO4]- (source metal oxide, 58Ni+60Ni)",Ni2HO4-,182.85416
+discharge,[C9HN3O2]-. (discharge anion),C9HN3O2-,183.00742
+discharge,[C8HN5O]-. (discharge anion),C8HN5O-,183.01866
+metal oxide,"[Ni2H2O4]-. (source metal oxide, 58Ni+60Ni)",Ni2H2O4-,183.86199
+discharge,[C9H2N3O2]- (discharge anion),C9H2N3O2-,184.01525
+discharge,[C8H2N5O]- (discharge anion),C8H2N5O-,184.02648
+discharge,[C8HN4O2]- (discharge anion),C8HN4O2-,185.0105
+discharge,[C9H3N3O2]-. (discharge anion),C9H3N3O2-,185.02307
+discharge,[C7H3N6O]- (discharge anion),C7H3N6O-,187.03738
+reagent,[C15H7]- (fluoranthene-derived),C15H7-,187.05532
+discharge,[C6N6O2]-. (discharge anion),C6N6O2-,188.00882
+discharge,[C7H2N5O2]- (discharge anion),C7H2N5O2-,188.0214
+reagent,[C14H6N]- (fluoranthene-derived),C14H6N-,188.05057
+reagent,[C15H8]-. (fluoranthene-derived),C15H8-,188.06315
+discharge,[C6HN6O2]- (discharge anion),C6HN6O2-,189.01665
+discharge,[C8H3N3O3]-. (discharge anion),C8H3N3O3-,189.01799
+discharge,[C7H3N5O2]-. (discharge anion),C7H3N5O2-,189.02922
+reagent,[C14H7N]-. (fluoranthene-derived),C14H7N-,189.0584
+reagent,[C15H9]- (fluoranthene-derived),C15H9-,189.07097
+discharge,[C8H2N2O4]-. (discharge anion),C8H2N2O4-,190.00201
+discharge,[C7H2N4O3]-. (discharge anion),C7H2N4O3-,190.01324
+discharge,[C6H2N6O2]-. (discharge anion),C6H2N6O2-,190.02447
+reagent,[C14H8N]- (fluoranthene-derived),C14H8N-,190.06622
+metal oxide,"[Mn2HO5]- (source metal oxide, 55Mn+55Mn)",Mn2HO5-,190.85904
+discharge,[C7HN3O4]-. (discharge anion),C7HN3O4-,190.99725
+discharge,[C6HN5O3]-. (discharge anion),C6HN5O3-,191.00849
+discharge,[C6H3N6O2]- (discharge anion),C6H3N6O2-,191.0323
+reagent,[C14H7O]- (fluoranthene-derived),C14H7O-,191.05024
+reagent,[C14H9N]-. (fluoranthene-derived),C14H9N-,191.07405
+metal oxide,"[Fe2H2O5]-. (source metal oxide, 54Fe+56Fe)",Fe2H2O5-,191.86532
+discharge,[C10H2N5]- (discharge anion),C10H2N5-,192.03157
+metal oxide,"[Fe2H3O5]- (source metal oxide, 54Fe+56Fe)",Fe2H3O5-,192.87314
+metal oxide,"[Fe2H2O5]-. (source metal oxide, 56Fe+56Fe)",Fe2H2O5-,193.86065
+discharge,[C5H2N6O3]-. (discharge anion),C5H2N6O3-,194.01939
+discharge,[C5HN5O4]-. (discharge anion),C5HN5O4-,195.0034
+reagent,[C16H9]- (fluoranthene-derived),C16H9-,201.07097
+reagent,[C16H10]-. (fluoranthene),C16H10-,202.0788
+reagent,[C15H8O]-. (fluoranthene-derived),C15H8O-,204.05806
+reagent,[C16H8N]- (fluoranthene-derived),C16H8N-,214.06622
+reagent,[C16H9N]-. (fluoranthene-derived),C16H9N-,215.07405
+reagent,[C16H10N]- (fluoranthene-derived),C16H10N-,216.08187
+reagent,[C16H9O]- (fluoranthene-derived),C16H9O-,217.06589
+reagent,[C16H11O]- (fluoranthene-derived),C16H11O-,219.08154
+discharge,[C10H3N5O2]-. (discharge anion),C10H3N5O2-,225.02922
+reagent,[C17H9N]-. (fluoranthene-derived),C17H9N-,227.07405
+reagent,[C16H8N2]-. (fluoranthene-derived),C16H8N2-,228.0693
+reagent,[C16H7NO]-. (fluoranthene-derived),C16H7NO-,229.05331
+reagent,[C16H9N2]- (fluoranthene-derived),C16H9N2-,229.07712
+reagent,[C17H11N]-. (fluoranthene-derived),C17H11N-,229.0897
+reagent,[C16H8NO]- (fluoranthene-derived),C16H8NO-,230.06114
+reagent,[C16H10N2]-. (fluoranthene-derived),C16H10N2-,230.08495
+metal oxide,"[WO3]-. (source metal oxide, 183W)",WO3-,230.93552
+reagent,[C16H9NO]-. (fluoranthene-derived),C16H9NO-,231.06896
+reagent,[C16H11N2]- (fluoranthene-derived),C16H11N2-,231.09277
+metal oxide,"[WO3]-. (source metal oxide, 184W)",WO3-,231.93622
+metal oxide,"[WHO3]- (source metal oxide, 183W)",WHO3-,231.94334
+reagent,[C16H8O2]-. (fluoranthene-derived),C16H8O2-,232.05298
+reagent,[C16H10NO]- (fluoranthene-derived),C16H10NO-,232.07679
+reagent,[C16H9O2]- (fluoranthene-derived),C16H9O2-,233.0608
+reagent,[C16H11NO]-. (fluoranthene-derived),C16H11NO-,233.08461
+metal oxide,"[WO3]-. (source metal oxide, 186W)",WO3-,233.93966
+reagent,[C16H10O2]-. (fluoranthene-derived),C16H10O2-,234.06863
+metal oxide,"[WHO3]- (source metal oxide, 186W)",WHO3-,234.94748
+reagent,[C16H11O2]- (fluoranthene-derived),C16H11O2-,235.07645
+reagent,[C17H9N2]- (fluoranthene-derived),C17H9N2-,241.07712
+reagent,[C17H8NO]- (fluoranthene-derived),C17H8NO-,242.06114
+reagent,[C17H9NO]-. (fluoranthene-derived),C17H9NO-,243.06896
+reagent,[C16H8N2O]-. (fluoranthene-derived),C16H8N2O-,244.06421
+reagent,[C16H7NO2]-. (fluoranthene-derived),C16H7NO2-,245.04823
+reagent,[C16H9N2O]- (fluoranthene-derived),C16H9N2O-,245.07204
+reagent,[C17H11NO]-. (fluoranthene-derived),C17H11NO-,245.08461
+metal oxide,"[WO4]-. (source metal oxide, 182W)",WO4-,245.92841
+reagent,[C16H8NO2]- (fluoranthene-derived),C16H8NO2-,246.05605
+reagent,[C16H10N2O]-. (fluoranthene-derived),C16H10N2O-,246.07986
+reagent,[C16H9NO2]-. (fluoranthene-derived),C16H9NO2-,247.06388
+reagent,[C16H11N2O]- (fluoranthene-derived),C16H11N2O-,247.08769
+metal oxide,"[WO4]-. (source metal oxide, 184W)",WO4-,247.93114
+metal oxide,"[WHO4]- (source metal oxide, 183W)",WHO4-,247.93826
+reagent,[C16H8O3]-. (fluoranthene-derived),C16H8O3-,248.04789
+reagent,[C16H10NO2]- (fluoranthene-derived),C16H10NO2-,248.0717
+metal oxide,"[WHO4]- (source metal oxide, 184W)",WHO4-,248.93896
+reagent,[C16H9O3]- (fluoranthene-derived),C16H9O3-,249.05572
+reagent,[C16H11NO2]-. (fluoranthene-derived),C16H11NO2-,249.07953
+metal oxide,"[WO4]-. (source metal oxide, 186W)",WO4-,249.93457
+reagent,[C16H10O3]-. (fluoranthene-derived),C16H10O3-,250.06354
+metal oxide,"[WHO4]- (source metal oxide, 186W)",WHO4-,250.9424
+reagent,[C16H11O3]- (fluoranthene-derived),C16H11O3-,251.07137
+reagent,[C17H8N2O]-. (fluoranthene-derived),C17H8N2O-,256.06421
+reagent,[C17H9NO2]-. (fluoranthene-derived),C17H9NO2-,259.06388
+reagent,[C16H8N2O2]-. (fluoranthene-derived),C16H8N2O2-,260.05913
+reagent,[C17H10NO2]- (fluoranthene-derived),C17H10NO2-,260.0717
+reagent,[C17H11NO2]-. (fluoranthene-derived),C17H11NO2-,261.07953
+metal oxide,"[WO5]-. (source metal oxide, 182W)",WO5-,261.92333
+reagent,[C16H10N2O2]-. (fluoranthene-derived),C16H10N2O2-,262.07478
+metal oxide,"[WO5]-. (source metal oxide, 183W)",WO5-,262.92534
+metal oxide,"[WO5]-. (source metal oxide, 184W)",WO5-,263.92605
+reagent,[C16H10NO3]- (fluoranthene-derived),C16H10NO3-,264.06662
+metal oxide,"[WO5]-. (source metal oxide, 186W)",WO5-,265.92949
+reagent,[C17H9NO3]-. (fluoranthene-derived),C17H9NO3-,275.05879
+metal oxide,"[Mo2HO5]- (source metal oxide, 100Mo+100Mo)",Mo2HO5-,280.7979
+metal oxide,"[Mo2H2O5]-. (source metal oxide, 100Mo+100Mo)",Mo2H2O5-,281.80573
+metal oxide,"[Mo2H2O6]-. (source metal oxide, 95Mo+95Mo)",Mo2H2O6-,287.79737
+metal oxide,"[Mo2H3O6]- (source metal oxide, 98Mo+98Mo)",Mo2H3O6-,294.80433

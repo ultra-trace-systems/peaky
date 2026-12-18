@@ -61,7 +61,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"  # 0.2.0: mechanism_names / profile_channels_of (a profile-only [M]-. resolves only for the run whose profile opened it: input.profile_channels of the run manifest first, then the recorded stats, then the reagent name through profiles.resolve, composed names included); an ion-only row and its children publish no mechanism (build_rows, build_batch_rows)
 
 # --------------------------------------------------------------------------- #
 # the server's contract, mirrored
@@ -592,6 +592,74 @@ def _engine_provenance(row: pd.Series, engine_tier: str | None) -> dict:
     return out
 
 
+def profile_channels_of(record: dict | None) -> frozenset:
+    """The profile-only channels (io_mascope.PROFILE_ONLY_ADDUCTS) a run opened as
+    its own analyte channels, read off the run's record: a batch run_manifest.json
+    (`input.profile_channels`, written only when the run's profile opened one --
+    read first, it holds for a composed or --reagent-config profile too), a
+    single sample's manifest (`stats.profile_channels`, written by assign.run only
+    when there is one), a batch's summary (each file's
+    `per_file[*].profile_channels`), and, failing those, the recorded reagent name
+    (`reagent` / `input.reagent`) resolved through profiles.resolve. Empty for
+    every other run, and for a run with no (or an unreadable) record: the channel
+    then publishes no mechanism, as it did before it was mapped."""
+    from peaky.io import io_mascope as IO
+
+    def _d(x):
+        return x if isinstance(x, dict) else {}
+
+    def _names(x):
+        return {str(a) for a in x} if isinstance(x, (list, tuple, set, frozenset)) else set()
+
+    rec = _d(record)
+    inp = _d(rec.get("input"))
+    found: set = _names(inp.get("profile_channels"))
+    found |= _names(_d(rec.get("stats")).get("profile_channels"))
+    per_file = rec.get("per_file")
+    for s in (per_file if isinstance(per_file, (list, tuple)) else ()):
+        found |= _names(_d(s).get("profile_channels"))
+    name = rec.get("reagent") or inp.get("reagent")
+    if name and not found:
+        from peaky.chem import profiles as PR
+        try:
+            found |= {str(a) for a in PR.resolve(str(name)).adducts}
+        except (KeyError, ValueError):
+            pass                       # a name this install cannot resolve: nothing opened
+    return frozenset(a for a in found if a in IO.PROFILE_ONLY_ADDUCTS)
+
+
+def mechanism_names(adducts, *, profile_channels=frozenset()) -> dict:
+    """{server mechanism name: adduct} to resolve for a ledger's adducts: every
+    mapped adduct (io_mascope.ADDUCT_TO_MECH) except a profile-only one
+    (PROFILE_ONLY_ADDUCTS) the run's own profile did not open
+    (`profile_channels`, from `profile_channels_of`). [M]-. on a nitrate,
+    bromide or iodide run is the cleanup's radical-anion relabel (or the ion-only
+    line), never the run's channel: it publishes a null mechanism there, as it did
+    before the negative fluoranthene profile mapped it. Both publish paths
+    (`peaky publish`, `peaky publish-batch`) build their names here."""
+    from peaky.io import io_mascope as IO
+
+    opened = set(profile_channels or ())
+    return {IO.ADDUCT_TO_MECH[a]: a for a in adducts
+            if a in IO.ADDUCT_TO_MECH and (a not in IO.PROFILE_ONLY_ADDUCTS or a in opened)}
+
+
+def _ion_only_peaks(frame) -> set:
+    """The peak ids of a ledger's ion-only rows: an `ion_only:` method, or an
+    `ion_only_of` link (evidence.is_ion_only's two readings)."""
+    out: set = set()
+    if "peak_id" not in frame.columns:
+        return out
+    meth = frame["method"] if "method" in frame.columns else None
+    link = frame["ion_only_of"] if "ion_only_of" in frame.columns else None
+    for j, pid in enumerate(frame["peak_id"]):
+        m = _text(meth.iloc[j]) if meth is not None else None
+        k = _text(link.iloc[j]) if link is not None else None
+        if (m is not None and m.startswith("ion_only:")) or k is not None:
+            out.add(str(pid))
+    return out
+
+
 def build_rows(
     ledger: pd.DataFrame,
     *,
@@ -684,6 +752,13 @@ def build_rows(
             if text:
                 adduct_by_peak[str(peak_id)] = text
 
+    # ION-ONLY rows (the nitrate profiles' [M]-. line beside a committed acid,
+    # cleanup.commit_ion_only_electron_attachment) and their children publish NO
+    # mechanism: their composition is pinned, their ionization process open. That
+    # held by construction while [M]-. had no server mechanism; it joined the map
+    # as the negative fluoranthene profile's analyte channel, so it is now said here.
+    ion_only_peaks = _ion_only_peaks(frame)
+
     rows: list[dict] = []
     dropped_no_peak_id = 0
     unknown_roles: dict[str, int] = {}
@@ -750,6 +825,8 @@ def build_rows(
         )
         ion_formula = _text(row.get("ion_formula"))
         mechanism_id = (mechanism_ids or {}).get(adduct) if adduct else None
+        if peak_id in ion_only_peaks or (owner is not None and owner in ion_only_peaks):
+            mechanism_id = None
         if mechanism_id is not None:
             resolved_mechanisms += 1
 
@@ -1495,6 +1572,8 @@ def build_batch_rows(
         summary["by_tier"][tier] += 1
         adduct = _text(row.get("adduct"))
         mechanism_id = (mechanism_ids or {}).get(adduct) if adduct else None
+        if _text(row.get("ion_only_of")) is not None:
+            mechanism_id = None              # an ion-only row: process open (build_rows)
         if adduct and mechanism_id is None:
             summary["unresolved_adducts"][adduct] += 1
         elif mechanism_id is not None:

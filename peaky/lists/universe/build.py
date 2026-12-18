@@ -31,7 +31,7 @@ from collections import Counter, defaultdict
 
 from peaky.lists.universe import schema as SCH
 
-__version__ = "1.0.5"   # 1.0.5: a kept .gitignore that misses the list-derived files is warned about (stderr)
+__version__ = "1.0.6"   # 1.0.6: imp_registry leaves out a context's known species for a profile-only channel (directors.PROFILE_CHANNEL_SPECIES); 1.0.5: a kept .gitignore that misses the list-derived files is warned about (stderr)
 #                          1.0.4: the .gitignore only when absent; 1.0.3: check_bundle_roles (install, verify, by path)
 #                          1.0.2: a bundle writes a .gitignore of everything; 1.0.1: a build and an install refuse
 #                          roles that redistribute without a licence
@@ -248,7 +248,7 @@ def imp_registry(sid, src, inp, ov, cnt):
     """peaky's pass-0 registry, every polarity x context; scope compound / generic / expert / class_tag;
     radicals dropped."""
     from peaky.assignment import reflists as RL
-    from peaky.assignment.passes.directors import _known_species
+    from peaky.assignment.passes.directors import PROFILE_CHANNEL_SPECIES, _known_species
     from peaky.chem import contexts as X
     cit = {}
     p = os.path.join(os.path.dirname(RL.__file__), "..", "data", "registry_citations.csv")
@@ -260,10 +260,14 @@ def imp_registry(sid, src, inp, ov, cnt):
     seen = set()
     for pol in ("negative", "positive"):
         for ctx in [None] + sorted(X.CONTEXTS):
+            # a context's additions for a profile-only channel stay out: every profile reads the universe
+            skip = PROFILE_CHANNEL_SPECIES.get(X.CONTEXTS[ctx].label if ctx else "", {})
             for fam, table in _known_species(pol, ctx).items():
                 if fam in REGISTRY_SKIP_FAMILIES:
                     continue
                 for formula, label in table.items():
+                    if fam == "atmospheric" and skip.get(formula) == label:
+                        continue
                     key = (fam, formula, label)
                     if key in seen:
                         continue

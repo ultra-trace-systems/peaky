@@ -47,7 +47,8 @@ import pandas as pd
 
 from peaky.io.replay import ReplayGuardedCache as _GuardedCache
 
-__version__ = "0.10.3"  # 0.10.3: scoring_for_sample lets a dropped connection through inside a batch's per-file retry (io.netwait);
+__version__ = "0.11.0"  # 0.11.0: [M]-. joins ADDUCT_TO_MECH as a PROFILE_ONLY_ADDUCTS channel (never detected, never a mass-error anchor);
+#                          0.10.3: scoring_for_sample lets a dropped connection through inside a batch's per-file retry (io.netwait);
 #                          sample_state_restorer (the retried file starts from the per-sample state before its first attempt)
 #                          0.10.2: merge fix: fetch_slice_peaks' key holds each sliced sample's axis correction.
 #                          0.10.1: merged: 0.9.2 + replay 0.10.0. The slice fetchers
@@ -2370,8 +2371,24 @@ ADDUCT_TO_MECH = {
     # abstraction twin [M-H]+ is a local-scoring channel (LOCAL_ONLY_ADDUCT_MECH)
     # and stays off this map (the [M-H+I2]- ruling).
     "[M]+.": "[M]+.",
+    # electron attachment, the radical anion (Mascope >= 1.10 ships the mechanism
+    # in this notation; a server's legacy bare '-' reads as it too). An ANALYTE
+    # channel only for a profile that lists it in its adducts (the negative
+    # fluoranthene source, profiles.LUMO_NEG); see PROFILE_ONLY_ADDUCTS.
+    "[M]-.": "[M]-.",
 }
 MECH_TO_ADDUCT = {v: k for k, v in ADDUCT_TO_MECH.items()}
+
+#: channels in ADDUCT_TO_MECH that open ONLY when a reagent profile lists them in
+#: its `adducts`. [M]-. is the nitrate profiles' ION-ONLY line (never a grid
+#: channel there) and a stray server stamp in any negative run; it joined the map
+#: for the negative fluoranthene profile alone. So a sample's own [M]-. matches
+#: name the channel for auto-detect (`recognised_adducts`, where the profile is a
+#: WEAK signature) but never become a run channel by detection
+#: (`detect_adducts`), never anchor the mass-error estimate (`_anchor_errors`:
+#: the offset seeds of every other run stay what they were), and a side channel
+#: never opens them (`--side-channels`, assign.run).
+PROFILE_ONLY_ADDUCTS = frozenset({"[M]-."})
 
 
 def _mechanism_key(name) -> str:
@@ -2468,8 +2485,9 @@ def detect_adducts(peaks: pd.DataFrame) -> list[str]:
     (the `ionization_mechanism` column). This is what makes a Br-CIMS sample
     get [M+Br]- offered as an interpretation instead of forcing Br into the
     neutral. Falls back to [M-H]- if nothing is recognised (see
-    `recognised_adducts` for the list without that default)."""
-    return recognised_adducts(peaks) or ["[M-H]-"]
+    `recognised_adducts` for the list without that default). A channel that only
+    a profile opens (PROFILE_ONLY_ADDUCTS) is never detected into the list."""
+    return [a for a in recognised_adducts(peaks) if a not in PROFILE_ONLY_ADDUCTS] or ["[M-H]-"]
 
 
 def sample_mass_errors(peaks: pd.DataFrame, *,
@@ -2514,7 +2532,7 @@ def _anchor_errors(peaks: pd.DataFrame, max_abs_ppm: float) -> list[tuple[float,
         if iso_col and "[" in str(getattr(r, "target_isotope_formula", "") or ""):
             continue                                 # heavy-isotope row, skip
         add = MECH_TO_ADDUCT.get(_mechanism_key(r.ionization_mechanism))
-        if not add or add not in C.ADDUCT_SHIFTS:
+        if not add or add not in C.ADDUCT_SHIFTS or add in PROFILE_ONLY_ADDUCTS:
             continue
         try:
             theo = C.ion_mz(str(r.target_compound_formula), add)

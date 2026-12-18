@@ -60,6 +60,16 @@ def _silanediol_series(n_max: int = 8) -> list[str]:
     return [f"C{2 * n}H{6 * n + 2}O{n + 1}Si{n}" for n in range(1, n_max + 1)]
 
 
+#: known species a context adds ONLY because its profile opens a profile-only
+#: channel (io_mascope.PROFILE_ONLY_ADDUCTS) -- {context label: {formula: name}},
+#: family "atmospheric". `_known_species` lists them for that context alone, and the
+#: global name universe (lists/universe/build.imp_registry) never imports them:
+#: every profile reads that universe.
+PROFILE_CHANNEL_SPECIES: dict[str, dict[str, str]] = {
+    "lumo-neg": {"SO2": "sulfur dioxide", "SO3": "sulfur trioxide"},
+}
+
+
 def _known_species(polarity: str = "negative", context: str | None = None) -> dict:
     # The known-species privilege is reagent/polarity-specific. The lists below
     # are NEGATIVE-mode (Br/halide-CIMS): small atmospheric acids/radicals seen
@@ -241,6 +251,15 @@ def _known_species(polarity: str = "negative", context: str | None = None) -> di
         "H2SO4": "sulfuric acid",
         "CH4O3S": "methanesulfonic acid (MSA)",
     }
+    # The NEGATIVE fluoranthene source (context lumo-neg, profiles.LUMO_NEG):
+    # electron attachment makes the sulfur oxides' own radical anions, SO2-.
+    # (63.9624) and SO3-. (79.9574). Both are carbon-free and off the CHNOS grid
+    # (no sulfur there), and only this source opens [M]-. as an analyte channel,
+    # so the known-species list is their one route. Listed for this context alone:
+    # on every other run [M]-. is not a scored channel and the list is unchanged.
+    # The name universe (lists/universe/build.imp_registry), read by every
+    # profile, never imports them (PROFILE_CHANNEL_SPECIES).
+    atmos = dict(atmos, **PROFILE_CHANNEL_SPECIES.get(context or "", {}))
     # REACTIVE IODINE species -- the canonical iodide-CIMS analytes, detected as
     # [M+I]- (I2X- ions). Covalent iodine is monoisotopic and OFF the organic grid
     # (like F/P), so these must be supplied as known formulas. Safe on exact mass

@@ -37,7 +37,7 @@ import pandas as pd
 
 from peaky.batch import colcodes as CC
 
-__version__ = "0.1.2"  # whole-column text reads as shared objects (colcodes.object_array)
+__version__ = "0.1.3"  # 0.1.3: library_masses adds no isotope line to a source metal oxide; 0.1.2: whole-column text reads as shared objects (colcodes.object_array)
 
 D15N = 0.9970348944
 R15N = 0.003680
@@ -79,6 +79,8 @@ def library_masses(profile: str | None) -> np.ndarray:
     out = []
     for e in RG.batch_library(profile):
         out.append(e["mz"])
+        if not RG.predictable_isotopes(e["ion_formula"]):
+            continue        # a source metal oxide: no isotope table (its isotopologues are library rows)
         out += [e["mz"] + d for d, _r, _l in TS._predicted_lines(e["ion_formula"])]
         from peaky.batch.nonanalyte import library_lines
         out += [e["mz"] + d for d, _r, _l in library_lines(e["ion_formula"])]

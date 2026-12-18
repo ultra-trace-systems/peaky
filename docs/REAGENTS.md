@@ -66,7 +66,9 @@ peaks  ──► resolve('auto', peaks)              name/alias ──► resolv
    directly. `"auto"` detects from the sample: every **diagnostic `detect_adduct`**
    among the server's own matches (`io_mascope.recognised_adducts`) is found and
    the profiles they name are composed (a weak signature such as bare `[M]+.`
-   counts only when no specific one matched). When none is present it **raises**,
+   counts only when no specific one matched; a profile-only signature, `[M]-.`,
+   counts only when every stamp on the table is one of its profile's own adducts).
+   When none is present it **raises**,
    naming the mechanisms it saw and their polarity, and asks for `--reagent`; it
    never picks a profile by polarity, and never reads the batch or sample name.
    A `config` path is loaded (registered) before resolving.
@@ -100,7 +102,79 @@ peaks  ──► resolve('auto', peaks)              name/alias ──► resolv
    main-channel commit is the reagent-N isobar of the amine X+NH3, settled by the
    batch's amine gate -- `cleanup.prefer_amine_over_ammonium`), **`PAM`** (`PAm`,
    protonated n-propylamine, pos, TIC, adducts `[M+H]⁺`/`[M+C3H7NH3]⁺`, context
-   `aminium`; provisional).
+   `aminium`; provisional), **`LUMO_NEG`** (`LUMO_neg`, the fluoranthene
+   source in negative polarity, TIC, adducts `[M-H]⁻`/`[M]⁻·`, context
+   `lumo-neg`; see the note below).
+
+   > **The fluoranthene source in negative polarity (`LUMO_neg`, Mascope mode
+   > "Low pressure, negative", ion types electron attachment and deprotonation).**
+   > The same low-pressure source as `EasyIC`, run with negative polarity: the
+   > reagent ion is the fluoranthene radical anion C₁₆H₁₀⁻· (202.0788), the base
+   > peak. **Channels:** `[M-H]⁻` (the acids: NO₃⁻ = nitric acid, formate, Br⁻,
+   > the perfluoro series C₃F₇O⁻, C₆F₁₁O₃⁻ … read as `[M-H]⁻` of fluorinated
+   > neutrals) and **`[M]⁻·` as a real grid channel** (SO₂⁻·, SO₃⁻·, phthalate
+   > radical anions such as DEHP C₂₄H₃₈O₄⁻· 390.2776, alkyl-anthraquinone-like
+   > C₁₆H₁₂O₂ / C₁₇H₁₄O₂ / C₁₈H₁₆O₂ ⁻·). `[M]-.` is in `io_mascope.ADDUCT_TO_MECH`
+   > (the standard notation of Mascope ≥ 1.10) but in `PROFILE_ONLY_ADDUCTS`: it
+   > opens only where a profile lists it in `adducts`. On the nitrate profiles it
+   > stays the ion-only line; a server's `[M]-.` stamp is never detected into a
+   > run's channels (`detect_adducts`), never seeds the mass-error estimate
+   > (`_anchor_errors`), cannot be opened with `--side-channels`, and an ion-only
+   > row publishes no mechanism. `peaky publish` and `publish-batch` resolve the
+   > `[M]-.` mechanism only for a run whose profile opened it (the run's
+   > `stats.profile_channels`, or a batch's `reagent`; `publish.mechanism_names`):
+   > the cleanup's radical-anion relabel writes `[M]-.` rows on nitrate runs too,
+   > and those publish a null mechanism as before. On this profile `[M]-.` is NOT
+   > a minor channel (`passes.core.minor_channels_of`: no eff-score penalty, no
+   > partner needed at commit, primary in the speculative-residual demote); on
+   > every other run it stays one. SO₂⁻· and SO₃⁻· (carbon-free, and sulfur is
+   > off the grid) commit as `[M]-.` through the pass-0 known-species list, which
+   > names them for the `lumo-neg` context only. Auto-detect reads `[M]-.` as a
+   > **weak, profile-only** signature, under one rule: it selects `LUMO_neg` only
+   > when EVERY stamp on the table is one of the profile's own adducts (`[M]-.` and
+   > `[M-H]-`, legacy spellings `-` and `-H+` included). Any other stamp -- a
+   > reagent cluster, a positive-mode channel, a bromide cluster without
+   > `[M+Br]-`, an unreadable mechanism -- drops the hit, and the table resolves
+   > exactly as it did before `[M]-.` was mapped (to its other signatures, or the
+   > auto-detect error). **Evidence:** a December 2026 room-air run on an Orbitrap
+   > with the low-pressure fluoranthene source (739 files over 27 h) plus a
+   > 5-minute nitrogen-overflow test. The spectrum is almost entirely made by the
+   > source: fluoranthene and 57 ions made from it (C₁₆H₁₀N⁻ at 22 % of the
+   > reagent ion), 175 N-rich, H-poor "discharge" anions (C₂H₂N₄⁻·, C₂N₃⁻
+   > dicyanamide, C₃N₂O⁻· …; 45 % of the summed signal, still there in pure
+   > nitrogen), 73 electrode metal-oxide lines (Cr, Fe, Ni, Mo, W, Mn, Cu oxides,
+   > every isotopologue above 1 % a row of its own) and the air-plasma anions O₃⁻·,
+   > CO₃⁻·, HCO₃⁻, NO₂⁻, CNO⁻. These 311 ions are the measured library
+   > `peaky/data/source_ions/lumo_neg.csv` (`build_library("LUMO_neg")`;
+   > admission: picked in ≥ 97 % of the files, hourly medians within ×1.3 over
+   > the run, composition within 1 ppm; an N-rich composition an ordinary CHO /
+   > CHNO formula also matches was left out unless its ¹⁵N line confirmed the N
+   > count). NO₂⁻ and HCO₃⁻ are plasma-made on this source and listed on purpose.
+   > The library labels at **3 ppm at most** (`reagents.LIBRARY_PPM_CAP`; the run
+   > labels at 12 ppm, which around 311 masses on an Orbitrap took real
+   > neighbours 7–12 ppm away) and never labels a peak closer to one of its
+   > protected analyte ions (NO₃⁻, SO₂⁻·, SO₃⁻·, Br⁻, Cl⁻, I⁻, formate, acetate,
+   > lactate, TFA, SF₆⁻·, SF₅⁻, PF₆⁻, C₃F₇O⁻, DEHP⁻·, C₁₆H₁₂O₂⁻·, C₁₇H₁₄O₂⁻·;
+   > `reagents.PROTECTED_ANALYTE_IONS`) than to the entry. The cap and the guard
+   > apply in exactly three functions: `label_reagents`,
+   > `reclaim_reagent_clusters` and `strip_reagent_cluster_rows`. The reagent
+   > EXCLUSIONS read the whole library at their own tolerance: the calibration
+   > core (`calpool.core_rows` at `REAGENT_PPM` 12 ppm, fed by the batch pool and
+   > `calfile._reagent_masses`) leaves out a line within 12 ppm of a library ion,
+   > and the HC0 table (`halclusters.reagent_line_mz`) one within 2.5 ppm /
+   > 0.3 mDa; no protected ion lies within 12 ppm of a library row. A metal-oxide row
+   > predicts no isotope satellites (peaky has no Cr / Fe / Ni / Mo / W / Mn / Cu
+   > isotope table; the isotopologues are rows of their own). The `lumo-neg`
+   > context is ambient air with the aromatic end opened (H/C ≥ 0.3, DBE/C ≤ 1.0,
+   > as the positive `easyic` context): the same heteroatom caps, grid box,
+   > pass-3 families and carbon-free allowlist. **Limits:** built from ONE
+   > instrument's room-air run; almost no sample ions were available to validate
+   > the analyte channels; `[M]-.` rows read at whatever tier and evidence level
+   > the existing rules give (tier: `tiers.BACKGROUND_CHANNELS` holds an
+   > uncorroborated `[M]-.` row at Candidate unless the channel carries a High
+   > pass-1 backbone row in the file; level: `levels.space.ION_ONLY` reads every
+   > `[M]-.` row as the ion only, so its claim stops at the ion). Not opened: no
+   > O₂⁻, CO₃⁻ or NO₂⁻ adduct channel, no side channel, no ion-only bucket.
 
    > **Propylamine (`PAm`, server mechanism `[M+C3H7NH3]+`).** Analytes cluster onto
    > the reagent ion C₃H₁₀N⁺ (+60.0808); only bases stronger than propylamine take
@@ -416,8 +490,9 @@ on the run's own polarity only. Nothing is opened by polarity.
 
 3. **Pick the cluster-library key** (`reagent_for_adducts`). From the analyte
    adducts: `^NH4` → `"ammonium15N"` (`_AMMONIUM_15N_KEY`); `CH4N2O` → `"urea"`;
-   `C3H7NH3` → `"propylamine"`; `Br` → `"Br"`; `I` → `"I"`; `Cl` → `"Cl"`. (`"EasyIC"` is selected by the
-   charge-transfer profile rather than by an adduct.) This is the
+   `C3H7NH3` → `"propylamine"`; `[M]+.` → `"EasyIC"`; `[M]-.` → `"LUMO_neg"` (only a profile
+   that lists `[M]-.` in its `adducts` reaches it: the nitrate profiles' ion-only line is not an
+   analyte channel, so a nitrate run still gets no key); `Br` → `"Br"`; `I` → `"I"`; `Cl` → `"Cl"`. This is the
    **cluster-library key, not** the arbitration `reagent_element` (a molecular
    reagent puts no halogen in the neutral, so `assign.run` sets `reagent_element`
    only for the halogen keys).
@@ -444,7 +519,12 @@ on the run's own polarity only. Nothing is opened by polarity.
    `n = 1..max_n (6)` (`_build_positive_library`) — a cation (lose an electron),
    repeat unit `CH4N2O`, no isotope branching.
 
-5. **Label matching peaks** (`label_reagents`, `ppm 15`, `only_unexplained=True`).
+5. **Label matching peaks** (`label_reagents`, `ppm 15`, `only_unexplained=True`;
+   `assign.run` calls it at 12 ppm, capped per library by `LIBRARY_PPM_CAP` -- 3 ppm
+   for the measured `LUMO_neg` table -- and a peak closer to one of the library's
+   `PROTECTED_ANALYTE_IONS` than to the entry is left; the reclaim and the merge
+   strip read the same cap and guard, nothing else does: the calibration-core and
+   HC0 reagent exclusions read the full library at their own tolerances).
    `bisect` the sorted library masses within `±(mz·ppm·1e-6)`, take the **nearest**
    label, and `L.mark_reagent` records the **known cluster ion formula** as the
    assignment (a reagent cluster has a known formula → it is *assigned*, just a

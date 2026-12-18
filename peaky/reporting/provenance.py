@@ -19,7 +19,7 @@ import subprocess
 import sys
 from dataclasses import asdict, is_dataclass
 
-__version__ = "0.1.7"  # the forced same-reagent lend: input.tier_calibration / config.tier_calibration force_flag
+__version__ = "0.1.8"  # 0.1.8: input.profile_channels: the profile-only channels the run's profile opened (no key otherwise); 0.1.7: the forced same-reagent lend: input.tier_calibration / config.tier_calibration force_flag
 #                        0.1.6: a replay's folder is finished only once its manifest and registry row are written
 #                        (replay.confirm_finished); a failure after finish_run marks it (replay.fail_run);
 #                        0.1.5: under a replay a failure to record the run is raised (its outcome is written here);
@@ -87,7 +87,8 @@ def build_manifest(*, run_dir: str, batch_name: str, dataset: str | None,
                    sample_ids, reagent: str, cfg, ts_path: str | None = None,
                    counts: dict | None = None, created_utc: str | None = None,
                    extra: dict | None = None, batch_id: str | None = None,
-                   lists=None, axis_fingerprints: dict | None = None) -> dict:
+                   lists=None, axis_fingerprints: dict | None = None,
+                   profile_channels=None) -> dict:
     """Assemble the reproducibility manifest for a finished run. Hashes the run's
     ts parquet (input) and merged_ledger.csv (output) so the run is pinned to its
     exact data + result alongside the exact code that produced it. `batch_name`
@@ -99,7 +100,12 @@ def build_manifest(*, run_dir: str, batch_name: str, dataset: str | None,
     `axis_fingerprints` ({sample item id: {sha1, status, mode_id}}: the served
     Orbitrap axis-fingerprint documents the run read, batch.axisframe) is an
     input like the series and is recorded as `input.axis_fingerprints` only when
-    given -- a run that read none carries no key, so its manifest is unchanged."""
+    given -- a run that read none carries no key, so its manifest is unchanged.
+    `profile_channels` (the profile-only channels, io_mascope.PROFILE_ONLY_ADDUCTS,
+    the run's profile opened as analyte channels) is recorded as
+    `input.profile_channels` only when non-empty: `peaky publish` reads it to
+    resolve their mechanism, whatever the profile's name (composed, or loaded
+    from --reagent-config)."""
     import peaky                                # the real package version (peaky.__version__)
     from peaky.assignment import assign as A   # per-module versions + hashes (incl. assign's own)
     from peaky.assignment.passes import PassConfig
@@ -142,6 +148,8 @@ def build_manifest(*, run_dir: str, batch_name: str, dataset: str | None,
     }
     if axis_fingerprints is not None:
         inputs["axis_fingerprints"] = dict(axis_fingerprints)
+    if profile_channels:
+        inputs["profile_channels"] = [str(a) for a in profile_channels]
     if isinstance(tier_cal, dict):
         # the calibration json read (--tier-calibration): where it was and its sha256
         inputs["tier_calibration"] = {"path": tier_cal.get("_path"), "sha256": tier_cal.get("_sha256"),
@@ -212,7 +220,7 @@ def record_run(*, run_dir: str, base_out: str, batch_name: str,
                ts_path: str | None = None, counts: dict | None = None,
                created_utc: str | None = None, batch_id: str | None = None,
                extra: dict | None = None, lists=None, axis_fingerprints: dict | None = None,
-               log=print) -> dict:
+               profile_channels=None, log=print) -> dict:
     """Write the per-run manifest AND append the cross-run registry row. Returns
     the manifest. Never raises into the pipeline -- provenance must not break a
     completed run; failures are logged and swallowed -- except under a replay, whose
@@ -222,7 +230,8 @@ def record_run(*, run_dir: str, base_out: str, batch_name: str,
             run_dir=run_dir, batch_name=batch_name, dataset=dataset,
             sample_ids=sample_ids, reagent=reagent, cfg=cfg, ts_path=ts_path,
             counts=counts, created_utc=created_utc, batch_id=batch_id,
-            extra=extra, lists=lists, axis_fingerprints=axis_fingerprints)
+            extra=extra, lists=lists, axis_fingerprints=axis_fingerprints,
+            profile_channels=profile_channels)
         from peaky.io import replay as _replay
         marker = _replay.finish_run(run_dir, log=log)    # replay / record: the marker, batch_summary['replay']
         if marker:

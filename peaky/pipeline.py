@@ -33,7 +33,7 @@ from peaky.batch import topup as TU
 from peaky.batch import halclusters as HC
 from peaky.batch import iso_checks as IC
 
-__version__ = "0.7.4"  # 0.7.4: the pool area store is taken whenever the series has areas and P is on (no roster column: a pooled series carries none) with its fingerprint deferred to the run (GateArea.defer_fingerprint; the run seals it for an Orbitrap-class batch, releases it otherwise); 0.7.3: run_batch and run_pooled_batches refuse a bad halogen-cluster switch value at their start (halclusters.check_switches); 0.7.2: the pooled run keeps a float32 area store for the isotopologue gate (P; gate_area=) and both entry points stamp the HC0 sidecar's run key after record_run (S6); 0.7.1: the pooled episode stage is off by default (episodes = sampling.EPISODE_POOL_DEFAULT; run_batch keeps EPISODE_DEFAULT); 0.7.0: the evidence top-up stage (evidence_topup: pool on, batch off; topup picks in the selection table); 0.6.0: the pooled run's episode stage (episodes / k_episode_max / k_episode_group_max / episode_scope; assign_batch episode_groups=); 0.5.5: the pooled series holds its group / name columns as categories; 0.5.4: the pooled run cuts its series to the columns read after the selection (pool_series_columns), freeing the loader's other columns before the assignment
+__version__ = "0.7.5"  # 0.7.5: run_batch and run_pooled_batches record the profile-only channels their profile opened (run manifest input.profile_channels); 0.7.4: the pool area store is taken whenever the series has areas and P is on (no roster column: a pooled series carries none) with its fingerprint deferred to the run (GateArea.defer_fingerprint; the run seals it for an Orbitrap-class batch, releases it otherwise); 0.7.3: run_batch and run_pooled_batches refuse a bad halogen-cluster switch value at their start (halclusters.check_switches); 0.7.2: the pooled run keeps a float32 area store for the isotopologue gate (P; gate_area=) and both entry points stamp the HC0 sidecar's run key after record_run (S6); 0.7.1: the pooled episode stage is off by default (episodes = sampling.EPISODE_POOL_DEFAULT; run_batch keeps EPISODE_DEFAULT); 0.7.0: the evidence top-up stage (evidence_topup: pool on, batch off; topup picks in the selection table); 0.6.0: the pooled run's episode stage (episodes / k_episode_max / k_episode_group_max / episode_scope; assign_batch episode_groups=); 0.5.5: the pooled series holds its group / name columns as categories; 0.5.4: the pooled run cuts its series to the columns read after the selection (pool_series_columns), freeing the loader's other columns before the assignment
 #                        0.5.3 merged: tier_calibration_force 0.5.2 + heap trim 0.5.2 (the heap trimmed after the series read and between the report phases)
 #                        0.5.1 merged: 0.4.1 + replay 0.5.0
                        # replay 0.5.0: run_batch keeps its arguments and binds the record dir when recording (peaky/io/replay.py)
@@ -454,6 +454,12 @@ def _switch_record(summ: dict) -> dict:
     return out
 
 
+def _profile_channels(prof) -> list[str]:
+    """The profile-only channels (io_mascope.PROFILE_ONLY_ADDUCTS) `prof` opens as
+    analyte channels, for the run manifest's input (provenance.build_manifest)."""
+    return [a for a in (prof.adducts or ()) if a in IO.PROFILE_ONLY_ADDUCTS]
+
+
 @RP.capture_args
 def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
               base_out: str, ts=None, when=None, subject: str | None = None,
@@ -634,6 +640,8 @@ def run_batch(*, batch: str, dataset: str | None = None, reagent: str = "auto",
         sample_ids=(res.get("sample_ids") if isinstance(res, dict) else None),
         reagent=prof.name, cfg=cfg_snapshot,   # carries the resolved x_edge
         ts_path=ctx.ts_path, lists=summ.get("lists"),
+        # the profile-only channels this profile opened ([M]-.): publish reads them
+        profile_channels=_profile_channels(prof),
         # the served axis-fingerprint documents the run read (sha1 / status / mode
         # per item), an input like the series; no key when none was read
         axis_fingerprints=_axis_fingerprint_inputs(summ),
@@ -1121,6 +1129,7 @@ def run_pooled_batches(*, batches: str, dataset: str | None = None,
         batch_name=pool_label, dataset=dataset, sample_ids=union, reagent=prof.name,
         cfg=cfg_snapshot, ts_path=ctx.ts_path,       # carries the resolved x_edge
         lists=summ.get("lists"),
+        profile_channels=_profile_channels(prof),
         axis_fingerprints=_axis_fingerprint_inputs(summ),
         counts={"merged_M0": summ.get("merged_M0"),
                 "merged_tiers": summ.get("merged_tiers"),

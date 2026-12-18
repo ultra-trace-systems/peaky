@@ -17,10 +17,15 @@ Br.(acid) library and an I-CIMS run gets the I_n library. The keys are:
   * "ammonium15N"       (_AMMONIUM_15N_KEY) the 15N-labelled ammonium source:
                         [(^NH3)n+H]+ up to n=4, their water clusters up to k=3,
                         and the bare monomer's ~2 % 14N impurity twin
+  * "LUMO_neg"        (LUMO_NEG_KEY) the fluoranthene source in NEGATIVE
+                        polarity: a MEASURED table of the source's own anions
+                        (data/source_ions/lumo_neg.csv), not an enumeration
 """
 from __future__ import annotations
 
+import functools
 import itertools
+import re
 
 import numpy as np
 import pandas as pd
@@ -28,7 +33,7 @@ import pandas as pd
 from peaky.chem import chemistry as C
 from peaky.assignment import ledger as L
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"  # 0.6.0: the LUMO_neg key -- a measured source-ion table (read_source_table validates it, line by line: real file lines, one trailing "-", mass-less elements only in "metal oxide" and only the electrode metals, stored m/z within 5 ppm of the formula, labels unique up to case and whitespace), labelled at LIBRARY_PPM_CAP 3 ppm and never onto a PROTECTED_ANALYTE_IONS peak (label_reagents / reclaim_reagent_clusters / strip_reagent_cluster_rows); predictable_isotopes: no satellites for a metal-oxide row
 
 # isotope masses for the reagent halogens (light, heavy, heavy abundance)
 _HALOGEN_ISO = {
@@ -183,6 +188,193 @@ def _proton() -> float:
     return C.M["H"] - _M_E   # H+ = proton (one H atom minus its electron)
 
 
+# The fluoranthene source in NEGATIVE polarity (profiles.LUMO_NEG): the reagent
+# ion is the radical anion C16H10-. (202.0788). Unlike every library above, this
+# one is not enumerated from a reagent unit: the source makes hundreds of its own
+# anions, and only a measurement says which. The table
+# (data/source_ions/lumo_neg.csv; columns family, label, ion_formula, mz = the
+# calculated ion m/z, electron included) was built from a December 2026 room-air
+# run on an Orbitrap with the low-pressure fluoranthene source (739 files over
+# 27 h) plus a 5-minute nitrogen-overflow test. ADMISSION RULE: an ion is listed
+# when it was picked in >= 97 % of the files, its hourly medians stayed within
+# x1.3 over the run, and its composition matches within 1 ppm. An N-rich
+# composition that an ordinary CHO / CHNO formula also matches (N7 = CH6O5 is a
+# true mass identity) was left out unless its 15N line confirmed the N count.
+# Four families, 311 ions:
+#   * reagent      fluoranthene-. itself and 57 ions made from it (H loss, +N,
+#                  +O, +CN from the plasma; C16H10N- at 22 % of the reagent ion);
+#   * discharge    175 N-rich, H-poor C/N/O anions (C2H2N4-., C2N3- dicyanamide,
+#                  C3N2O-. ...): 45 % of the summed signal, steady to a few
+#                  percent, still there in pure nitrogen;
+#   * metal oxide  73 lines of the electrode metals' oxide anions (Cr, Fe, Ni,
+#                  Mo, W, Mn, Cu), every isotopologue above 1 % a row of its own
+#                  (the label carries the isotope, the formula does not: the
+#                  halide-library convention);
+#   * air plasma   O3-., CO3-., HCO3-, NO2-, CNO-. NO2- and HCO3- are plasma-made
+#                  here (the positive profile lists NO2+ the same way; the
+#                  nitrate batch library lists HCO3-), so on this source they are
+#                  not read as HNO2 / H2CO3.
+# Built from ONE instrument's room-air run: almost no sample ions were there to
+# show what a real neighbour of a library ion looks like on another source.
+LUMO_NEG_KEY = "LUMO_neg"
+_LUMO_NEG_TABLE = ("source_ions", "lumo_neg.csv")
+LUMO_NEG_FAMILIES = ("reagent", "discharge", "metal oxide", "air plasma")
+
+#: label tolerance cap (ppm) per library key. assign.run labels at 12 ppm, which
+#: is a reagent-cluster window for a handful of halide / urea masses; around 311
+#: measured source ions on an Orbitrap it would take real neighbours too (the
+#: room-air file holds peaks 7-12 ppm beside 15 of the library ions). The table
+#: was admitted at 1 ppm and every library ion sat within -1.5..+2.1 ppm of its
+#: peak in that run, so 3 ppm keeps the labels and leaves the neighbours.
+#: The cap and the protected-ion guard below apply in label_reagents,
+#: reclaim_reagent_clusters and strip_reagent_cluster_rows ONLY. The reagent
+#: EXCLUSIONS read build_library at their own tolerance: the calibration core
+#: (calpool.core_rows at REAGENT_PPM 12 ppm, fed by the batch pool and
+#: calfile._reagent_masses) and the HC0 table (halclusters.reagent_line_mz, 2.5
+#: ppm / 0.3 mDa). They leave a line out of a fit, never label it; no protected
+#: ion lies within 12 ppm of a library row.
+LIBRARY_PPM_CAP = {LUMO_NEG_KEY: 3.0}
+
+#: analyte ions a library must never label as source (m/z, ion name). A peak
+#: that sits closer to one of these than to the library entry stays unlabelled,
+#: whatever the tolerance (`_protected_wins`). For the negative fluoranthene
+#: source: the sample-side ions of the room-air run and the common negative-mode
+#: acids / halides / fluorinated ions. NO2- and HCO3- are deliberately NOT here
+#: (plasma-made on this source, see above).
+PROTECTED_ANALYTE_IONS = {
+    LUMO_NEG_KEY: (
+        (61.98837, "NO3-"), (63.96245, "SO2-."), (79.95736, "SO3-."),
+        (78.91889, "79Br-"), (80.91684, "81Br-"), (34.96940, "35Cl-"), (126.90502, "I-"),
+        (44.99820, "formate"), (59.01385, "acetate"), (89.02442, "lactate"),
+        (112.98559, "TFA"), (145.96304, "SF6-."), (126.96409, "SF5-"), (144.96473, "PF6-"),
+        (184.98432, "C3F7O-"), (390.27756, "C24H38O4-. (DEHP)"),
+        (236.08430, "C16H12O2-."), (250.09995, "C17H14O2-."),
+    ),
+}
+
+
+def predictable_isotopes(ion_formula) -> bool:
+    """True when every element of ``ion_formula`` is in peaky's element table
+    (chemistry.M), so its isotope lines can be predicted. A metal-oxide source
+    ion (CrO3-) is not: predicted from its O atoms alone it would show an 18O
+    line 6 ppm from the 54Cr isotopologue the library lists as its own row."""
+    try:
+        d = C.parse_formula(str(ion_formula).rstrip("+-"))
+    except Exception:  # noqa: BLE001 -- an unreadable formula predicts nothing
+        return False
+    return bool(d) and all(el in C.M for el in d)
+
+
+class BadSourceRowError(ValueError):
+    """A measured source-ion table row peaky cannot read (`read_source_table`)."""
+
+
+#: an anion's formula: element symbols with optional counts, then exactly one "-"
+_ION_FORMULA_RE = re.compile(r"((?:[A-Z][a-z]?\d*)+)-")
+
+#: the only family whose rows may carry an element peaky has no mass for, and the
+#: only such elements: the source's electrode metals (the label carries the isotope)
+MASSLESS_FAMILY = "metal oxide"
+MASSLESS_ELEMENTS = frozenset({"Cr", "Fe", "Ni", "Mo", "W", "Mn", "Cu"})
+
+#: largest stored-vs-computed m/z difference (ppm) on a row whose mass is
+#: recomputed: the file stores five decimals (<= 0.12 ppm rounding at m/z 40)
+SOURCE_MZ_PPM_TOL = 5.0
+
+
+def read_source_table(path, *, families=None) -> tuple[dict, ...]:
+    """Read and VALIDATE a measured source-ion table (columns family, label,
+    ion_formula, mz): one dict per row. The m/z of a row whose elements peaky
+    knows is recomputed from its formula and must agree with the stored one (when
+    the row stores one) within SOURCE_MZ_PPM_TOL; a metal-oxide row whose metal
+    peaky has no mass for (MASSLESS_ELEMENTS, in family MASSLESS_FAMILY only)
+    keeps the file's value, the only mass it has (its isotope is in the label).
+    Fails loudly, naming the real file line, on: an empty or unparsable formula,
+    or one that does not end in exactly one "-"; an element without a mass
+    outside that family and set; a non-numeric m/z, or a missing one where it
+    cannot be recomputed; a stored m/z off its formula; an empty label, or one
+    that repeats another up to case and surrounding whitespace; and a family
+    outside ``families`` (default LUMO_NEG_FAMILIES). A silently skipped or
+    mis-read row would label the wrong peak as source."""
+    import csv
+
+    families = tuple(LUMO_NEG_FAMILIES if families is None else families)
+    out, seen = [], {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        missing = [c for c in ("family", "label", "ion_formula", "mz") if c not in (reader.fieldnames or ())]
+        if missing:
+            raise BadSourceRowError(f"{path}: missing column(s) {', '.join(missing)}")
+        for r in reader:
+            line = reader.line_num                     # the row's last physical line in the file
+            where = f"{path} line {line}"
+            fam, label, f = (str(r.get(k) or "").strip() for k in ("family", "label", "ion_formula"))
+            raw_mz = str(r.get("mz") or "").strip()
+            if fam not in families:
+                raise BadSourceRowError(f"{where}: unknown family {fam!r} (one of {', '.join(families)})")
+            if not label:
+                raise BadSourceRowError(f"{where}: empty label")
+            key = label.casefold()
+            if key in seen:
+                raise BadSourceRowError(f"{where}: duplicate label {label!r} (first on line {seen[key]})")
+            seen[key] = line
+            m = _ION_FORMULA_RE.fullmatch(f)
+            d = C.parse_formula(m.group(1)) if m else None
+            if not d:
+                raise BadSourceRowError(f"{where}: empty or unparsable ion formula {f!r} "
+                                        "(element symbols and counts, then exactly one '-')")
+            unknown = sorted(el for el in d if el not in C.M)
+            if unknown and (fam != MASSLESS_FAMILY or not set(unknown) <= MASSLESS_ELEMENTS):
+                raise BadSourceRowError(
+                    f"{where}: element(s) {', '.join(unknown)} in {f!r} have no mass; only family "
+                    f"{MASSLESS_FAMILY!r} may carry one, and only {', '.join(sorted(MASSLESS_ELEMENTS))}")
+            try:
+                stored = float(raw_mz) if raw_mz or unknown else None
+            except ValueError:
+                stored = float("nan")
+            if stored is not None and (not np.isfinite(stored) or stored <= 0):
+                raise BadSourceRowError(f"{where}: missing or non-numeric m/z {raw_mz!r} on {f!r}"
+                                        + (", whose mass cannot be recomputed from its formula" if unknown else ""))
+            if unknown:
+                mz = stored
+            else:
+                mz = C.neutral_mass(d) + _M_E
+                ppm = (stored - mz) / mz * 1e6 if stored is not None else 0.0
+                if abs(ppm) > SOURCE_MZ_PPM_TOL:
+                    raise BadSourceRowError(f"{where}: stored m/z {raw_mz} is {ppm:+.1f} ppm off the "
+                                            f"formula mass {mz:.5f} of {f!r}")
+            out.append({"family": fam, "label": label, "ion_formula": f, "mz": float(mz)})
+    return tuple(out)
+
+
+@functools.lru_cache(maxsize=1)
+def lumo_neg_table() -> tuple[dict, ...]:
+    """The measured source-ion table of the negative fluoranthene source, one
+    dict per row (family, label, ion_formula, mz), read and validated by
+    `read_source_table`."""
+    from peaky.paths import pkg_data
+    return read_source_table(pkg_data(*_LUMO_NEG_TABLE))
+
+
+def _build_lumo_neg_library() -> list[tuple[str, float, str]]:
+    """[(label, ion_mz, ion_formula)] of the negative fluoranthene source's ions."""
+    return [(e["label"], e["mz"], e["ion_formula"]) for e in lumo_neg_table()]
+
+
+def _label_ppm(reagent: str, ppm: float) -> float:
+    """The tolerance a library labels at: the caller's, capped per key (LIBRARY_PPM_CAP)."""
+    cap = LIBRARY_PPM_CAP.get(reagent)
+    return min(float(ppm), cap) if cap is not None else float(ppm)
+
+
+def _protected_wins(reagent: str, mz: float, entry_mz: float) -> bool:
+    """True when a peak at ``mz`` sits closer to a protected analyte ion of this
+    library (PROTECTED_ANALYTE_IONS) than to the library entry ``entry_mz``: the
+    entry must not label it."""
+    d = abs(mz - entry_mz)
+    return any(abs(mz - p) < d for p, _ in PROTECTED_ANALYTE_IONS.get(reagent, ()))
+
+
 # ¹⁵N-labelled ammonium source ('^NH4+' ionisation mode). The reagent ions are
 # the protonated ¹⁵N-ammonia clusters and their hydrates:
 #   [(^NH3)n+H]+   19.031 / 37.054 / 55.078 / 73.101
@@ -292,6 +484,8 @@ def build_library(reagent: str = "Br", *, max_n: int = 4, max_neutral: int = 1
     an ion-source cluster (it's just a different class)."""
     if reagent == "EasyIC":
         return _build_easyic_library()
+    if reagent == LUMO_NEG_KEY:
+        return _build_lumo_neg_library()
     if reagent == _AMMONIUM_15N_KEY:
         return _build_ammonium_library()
     if reagent in _POSITIVE_REAGENTS:
@@ -374,10 +568,13 @@ def label_reagents(ledger: pd.DataFrame, reagent: str = "Br", *, ppm: float = 15
 
     `only_unexplained=True` skips already-committed peaks; use
     `reclaim_reagent_clusters` to DISPLACE an M0 that a pass already put on a
-    reagent mass. Returns the number of peaks labelled."""
+    reagent mass. `ppm` is capped per library (LIBRARY_PPM_CAP), and a peak
+    closer to one of the library's protected analyte ions than to the entry is
+    left alone (PROTECTED_ANALYTE_IONS). Returns the number of peaks labelled."""
     lib = build_library(reagent)
     if not lib:
         return 0
+    ppm = _label_ppm(reagent, ppm)
     lib_sorted = sorted(lib, key=lambda x: x[1])
     masses = [t[1] for t in lib_sorted]
     import bisect
@@ -392,6 +589,8 @@ def label_reagents(ledger: pd.DataFrame, reagent: str = "Br", *, ppm: float = 15
         if hi > lo:
             # nearest label; record the KNOWN ion formula as the assignment
             best = min(lib_sorted[lo:hi], key=lambda x: abs(x[1] - mz))
+            if _protected_wins(reagent, mz, best[1]):
+                continue
             try:
                 L.mark_reagent(ledger, row["peak_id"],
                                f"reagent ion: {best[0]} ({(mz-best[1])/best[1]*1e6:+.1f} ppm)",
@@ -435,6 +634,10 @@ def label_reagent_isotopologues(ledger: pd.DataFrame, *, ppm: float = 12.0,
     for _, pr in reag.iterrows():
         pmz = float(pr["mz"]); ph = float(pr["height"]) if pd.notna(pr["height"]) else 0.0
         ionf = str(pr["ion_formula"]).rstrip("+-")
+        if not predictable_isotopes(ionf):
+            # an element peaky has no isotopes for (a source metal oxide): no
+            # satellite can be predicted -- its isotopologues are library rows
+            continue
         try:
             pattern = ISO.isotope_pattern(ionf, min_rel=min_rel, max_shift=6.5,
                                           merge_da=0.003)
@@ -480,12 +683,14 @@ def reclaim_reagent_clusters(ledger: pd.DataFrame, reagent: str = "Br", *,
     lib = build_library(reagent)
     if not lib or "height" not in ledger.columns:
         return {"reagent": 0, "displaced_m0": 0}
+    ppm = _label_ppm(reagent, ppm)
     reag = disp = 0
     mzs = ledger["mz"].to_numpy()
     for _label, ion_mz, ion_formula in lib:
         tol = ion_mz * ppm * 1e-6
         cand = ledger.index[(ledger["mz"] - ion_mz).abs() <= tol]
-        cand = [i for i in cand if not bool(ledger.at[i, "locked"])]
+        cand = [i for i in cand if not bool(ledger.at[i, "locked"])
+                and not _protected_wins(reagent, float(ledger.at[i, "mz"]), ion_mz)]
         if not cand:
             continue
         # brightest peak at this reagent mass is the reagent ion itself
@@ -524,6 +729,7 @@ def strip_reagent_cluster_rows(merged: pd.DataFrame, reagent: str = "Br", *,
     lib = build_library(reagent)
     if not lib or not len(merged):
         return merged, merged.iloc[0:0]
+    ppm = _label_ppm(reagent, ppm)
     masses = sorted(m for _l, m, _f in lib)
     import bisect
     drop = []
@@ -532,7 +738,9 @@ def strip_reagent_cluster_rows(merged: pd.DataFrame, reagent: str = "Br", *,
         lo = bisect.bisect_left(masses, mz - tol)
         hi = bisect.bisect_right(masses, mz + tol)
         if hi > lo:
-            drop.append(i)
+            near = min(masses[lo:hi], key=lambda m: abs(m - mz))
+            if not _protected_wins(reagent, float(mz), near):
+                drop.append(i)
     stripped = merged.loc[drop]
     kept = merged.drop(index=drop).reset_index(drop=True)
     if len(stripped):
@@ -547,7 +755,9 @@ def reagent_for_adducts(adducts: list[str]) -> str | None:
     Returns a halogen symbol ("Br"/"Cl"/"I") for a halide-CIMS source, or a
     positive reagent key: "ammonium15N" (_AMMONIUM_15N_KEY) for a ¹⁵N-labelled
     ammonium source, "urea" for a urea-CIMS / uronium source, "propylamine"
-    for a propylamine-CIMS source.
+    for a propylamine-CIMS source, "EasyIC" for the fluoranthene cation, and
+    "LUMO_neg" (LUMO_NEG_KEY) for the fluoranthene anion ([M]-. as an
+    analyte channel).
     NB: this is the CLUSTER-LIBRARY key, not the arbitration `reagent_element`
     (a molecular reagent puts no halogen in the neutral, so assign.run sets
     cfg.reagent_element only for the halogen keys)."""
@@ -564,6 +774,11 @@ def reagent_for_adducts(adducts: list[str]) -> str | None:
         # EasyIC fluoranthene charge transfer: the molecular-cation channel
         if a == "[M]+.":
             return "EasyIC"
+        # ... and the same source in negative polarity: electron attachment as an
+        # ANALYTE channel. Only a profile that lists [M]-. in its adducts reaches
+        # this (the nitrate profiles open it as an ion-only line, never in adducts)
+        if a == "[M]-.":
+            return LUMO_NEG_KEY
         if "Br" in a:
             return "Br"
         if a.endswith("I]-") or "+I" in a:
@@ -651,6 +866,21 @@ def batch_library(profile: str) -> list[dict]:
         # the urea crossover: the other source's reagent, a source ion here
         out += [dict(e, label=e["label"] + " (urea crossover)") for e in
                 _cation_entries(_build_positive_library("urea"), BASIS_SOURCE)]
+        return out
+    if p == LUMO_NEG_KEY:
+        # fluoranthene-. itself is the added reagent; the air-plasma anions and the
+        # electrode metal oxides are the source's by construction; the
+        # fluoranthene-derived ions and the discharge anions are attributed by
+        # their measured behaviour (steady, present without sample, in nitrogen)
+        # rather than by construction, hence SUSPECTED
+        out = []
+        for e in lumo_neg_table():
+            fam = e["family"]
+            basis = (BASIS_ADDED if fam == "reagent" and e["ion_formula"] == "C16H10-"
+                     else BASIS_SOURCE if fam in ("air plasma", "metal oxide")
+                     else BASIS_SUSPECTED)
+            out.append({"label": e["label"], "mz": e["mz"], "ion_formula": e["ion_formula"],
+                        "basis": basis, "charge": -1})
         return out
     if p == "NH4_15N":
         lib = _build_ammonium_library()

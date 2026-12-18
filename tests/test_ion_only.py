@@ -415,11 +415,14 @@ def test_batch_merged_row_carries_the_link_and_the_summary_counts_the_bucket(tmp
 
 
 def test_publish_sends_a_null_mechanism_for_the_ion_only_adduct():
-    assert "[M]-." not in IO.ADDUCT_TO_MECH
+    # [M]-. is mechanism-mapped (the negative fluoranthene profile's analyte
+    # channel) but opens only where a profile lists it; an ion-only row keeps a
+    # null mechanism even when the deployment resolves one for the adduct
+    assert "[M]-." in IO.ADDUCT_TO_MECH and "[M]-." in IO.PROFILE_ONLY_ADDUCTS
     led = _ledger()
     CL.commit_ion_only_electron_attachment(led, _cfg(), log=lambda *a: None)
     rows, summary = PUB.build_rows(led, intensity_column="height", bands=PUB.DEFAULT_TIER_BANDS,
-                                   mechanism_ids={"[M-H]-": "mech-1"})
+                                   mechanism_ids={"[M-H]-": "mech-1", "[M]-.": "mech-ea"})
     by = {r["sample_peak_id"]: r for r in rows}
     assert by["A"]["ionization_mechanism_id"] == "mech-1"
     assert by["H"]["ionization_mechanism_id"] is None and by["H"]["assigned_formula"] == X

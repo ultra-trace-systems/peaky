@@ -866,8 +866,8 @@ def cmd_publish(args) -> None:
         from peaky.io import io_mascope
         adducts = sorted({str(a) for a in led.get("adduct", pd.Series(dtype=str))
                           .dropna().unique()})
-        names = {io_mascope.ADDUCT_TO_MECH[a]: a
-                 for a in adducts if a in io_mascope.ADDUCT_TO_MECH}
+        # a profile-only channel ([M]-.) resolves only on a run whose profile opened it
+        names = P.mechanism_names(adducts, profile_channels=P.profile_channels_of(manifest))
         by_name = io_mascope.resolve_mechanism_ids(client, list(names))
         mechanism_ids = {names[n]: i for n, i in by_name.items()}
         print(f"[publish] resolved {len(mechanism_ids)}/{len(adducts)} adduct(s) "
@@ -1008,8 +1008,8 @@ def cmd_publish_batch(args) -> None:
         client = io_mascope.connect(workspace=args.workspace)
         adducts = sorted({str(a) for a in merged.get("adduct", pd.Series(dtype=str))
                           .dropna().unique()})
-        names = {io_mascope.ADDUCT_TO_MECH[a]: a
-                 for a in adducts if a in io_mascope.ADDUCT_TO_MECH}
+        # a profile-only channel ([M]-.) resolves only on a run whose profile opened it
+        names = P.mechanism_names(adducts, profile_channels=P.profile_channels_of(summary))
         by_name = io_mascope.resolve_mechanism_ids(client, list(names))
         mechanism_ids = {names[n]: i for n, i in by_name.items()}
         print(f"[publish-batch] resolved {len(mechanism_ids)}/{len(adducts)} adduct(s) "
@@ -2414,10 +2414,15 @@ def _side_channels_arg(values):
         if len(words) > 1:
             sys.exit("--side-channels: 'none' closes every side channel; give it alone")
         return ()
-    bad = [w for w in words if w not in IO.ADDUCT_TO_MECH and w not in C.ACID_CLUSTER_CHANNELS]
+    side_ok = [a for a in IO.ADDUCT_TO_MECH if a not in IO.PROFILE_ONLY_ADDUCTS]
+    only = [w for w in words if w in IO.PROFILE_ONLY_ADDUCTS]
+    if only:
+        sys.exit(f"--side-channels: {', '.join(only)} opens only as a reagent profile's analyte "
+                 "channel (--reagent LUMO_neg), never as a side channel")
+    bad = [w for w in words if w not in side_ok and w not in C.ACID_CLUSTER_CHANNELS]
     if bad:
         sys.exit(f"--side-channels: no server mechanism for {', '.join(bad)}; a side channel is "
-                 f"one of {', '.join(list(IO.ADDUCT_TO_MECH) + list(C.ACID_CLUSTER_CHANNELS))} (or 'none')")
+                 f"one of {', '.join(side_ok + list(C.ACID_CLUSTER_CHANNELS))} (or 'none')")
     return profiles._side_tuple(words)
 
 

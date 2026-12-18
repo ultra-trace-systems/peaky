@@ -70,7 +70,7 @@ import pandas as pd
 from peaky.batch import colcodes as CC
 from peaky.chem import reagents as RG
 
-__version__ = "0.3.3"  # whole-column text reads as shared objects (colcodes.object_array); 0.3.2: label works on a shallow copy of the stamp (only whole columns are set)
+__version__ = "0.3.4"  # 0.3.4: library_lines predicts no line for an element without an isotope table (a source metal oxide); 0.3.3: whole-column text reads as shared objects (colcodes.object_array); 0.3.2: label works on a shallow copy of the stamp (only whole columns are set)
 
 LIB_MIN_PRESENCE = 0.5          # reagent_water.MIN_PRESENCE: half the spectra
 SAT_MIN_JUDGED = 10             # timeseries.PRED_TRACK_MIN_N
@@ -286,8 +286,11 @@ LIB_LINE_MIN_REL = 1e-4
 def library_lines(ion_formula: str) -> list[tuple]:
     """[(shift, rel, label)] of a library ion's isotope lines with rel >= LIB_LINE_MIN_REL:
     13C, natural 15N (14N atoms only; a ^N label has no natural partner), 2H, 17O, 18O and the
-    double substitutions 2x13C, 2x18O, 13C15N, 13C18O (binomial counts)."""
+    double substitutions 2x13C, 2x18O, 13C15N, 13C18O (binomial counts). None for an ion with an
+    element outside chemistry.M (a metal-oxide source ion: its isotopologues are library rows)."""
     from peaky.chem import chemistry as C
+    if not RG.predictable_isotopes(ion_formula):
+        return []           # an element without an isotope table (a source metal oxide): no lines
     d = C.parse_formula(str(ion_formula).rstrip("+-"))
     nc, nn, nh, no = d.get("C", 0), d.get("N", 0), d.get("H", 0), d.get("O", 0)
     r = {"13C": nc * _PER_ATOM["C"], "15N": nn * _PER_ATOM["N"], "2H": nh * _PER_ATOM["H"],

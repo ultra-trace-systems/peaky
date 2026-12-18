@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from peaky.chem import chemistry as C
 
-__version__ = "0.9.0"   # 0.9.0: ambient-air opens the 34S-gated reduced-sulfur [M-H]- family (organosulfur_34s_anion; iso_gate, claimed late, on a run whose own channels hold the nitrate cluster channel only: run_channels / family_run_channels); 0.8.1: the level-only organobromine family and LEVEL_OWN_LINE_FAMILIES (uronium, easyic): read by the evidence level only, never by a pass; 0.8.0: the whole-cluster halogen family (halogen_cluster, dispatched at run time only) and HALCLUSTER_CONTEXTS; filter_by_profile / filter_by_context hc0_sets: the (H+X)/C upper bound yields to a formula whose own HC0 pattern opens its (Br, Cl) set; 0.7.0 the STRICT small-acid band (C3-C4 CHO only) on negative-mode TOF and unknown-class runs; 0.6.0 uronium / easyic open the 34S-gated organosulfur_34s and the 37Cl-gated organochlorine families (iso_gate; claimed late); 0.5.1 filter_by_profile: the raw-reading fall-through is an assertion; 0.5.0 NOx-skeleton readings and the C3-C4 small-acid band (run-level switches)
+__version__ = "0.10.0"  # 0.10.0: the lumo-neg context (ambient air, aromatic end opened; INORGANIC_CONTEXTS admits its carbon-free allowlist); 0.9.0: ambient-air opens the 34S-gated reduced-sulfur [M-H]- family (organosulfur_34s_anion; iso_gate, claimed late, on a run whose own channels hold the nitrate cluster channel only: run_channels / family_run_channels); 0.8.1: the level-only organobromine family and LEVEL_OWN_LINE_FAMILIES (uronium, easyic): read by the evidence level only, never by a pass; 0.8.0: the whole-cluster halogen family (halogen_cluster, dispatched at run time only) and HALCLUSTER_CONTEXTS; filter_by_profile / filter_by_context hc0_sets: the (H+X)/C upper bound yields to a formula whose own HC0 pattern opens its (Br, Cl) set; 0.7.0 the STRICT small-acid band (C3-C4 CHO only) on negative-mode TOF and unknown-class runs; 0.6.0 uronium / easyic open the 34S-gated organosulfur_34s and the 37Cl-gated organochlorine families (iso_gate; claimed late); 0.5.1 filter_by_profile: the raw-reading fall-through is an assertion; 0.5.0 NOx-skeleton readings and the C3-C4 small-acid band (run-level switches)
 
 
 @dataclass(frozen=True)
@@ -502,6 +502,34 @@ _EASYIC = ContextProfile(
     pass3_families=("amine", "siloxane", "pdms", "glycol_peg", "phthalate", "organosulfur_34s", "organochlorine"),
 )
 
+# The fluoranthene source in NEGATIVE polarity (profiles.LUMO_NEG): electron
+# attachment [M]-. and deprotonation [M-H]-. Built FROM the ambient-air context
+# (`dataclasses.replace`), so everything this file does not name stays what an
+# ambient negative run has: the heteroatom caps (S 1, Cl / Br 2, F / P / I 0, Si
+# 1) and minimum-carbon scaffolds, the CHO(N) grid box, and the pass-3 families
+# (organosulfate, nitrate, siloxane, amine; organosulfur_34s_anion stays inert,
+# it runs on a nitrate-channel run only). The perfluoro series keeps the route it
+# had under the bare ambient profile, and the carbon-free acids / oxides keep
+# theirs (element_budget's allowlist names this label beside ambient-air).
+# Changed, as in the positive `easyic` context: the AROMATIC end opens -- H/C
+# down to 0.3 and DBE/C up to 1.0 -- because electron attachment is the channel
+# of electron-poor aromatics (the fluoranthene class, quinones: the room-air run
+# shows C16H12O2 / C17H14O2 / C18H16O2 -.); the ambient H/C 0.7 / DBE/C 0.75
+# windows refuse them. The upper H/C, O/C and N/C windows are the ambient ones.
+# reagent_adducts are the profile's two channels.
+_LUMO_NEG = dataclasses.replace(
+    _AMBIENT,
+    label="lumo-neg",
+    description=("LUMO- (EasyIC⁻) fluoranthene source, NEGATIVE polarity (low pressure): "
+                 "the fluoranthene radical anion is the reagent ion; analytes are "
+                 "seen by electron attachment ([M]-., electron-poor aromatics, "
+                 "quinones, phthalates, SO2 / SO3) and deprotonation ([M-H]-, "
+                 "acids). Ambient-air budget with the aromatic end opened."),
+    h_to_c=(0.3, _AMBIENT.h_to_c[1]),
+    dbe_to_c=(0.0, 1.0),
+    reagent_adducts=("[M-H]-", "[M]-."),
+)
+
 _NONE = ContextProfile(
     label="none",
     description="Structural gates only (integer DBE>=0, Senior's rule).",
@@ -580,6 +608,7 @@ CONTEXTS: dict[str, ContextProfile] = {
     "food": _FOOD, "wine": _FOOD, "beverage": _FOOD,
     "uronium": _URONIUM, "urea-cims": _URONIUM, "urea": _URONIUM,
     "easyic": _EASYIC, "easy-ic": _EASYIC, "charge-transfer": _EASYIC,
+    "lumo-neg": _LUMO_NEG, "lumo-": _LUMO_NEG, "easyic-neg": _LUMO_NEG, "easyic-": _LUMO_NEG, "electron-capture": _LUMO_NEG,
     # LABELLED ammonium only. The bare "ammonium" / "nh4" / "nh4-cims" spellings
     # used to resolve here, so an UNLABELLED ammonium user silently got the ¹⁵N
     # channels ([M+^NH4]+, the ¹⁴N impurity satellite, the labelled known-species
@@ -609,6 +638,11 @@ def filter_by_context(formula: str, context="ambient-air", *,
                              else get_context(context), hc0_sets=hc0_sets)
 
 
+#: the contexts whose budget admits the carbon-free allowlist (`_inorganic_allowed`):
+#: the air contexts, and the negative fluoranthene source built on ambient air
+INORGANIC_CONTEXTS = ("ambient-air", "chamber", "indoor-air", "lumo-neg")
+
+
 def element_budget(formula: str, profile: "ContextProfile | str") -> tuple[bool, str | None]:
     """Return (keep, reason) for the context's ELEMENT BUDGET alone -- steps 1-3
     of `filter_by_profile`: the universal structural gate (integer DBE >= 0,
@@ -634,7 +668,7 @@ def element_budget(formula: str, profile: "ContextProfile | str") -> tuple[bool,
     # 2. inorganic / no-carbon: only a tight atmospheric allowlist
     if cnt.get("C", 0) == 0:
         allowed = _inorganic_allowed(cnt)
-        if profile.label in ("ambient-air", "chamber", "indoor-air") and allowed:
+        if profile.label in INORGANIC_CONTEXTS and allowed:
             return True, None
         return False, "no carbon"
 

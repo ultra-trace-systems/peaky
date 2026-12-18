@@ -50,7 +50,7 @@ from peaky.assignment import tof_error
 from peaky.batch import timeseries
 from peaky.batch import sampling as _sampling
 
-__version__ = "0.8.3"  # 0.8.3: run drops the batch series' attrs on its first line (after the replay wrapper digested them)
+__version__ = "0.8.4"  # 0.8.4: a profile-only channel ([M]-.) is no detected channel, no side channel and no carried channel; the stats record one the run opened (profile_channels); 0.8.3: run drops the batch series' attrs on its first line (after the replay wrapper digested them)
                        # 0.8.2: _safe lets a transient network error through inside a batch's per-file retry (io.netwait.propagates)
                        # 0.8.1: 0.7.6 + replay 0.8.0
                        # replay 0.8.0: run's result is kept in a recording and served by a merge-only replay (peaky/io/replay.py)
@@ -1181,7 +1181,8 @@ def run(sample_id: str, context: str = "ambient-air", *,
     # spectrum is mis-assigned in the wrong polarity). The explicit list wins.
     adducts_given = bool(adducts)
     adducts = list(adducts) if adducts_given else io_mascope.detect_adducts(raw)
-    if not adducts_given and not io_mascope.recognised_adducts(raw):
+    if not adducts_given and not [a for a in io_mascope.recognised_adducts(raw)
+                                  if a not in io_mascope.PROFILE_ONLY_ADDUCTS]:
         # no channels given and none of the sample's own matches names one: the
         # [M-H]- detect_adducts returned is a DEFAULT, not a reading -- say so (the
         # CLI and MCP entry points stop before this; a library caller passes adducts=)
@@ -1239,6 +1240,10 @@ def run(sample_id: str, context: str = "ambient-air", *,
             continue                                  # an analyte channel, or settled above
         if a not in io_mascope.ADDUCT_TO_MECH:
             side_refused[a] = "no server mechanism"
+        elif a in io_mascope.PROFILE_ONLY_ADDUCTS:
+            # [M]-. is an analyte channel only where a profile lists it (the
+            # negative fluoranthene source); elsewhere it is the ion-only line
+            side_refused[a] = "opens only as a profile's analyte channel"
         elif not a.rstrip(".").endswith(sign):
             side_refused[a] = f"not a {polarity} channel"
         elif labelled_nh4 and a in ("[M+NH4]+", "[M+Na]+"):
@@ -1249,6 +1254,7 @@ def run(sample_id: str, context: str = "ambient-air", *,
     # `mechanism_ids`, so no organic pass ever reads them
     carried = [str(a) for a in (getattr(cfg, "carried_channels", ()) or ())
                if str(a) not in adducts and str(a) not in side and str(a) in io_mascope.ADDUCT_TO_MECH
+               and str(a) not in io_mascope.PROFILE_ONLY_ADDUCTS
                and str(a).rstrip(".").endswith(sign)]
     if peaks is not None:
         # an offline sample resolves only the channels it registers: its own and
@@ -1689,6 +1695,12 @@ def run(sample_id: str, context: str = "ambient-air", *,
     st["side_channels"] = list(extra_channels) + ([_ac["channel"]] if _ac and _ac.get("acted") else [])
     st["acid_clusters"] = acid_clusters.public(_ac, led)
     st["carried_channels"] = list(carried_opened)
+    # the profile-only channels (io_mascope.PROFILE_ONLY_ADDUCTS: [M]-.) this run
+    # opened as its own analyte channels -- what `peaky publish` reads before it
+    # resolves their mechanism (publish.profile_channels_of). No key on any other run.
+    _pc = [a for a in analyte_adducts if a in io_mascope.PROFILE_ONLY_ADDUCTS]
+    if _pc:
+        st["profile_channels"] = _pc
     st["admitted"] = {"height": adm["height"], "brightness": adm["brightness"],
                       "occurrence": adm["occurrence"], "rejected": adm["rejected"]}
     st["admit_bright_sn"] = adm["bright_sn"]     # the brightness path's bar (None: off)

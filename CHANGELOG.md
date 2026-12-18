@@ -6,6 +6,42 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A reagent profile for the fluoranthene source in negative polarity (`--reagent LUMO_neg`, aliases
+  `lumo-`, `easyic-`, `fluoranthene-`, ...; context `lumo-neg`).** The reagent ion is C16H10-. (202.0788); the
+  analyte channels are `[M-H]-` and electron attachment `[M]-.`, which is a grid channel for this profile only
+  (`[M]-.` joins `io_mascope.ADDUCT_TO_MECH` in the standard notation but is in `PROFILE_ONLY_ADDUCTS`: on the
+  nitrate profiles it stays the ion-only line, a server stamp never becomes a detected run channel or a mass-error
+  anchor, `--side-channels` refuses it, an ion-only row publishes no mechanism, and `peaky publish` /
+  `publish-batch` resolve its mechanism only for a run whose profile opened it -- `publish.mechanism_names`, so a
+  nitrate / bromide / iodide run's relabelled `[M]-.` rows publish a null mechanism exactly as before; auto-detect
+  reads it as a weak, profile-only signature: it selects this profile only when every stamp on the table is
+  `[M]-.` or `[M-H]-` (legacy spellings included), and any other stamp leaves the table resolving as it did before;
+  a run whose profile opens `[M]-.` records it as `input.profile_channels` in its run manifest, which `peaky
+  publish` reads first, so a composed or `--reagent-config` profile publishes the mechanism too; a composed
+  profile lists `[M]-.` as a channel, never also as an ion-only line). On
+  this profile `[M]-.` is not a minor channel (`passes.core.minor_channels_of`; every other run unchanged), and
+  SO2-. / SO3-. commit as `[M]-.` through pass-0 known species named for the `lumo-neg` context only
+  (`directors.PROFILE_CHANNEL_SPECIES`; the name universe never imports them and is unchanged). The
+  source's own 311 anions -- fluoranthene and 57 ions made from it, 175 N-rich discharge anions,
+  73 electrode metal-oxide lines, 5 air-plasma anions -- are a measured library shipped as
+  `peaky/data/source_ions/lumo_neg.csv` (`build_library("LUMO_neg")`, `batch_library("LUMO_neg")`),
+  read by a validating loader (`reagents.read_source_table`: an unreadable formula or one not ending in exactly
+  one `-`, a mass-less element outside the metal-oxide family's electrode metals, a missing m/z it cannot
+  recompute, a stored m/z more than 5 ppm off its formula, an empty label or one repeated up to case and
+  whitespace, or an unknown family stops with the real file line), labelled at 3 ppm at most
+  (`reagents.LIBRARY_PPM_CAP`) and never onto a peak closer to a protected analyte ion
+  (`reagents.PROTECTED_ANALYTE_IONS`) -- in `label_reagents`, `reclaim_reagent_clusters` and
+  `strip_reagent_cluster_rows`; the calibration-core and HC0 reagent exclusions read the whole library at their own
+  tolerances; a metal-oxide row predicts no isotope satellites
+  (`reagents.predictable_isotopes`). The context is ambient air with the aromatic end opened (H/C >= 0.3, DBE/C
+  <= 1.0). Limits: built from one instrument's room-air run (a December 2026 run on an Orbitrap with the
+  low-pressure fluoranthene source, 739 files over 27 h); almost no sample ions were available to validate the
+  analyte channels; `[M]-.` rows read at the tier and evidence level the existing rules give (Candidate unless
+  corroborated or the channel holds a High backbone row; the level reads the ion only). Tests:
+  `tests/test_lumo_neg_profile.py`.
+
 ## [0.11.0b1] — 2026-12-11 (pre-release: evidence scale 0.13, the unassigned record, the TOF axis and TOF levels, own-line element openings, list roles and the name universe, record and replay)
 
 ### Changed
